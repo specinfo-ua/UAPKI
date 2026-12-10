@@ -31,7 +31,9 @@
 #include "macros-internal.h"
 #include <time.h>
 
-#if defined(_USE_32BIT_TIME_T) || (defined(__TIMESIZE) && (__TIMESIZE != 64))
+/*  MSVC: time_t is 64-bit unless _USE_32BIT_TIME_T; glibc: __TIMESIZE is 32 on a 32-bit platform,
+ *  where time_t is 64-bit only with _TIME_BITS=64 (then glibc defines __USE_TIME_BITS64) */
+#if defined(_USE_32BIT_TIME_T) || (defined(__TIMESIZE) && (__TIMESIZE != 64) && !defined(__USE_TIME_BITS64))
 #error Supported only 64bit time
 #endif
 
