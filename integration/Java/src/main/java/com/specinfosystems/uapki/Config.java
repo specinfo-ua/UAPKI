@@ -42,6 +42,8 @@ public class Config {
     private Boolean validationByCrl;
     /** Точність (секунди) позначки часу без поля accuracy під час перевірки порядку позначок (RFC 3161, 2.4.2) */
     private Integer timeStampOrderTolerance;
+    /** OCSP-відповідач, сертифікат якого видано не ключем ЦСК, визнається за довірчим списком (RFC 6960, 4.2.2.2, 1); null - true */
+    private Boolean trustListOcspResponders;
 
     public CmProvidersParams getCmProviders() { return cmProviders; }
     public Config setCmProviders(CmProvidersParams cmProviders) { this.cmProviders = cmProviders; return this; }
@@ -72,4 +74,7 @@ public class Config {
 
     public Integer getTimeStampOrderTolerance() { return timeStampOrderTolerance; }
     public Config setTimeStampOrderTolerance(Integer timeStampOrderTolerance) { this.timeStampOrderTolerance = timeStampOrderTolerance; return this; }
+
+    public Boolean getTrustListOcspResponders() { return trustListOcspResponders; }
+    public Config setTrustListOcspResponders(Boolean trustListOcspResponders) { this.trustListOcspResponders = trustListOcspResponders; return this; }
 }

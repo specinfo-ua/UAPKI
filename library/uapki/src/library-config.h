@@ -123,10 +123,13 @@ private:
     //  is checked (RFC 3161, 2.4.2; ETSI EN 319 102-1, 5.5.4 4) e)); 0 - as a token with zero accuracy
     uint32_t
             m_TimeStampOrderTolerance;
+    //  An OCSP responder not certified by the key of the CA is recognized by a trusted list (RFC 6960, 4.2.2.2, 1)
+    bool    m_TrustListOcspResponders;
 
 public:
     LibraryConfig (void)
         : m_IsInitialized(false), m_ValidationByCrl(false), m_TimeStampOrderTolerance(0)
+        , m_TrustListOcspResponders(true)
     {
     }
 
@@ -151,6 +154,9 @@ public:
     }
     uint32_t getTimeStampOrderTolerance (void) const {
         return m_TimeStampOrderTolerance;
+    }
+    bool getTrustListOcspResponders (void) const {
+        return m_TrustListOcspResponders;
     }
     bool isInitialized (void) const {
         return m_IsInitialized;
@@ -192,6 +198,9 @@ public:
     }
     void setTimeStampOrderTolerance (uint32_t seconds) {
         m_TimeStampOrderTolerance = seconds;
+    }
+    void setTrustListOcspResponders (bool trustListOcspResponders) {
+        m_TrustListOcspResponders = trustListOcspResponders;
     }
 
 };  //  end class LibraryConfig

@@ -107,6 +107,8 @@ struct OcspResponseInfo {
     std::string signAlgo;       //  the signature algorithm of the response (OID)
     //  The responder is authorized by a trusted list (RFC 6960, 4.2.2.2, 1), not by the key of the CA
     bool        responderByTrustList;
+    //  The signature of the response is right, but the responder is not authorized for the CA (RFC 6960, 4.2.2.2)
+    bool        responderNotAuthorized;
 
     OcspResponseInfo (void)
         : responseStatus(Ocsp::ResponseStatus::UNDEFINED)
@@ -115,6 +117,7 @@ struct OcspResponseInfo {
         , statusSignature(SignatureVerifyStatus::UNDEFINED)
         , cerResponder(nullptr)
         , responderByTrustList(false)
+        , responderNotAuthorized(false)
     {}
 
 };  //  end struct OcspResponseInfo

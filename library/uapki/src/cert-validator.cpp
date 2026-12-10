@@ -1628,6 +1628,7 @@ int CertValidator::verifyResponseData (
 
     ret = ocspHelper.verifyTbsResponseData(resultValidation.cerResponder->getSpki(), status_sign);
     resultValidation.responderByTrustList = false;
+    resultValidation.responderNotAuthorized = false;
     if ((ret == RET_OK) && cerIssuer) {
         //  A valid signature counts only from a responder authorized for certificates of this issuer
         ret = authorizeOcspResponder(
@@ -1637,6 +1638,7 @@ int CertValidator::verifyResponseData (
             resultValidation.responderByTrustList
         );
         if (ret != RET_OK) {
+            resultValidation.responderNotAuthorized = (status_sign == SignatureVerifyStatus::VALID);
             status_sign = SignatureVerifyStatus::INVALID;
         }
     }
@@ -1679,7 +1681,11 @@ int CertValidator::authorizeOcspResponder (
     //  question" - a trusted list. A responder with no path to the key of the CA is listed as a service of its
     //  own (ETSI TS 119 612, 5.5.1.1: such services "shall be listed separately"); the list does not tell
     //  the CA it answers for, so the set of CAs it is trusted for is the CA services of the same TSP
-    if (responderListedForCa(cerResponder, cerIssuer, producedAt)) {
+    //  INIT trustListOcspResponders=false: not taken (the clients "are not required to recognize" such a responder)
+    if (
+        (!m_LibConfig || m_LibConfig->getTrustListOcspResponders()) &&
+        responderListedForCa(cerResponder, cerIssuer, producedAt)
+    ) {
         if (producedAt > 0) {
             const int ret = cerResponder->checkValidity(producedAt);
             if (ret != RET_OK) return ret;
@@ -1704,19 +1710,24 @@ int CertValidator::authorizeOcspResponder (
 }
 
 //  The CA services of trusted lists a certificate chains to: of the certificate itself, else of the first of its
-//  issuers that has them (an issuing CA under a listed root)
+//  issuers that has them (an issuing CA under a listed root); cerCa - the certificate of the services
 static std::shared_ptr<const Cert::TrustServices> listed_ca_services (
         Cert::CerStore* cerStore,
-        Cert::CerItem* cerItem
+        Cert::CerItem* cerItem,
+        Cert::CerItem*& cerCa
 )
 {
     static const size_t MAX_DEPTH = 8;
+    cerCa = nullptr;
     Cert::CerItem* cer_current = cerItem;
     for (size_t depth = 0; cer_current && (depth < MAX_DEPTH); depth++) {
         const std::shared_ptr<const Cert::TrustServices> services = cer_current->getTrustServices();
         if (services) {
             for (const auto& it : *services) {
-                if (it.isCa()) return services;
+                if (it.isCa()) {
+                    cerCa = cer_current;
+                    return services;
+                }
             }
         }
         Cert::CerItem* cer_next = nullptr;
@@ -1725,6 +1736,22 @@ static std::shared_ptr<const Cert::TrustServices> listed_ca_services (
         cer_current = cer_next;
     }
     return std::shared_ptr<const Cert::TrustServices>();
+}
+
+//  The organization of the certificate agrees with the TSP of the service: the organizationIdentifier of its
+//  subject (ETSI EN 319 412-1, 5.1.4: "NTRUA-36865753") equals the registration identifier of TSPTradeName
+//  (ETSI TS 119 612, 5.4.2). Not compared when one of them is absent
+static bool organization_of_tsp (
+        const Cert::CerItem* cerItem,
+        const Cert::TrustService& service
+)
+{
+    if (service.tspId.empty()) return true;
+    string s_orgid;
+    if (rdnameFromName(cerItem->getCert()->tbsCertificate.subject, OID_X520_OrganizationIdentifier, s_orgid) != RET_OK) {
+        return false;
+    }
+    return s_orgid.empty() || (s_orgid == service.tspId);
 }
 
 bool CertValidator::responderListedForCa (
@@ -1737,7 +1764,8 @@ bool CertValidator::responderListedForCa (
     if (!responder_services) return false;
 
     //  The CA of the certificate in question as a service of a trusted list
-    const std::shared_ptr<const Cert::TrustServices> ca_services = listed_ca_services(m_CerStore, cerIssuer);
+    Cert::CerItem* cer_ca = nullptr;
+    const std::shared_ptr<const Cert::TrustServices> ca_services = listed_ca_services(m_CerStore, cerIssuer, cer_ca);
     if (!ca_services) return false;
 
     //  The issuer of the responder certificate is a CA service of the same TSP: a responder in the list but
@@ -1759,13 +1787,16 @@ bool CertValidator::responderListedForCa (
         if (it_resp.type.find("Certstatus/OCSP") == string::npos) continue;
         const Cert::TrustService::Period* period = it_resp.periodAt(ms_time);
         if (!period || !Cert::TrustService::isActiveStatus(period->status)) continue;
+        //  The certificates are of the organization the list names: a service listed under a wrong TSP is not taken
+        if (!organization_of_tsp(cerResponder, it_resp)) continue;
 
         bool for_ca = false, certified_by_tsp = false;
         for (const auto& it_ca : *ca_services) {
-            for_ca |= it_ca.isCa() && it_ca.sameProvider(it_resp);
+            for_ca |= it_ca.isCa() && it_ca.sameProvider(it_resp) && organization_of_tsp(cer_ca, it_ca);
         }
         for (const auto& it_issuer : *respissuer_services) {
-            certified_by_tsp |= it_issuer.isCa() && it_issuer.sameProvider(it_resp);
+            certified_by_tsp |= it_issuer.isCa() && it_issuer.sameProvider(it_resp) &&
+                organization_of_tsp(cer_respissuer, it_issuer);
         }
         if (for_ca && certified_by_tsp) return true;
     }

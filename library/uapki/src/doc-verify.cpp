@@ -1613,6 +1613,14 @@ void VerifiedSignerInfo::validateStatusCerts (
                     m_ChainWarnings.push_back(s_warn);
                 }
             }
+            //  The response is signed right, but by a responder not authorized for the CA (RFC 6960, 4.2.2.2): for
+            //  example certified by another key of the CA, with no trusted list or INIT trustListOcspResponders=false
+            if ((it->getValidationType() == Cert::ValidationType::OCSP) && it->getResultValidationByOcsp().responderNotAuthorized) {
+                const string s_warn = "THE OCSP RESPONDER IS NOT AUTHORIZED FOR THE CA OF THE CERTIFICATE";
+                if (std::find(m_ChainWarnings.begin(), m_ChainWarnings.end(), s_warn) == m_ChainWarnings.end()) {
+                    m_ChainWarnings.push_back(s_warn);
+                }
+            }
             //  A chain proves nothing unless it ends in a trusted root
             if ((it->getCertEntity() == CertEntity::ROOT) && !it->isTrusted()) {
                 validation_status.setIndeterminate();
