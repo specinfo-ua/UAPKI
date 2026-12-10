@@ -10,6 +10,8 @@ Applications built on the UAPKI libraries.
 
 The checkers verify the response signature with the certificate from the response, or with the one given by `--responder-cert <FILE>` (PEM or DER) when the response does not contain it. The validity of the responder certificate itself is not checked.
 
+`ocsp-checker` builds the CertID with the hash algorithm of the `subjectKeyIdentifier` of the certificate: for DSTU 4145 keys GOST 34.311 (old certificates) when it gives the identifier from the public key, else Kupyna-256; SHA-1 for the other keys. `tsp-checker` sends a Kupyna-256 hash unless `--digest-algo` is given.
+
 ## Build
 
 Standalone (the `uapkic` and `uapkif` libraries are built from `../library`):

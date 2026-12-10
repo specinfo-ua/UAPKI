@@ -126,13 +126,33 @@ static bool is_dstu_family (const char* algo)
     );
 }   //  is_dstu_family
 
+//  Геш, яким обчислено subjectKeyIdentifier (і яким обчислюється геш імені видавця в CertID).
+//  Ключі ДСТУ 4145: ГОСТ 34.311 у старих сертифікатах, ДСТУ 7564 (256 біт) у нових - ГОСТ 34.311 лише тоді,
+//  коли він дає subjectKeyIdentifier зі значення відкритого ключа. Решта ключів: SHA-1
+static HashAlg detect_keyid_hash (
+        const bool isDstu,
+        const ByteArray* baPublicKey,
+        const ByteArray* baSubjectKeyId
+)
+{
+    if (!isDstu) return HASH_ALG_SHA1;
+
+    SmartBA sba_hash;
+    const bool is_gost = (
+        (ba_get_len(baSubjectKeyId) > 0) &&
+        (::hash(HASH_ALG_GOST34311, baPublicKey, &sba_hash) == RET_OK) &&
+        (ba_cmp(sba_hash.get(), baSubjectKeyId) == 0)
+    );
+    return (is_gost) ? HASH_ALG_GOST34311 : HASH_ALG_DSTU7564_256;
+}   //  detect_keyid_hash
+
 static int parse_cert (
         const string& certFile,
         CertInfo& certInfo
 )
 {
     int ret = RET_OK;
-    SmartBA sba_cert;
+    SmartBA sba_cert, sba_pubkey;
     Certificate_t* cert = nullptr;
     Extensions_t* extns = nullptr;
     TBSCertificate_t* tbs = nullptr;
@@ -152,10 +172,19 @@ static int parse_cert (
     DO(asn_INTEGER2ba(&tbs->serialNumber, &certInfo.serialNumber));
     DO(asn_encode_ba(get_Name_desc(), &tbs->issuer, &certInfo.issuerEncoded));
     DO(Util::algorithmIdentifierFromAsn1(tbs->subjectPublicKeyInfo.algorithm, certInfo.keyAlgo));
-    certInfo.algoKeyId = (is_dstu_family(certInfo.keyAlgo.algorithm.c_str())) ? HASH_ALG_GOST34311 : HASH_ALG_SHA1;
+    DO(asn_BITSTRING2ba(&tbs->subjectPublicKeyInfo.subjectPublicKey, &sba_pubkey));
     DO(ExtensionHelper::getAuthorityKeyId(extns, &certInfo.authorityKeyId));
     DO(ExtensionHelper::getOcspUris(extns, certInfo.ocsp));
-    DO(ExtensionHelper::getSubjectKeyId(extns, &certInfo.subjectKeyId));
+    ret = ExtensionHelper::getSubjectKeyId(extns, &certInfo.subjectKeyId);
+    if (ret == RET_UAPKI_EXTENSION_NOT_PRESENT) {
+        ret = RET_OK;
+    }
+    DO(ret);
+    certInfo.algoKeyId = detect_keyid_hash(
+        is_dstu_family(certInfo.keyAlgo.algorithm.c_str()),
+        sba_pubkey.get(),
+        certInfo.subjectKeyId.get()
+    );
     DO(Util::algorithmIdentifierFromAsn1(cert->signatureAlgorithm, certInfo.signAlgo));
 
 cleanup:
@@ -204,7 +233,9 @@ static void print_certinfo (
     wfi.cert += TAB + string("Key param, HEX:       ");
     wfi.cert += ((cerItem.keyAlgo.baParameters) ? baToHex(cerItem.keyAlgo.baParameters) : string("NOT PRESENT")) + LF;
     wfi.cert += TAB + string("Authority keyid, HEX: ") + baToHex(cerItem.authorityKeyId.get()) + LF;
-    wfi.cert += TAB + string("Subject keyid, HEX:   ") + baToHex(cerItem.subjectKeyId.get()) + LF;
+    wfi.cert += TAB + string("Subject keyid, HEX:   ");
+    wfi.cert += ((cerItem.subjectKeyId.empty()) ? string("NOT PRESENT") : baToHex(cerItem.subjectKeyId.get())) + LF;
+    wfi.cert += TAB + string("Hash of keyid, OID:   ") + string(hash_to_oid(cerItem.algoKeyId)) + LF;
     const size_t cnt_uris = cerItem.ocsp.size();
     if (cnt_uris == 1) {
         wfi.cert += TAB + string("ocsp, URL:            ") + cerItem.ocsp[0] + LF;

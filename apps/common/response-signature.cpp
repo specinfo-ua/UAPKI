@@ -66,11 +66,11 @@ static bool is_keyid_of_cert (
         return true;
     }
 
-    //  Без розширення: геш значення відкритого ключа (SHA-1 за RFC 5280 або ГОСТ 34.311 для ДСТУ 4145)
+    //  Без розширення: геш значення відкритого ключа (SHA-1 за RFC 5280, ДСТУ 7564 або ГОСТ 34.311 для ДСТУ 4145)
     const BIT_STRING_t& pubkey = tbs.subjectPublicKeyInfo.subjectPublicKey;
     SmartBA sba_pubkey;
     if (!sba_pubkey.set(ba_alloc_from_uint8(pubkey.buf, (size_t)pubkey.size))) return false;
-    for (const HashAlg hash_alg : { HASH_ALG_SHA1, HASH_ALG_GOST34311 }) {
+    for (const HashAlg hash_alg : { HASH_ALG_SHA1, HASH_ALG_DSTU7564_256, HASH_ALG_GOST34311 }) {
         SmartBA sba_hash;
         if (
             (::hash(hash_alg, sba_pubkey.get(), &sba_hash) == RET_OK) &&

@@ -1,4 +1,4 @@
-project(tsp-checker VERSION 0.6.0 LANGUAGES C CXX)
+project(tsp-checker VERSION 1.0.0 LANGUAGES C CXX)
 
 add_executable(tsp-checker
     src/oid-helper.cpp

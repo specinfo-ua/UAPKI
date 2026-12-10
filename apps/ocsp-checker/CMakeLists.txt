@@ -1,4 +1,4 @@
-project(ocsp-checker VERSION 0.6.0 LANGUAGES C CXX)
+project(ocsp-checker VERSION 1.0.0 LANGUAGES C CXX)
 
 add_executable(ocsp-checker
     src/ocsp-checker.cpp

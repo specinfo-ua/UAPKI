@@ -52,7 +52,7 @@ static const char* HELP_STRINGS =
     "Usage: tsp-checker --url <URL> [options...]\n"
     "  --url <URL>                 URL of TSP-service\n"
     "  --header <HEADER>           Default: Content-Type:application/timestamp-query\n"
-    "  --digest-algo <ALGO_OID>    Default: 1.2.804.2.1.1.1.1.2.1\n"
+    "  --digest-algo <ALGO_OID>    Default: 1.2.804.2.1.1.1.1.2.2.1 (kupyna-256)\n"
     "  --digest-param-null         Optional\n"
     "  --digest <DIGEST>           Optional\n"
     "  --req-policy <POLICY_OID>   Optional\n"
@@ -65,7 +65,7 @@ static const char* HELP_STRINGS =
     "  --save-response <FILE_TSR>  Save TSQ-response to file. Optional\n"
     "\n"
     "Aliases of digest algorithm (for --digest-algo):\n"
-    "  gost-34311, sha1, sha224, sha256, sha384, sha512, sha3-224, sha3-256, sha3-384, sha3-512\n";
+    "  kupyna-256, gost-34311, sha1, sha224, sha256, sha384, sha512, sha3-224, sha3-256, sha3-384, sha3-512\n";
 
 static const char* STAGE_STRINGS[6] = {
     "\r[1] TSP-request is generated.           ",   //  STAGE[0]
@@ -95,6 +95,7 @@ static void init_hash_alias (
         AliasToOid& hashAlias
 )
 {
+    hashAlias.add("KUPYNA-256", OID_DSTU7564_256);
     hashAlias.add("GOST-34311", OID_GOST34311);
     hashAlias.add("SHA1",       OID_SHA1);
     hashAlias.add("SHA224",     OID_SHA224);
@@ -194,7 +195,7 @@ int main (int argc, char* argv[])
         options.header = string(HttpHelper::CONTENT_TYPE_TSP_REQUEST);
     }
     if (options.hashAlgo.empty()) {
-        options.hashAlgo = string(OID_GOST34311);
+        options.hashAlgo = string(OID_DSTU7564_256);
     }
     options.hashAlgo = hash_alias.toOid(options.hashAlgo);
     bool is_valid = oid_is_valid(options.hashAlgo.c_str());
