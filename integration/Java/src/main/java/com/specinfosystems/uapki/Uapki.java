@@ -52,6 +52,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Predicate;
 
 /**
  * Бібліотека UAPKI.
@@ -1937,6 +1938,25 @@ public final class Uapki implements AutoCloseable {
      */
     public static CompletableFuture<byte[]> cmpAsync(List<String> urls, List<String> keyIds, ProxySelector proxy) {
         return Cmp.cmpAsync(urls, keyIds, proxy);
+    }
+
+    /**
+     * Пошук сертифікатів на CMP-серверах з перевіркою відповіді: accept отримує PKCS#7 кожної відповіді в
+     * порядку надходження і вирішує, чи вона придатна (наприклад, чи приймає її {@code ADD_CERT}). Повертається
+     * перша придатна відповідь; після непридатної пошук чекає на відповіді решти серверів
+     *
+     * @param accept перевірка відповіді або null (придатна будь-яка відповідь із сертифікатами)
+     */
+    public static byte[] cmp(List<String> urls, List<String> keyIds, Predicate<byte[]> accept, ProxySelector proxy) {
+        return cmpAsync(urls, keyIds, accept, proxy).join();
+    }
+
+    /**
+     * Асинхронний варіант {@link #cmp(List, List, Predicate, ProxySelector)}; скасування результату скасовує запити
+     */
+    public static CompletableFuture<byte[]> cmpAsync(List<String> urls, List<String> keyIds, Predicate<byte[]> accept,
+            ProxySelector proxy) {
+        return Cmp.cmpAsync(urls, keyIds, accept, proxy);
     }
 
     // ---------------------------------------------------------------------------------------------------------------

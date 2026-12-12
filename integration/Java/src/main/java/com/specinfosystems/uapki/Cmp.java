@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 /**
  * Клієнт для роботи з CMP-сервером ЦСК за власним протоколом (тип 13). Підтримує від 1 до 4 ідентифікаторів
@@ -55,6 +56,8 @@ final class Cmp {
 
     private static final int RECORD_TYPE = 13;
     private static final int REQUEST_STATUS = 0;
+    //  PKCS#7 хоча б з одним сертифікатом не буває меншим: порожній PKCS#7 - 39 байтів
+    private static final int MIN_PKCS7_SIZE = 400;
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
     private static final long TOTAL_TIMEOUT_SECONDS = 11;
 
@@ -67,22 +70,30 @@ final class Cmp {
      * @param pkcs7Chain ланцюжок сертифікатів у форматі PKCS#7 (CMS) Binary (може бути null)
      */
     record CmpResponse(int type, int status, byte[] pkcs7Chain) {
-        /** Хоча б один сертифікат знайдено */
-        boolean success() {
-            return status == 0;
-        }
-
-        /** Жодного сертифіката не знайдено */
+        /**
+         * Сервер відповів, що жодного сертифіката не знайдено (status == 9; знайдено - status == 1).
+         * Разом із цим статусом деякі сервери надсилають порожній PKCS#7
+         */
         boolean notFound() {
-            return status == 3;
+            return status == 9;
         }
     }
 
     /**
-     * Надсилає запит на всі адреси паралельно; результат - перша непорожня відповідь або null
-     * (усі запити невдалі або минув загальний час очікування 11 с)
+     * Надсилає запит на всі адреси паралельно; результат - перша відповідь із сертифікатами або null
+     * (жоден сервер сертифікатів не надіслав або минув загальний час очікування 11 с)
      */
     static CompletableFuture<byte[]> cmpAsync(List<String> urls, List<String> keyIds, ProxySelector proxy) {
+        return cmpAsync(urls, keyIds, null, proxy);
+    }
+
+    /**
+     * Те саме з перевіркою відповіді: accept отримує PKCS#7 кожної відповіді в порядку надходження (виклики
+     * не перетинаються) і вирішує, чи вона придатна. Результат - перша придатна відповідь; після непридатної
+     * пошук чекає на відповіді решти серверів
+     */
+    static CompletableFuture<byte[]> cmpAsync(List<String> urls, List<String> keyIds, Predicate<byte[]> accept,
+            ProxySelector proxy) {
         if (keyIds == null || keyIds.size() < 1 || keyIds.size() > 4)
             throw new UapkiException("keyIds must be from 1 to 4");
 
@@ -106,6 +117,7 @@ final class Cmp {
         CompletableFuture<byte[]> result = new CompletableFuture<>();
         List<CompletableFuture<byte[]>> requests = new ArrayList<>();
         AtomicInteger remaining = new AtomicInteger(urls.size());
+        Object acceptLock = new Object();
         if (urls.isEmpty())
             result.complete(null);
 
@@ -118,7 +130,23 @@ final class Cmp {
             }
             requests.add(request);
             request.whenComplete((response, error) -> {
-                if (error == null && response != null)
+                boolean accepted = false;
+                if (error == null && response != null) {
+                    if (accept == null) {
+                        accepted = true;
+                    } else {
+                        synchronized (acceptLock) {
+                            if (!result.isDone()) {
+                                try {
+                                    accepted = accept.test(response);
+                                } catch (RuntimeException e) {
+                                    accepted = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (accepted)
                     result.complete(response);
                 else if (remaining.decrementAndGet() == 0)
                     result.complete(null);
@@ -143,7 +171,13 @@ final class Cmp {
                 .thenApply(response -> {
                     if (response.statusCode() < 200 || response.statusCode() > 299)
                         throw new UapkiException(0x1025);
-                    return parseResponse(response.body()).pkcs7Chain();
+                    CmpResponse resp = parseResponse(response.body());
+                    //  Відповідь не за цим протоколом, "не знайдено" або PKCS#7, замалий для сертифіката, -
+                    //  не результат пошуку, навіть якщо сервер надіслав із нею якісь дані
+                    if (resp.type() != RECORD_TYPE || resp.notFound() || resp.pkcs7Chain() == null
+                            || resp.pkcs7Chain().length < MIN_PKCS7_SIZE)
+                        return null;
+                    return resp.pkcs7Chain();
                 });
     }
 
