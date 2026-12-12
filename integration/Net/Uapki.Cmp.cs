@@ -50,6 +50,9 @@ public partial class Uapki
     private const int RecordType = 13;
     private const int RequestStatus = 0;
 
+    // PKCS#7 хоча б з одним сертифікатом не буває меншим: порожній PKCS#7 - 39 байтів
+    private const int MinPkcs7Size = 400;
+
     /// <summary>Параметри запиту до CMP-сервера.</summary>
     private class CmpRequest
     {
@@ -72,11 +75,11 @@ public partial class Uapki
         public int Type { get; set; }
         public int Status { get; set; }
 
-        /// <summary>true, якщо хоча б один сертифікат знайдено (Status == 0).</summary>
-        public bool Success => Status == 0;
-
-        /// <summary>true, якщо жодного сертифіката не знайдено (Status == 3).</summary>
-        public bool NotFound => Status == 3;
+        /// <summary>
+        /// true, якщо сервер відповів, що жодного сертифіката не знайдено (Status == 9; знайдено - Status == 1).
+        /// Разом із цим статусом деякі сервери надсилають порожній PKCS#7.
+        /// </summary>
+        public bool NotFound => Status == 9;
 
         /// <summary>Ланцюжок сертифікатів у форматі PKCS#7 (CMS) Binary (може бути null).</summary>
         public byte[]? Pkcs7Chain { get; set; }
@@ -283,13 +286,32 @@ public partial class Uapki
             // Читаємо потік асинхронно з підтримкою скасування
             await stream.CopyToAsync(ms, 128 * 1024, cancellationToken).ConfigureAwait(false);
 
-            // Передаємо готовий масив у ваш метод
             var resp = ParseResponse(ms.ToArray());
+
+            // Відповідь не за цим протоколом, "не знайдено" або PKCS#7, замалий для сертифіката, - не результат
+            // пошуку, навіть якщо сервер надіслав із нею якісь дані
+            if ((resp.Type != RecordType) || resp.NotFound || (resp.Pkcs7Chain == null) || (resp.Pkcs7Chain.Length < MinPkcs7Size))
+                return null;
+
             return resp.Pkcs7Chain;
         }
     }
 
-    public static async Task<byte[]?> Cmp(List<string> urls, List<string> keyIds, IWebProxy? proxy = null, CancellationToken ct = default)
+    /// <summary>
+    /// Пошук сертифікатів за ідентифікаторами ключів на CMP-серверах ЦСК: запит іде на всі сервери одночасно,
+    /// повертається перша відповідь із сертифікатами (PKCS#7) або null.
+    /// </summary>
+    public static Task<byte[]?> Cmp(List<string> urls, List<string> keyIds, IWebProxy? proxy = null, CancellationToken ct = default)
+    {
+        return Cmp(urls, keyIds, null, proxy, ct);
+    }
+
+    /// <summary>
+    /// Те саме з перевіркою відповіді: accept отримує PKCS#7 кожної відповіді в порядку надходження і вирішує,
+    /// чи вона придатна (наприклад, чи приймає її ADD_CERT бібліотеки). Повертається перша придатна відповідь;
+    /// після непридатної пошук чекає на відповіді решти серверів.
+    /// </summary>
+    public static async Task<byte[]?> Cmp(List<string> urls, List<string> keyIds, Func<byte[], bool>? accept, IWebProxy? proxy = null, CancellationToken ct = default)
     {
         if ((keyIds == null) || (keyIds.Count < 1) || (keyIds.Count > 4))
             throw new UapkiException("keyIds must be from 1 to 4");
@@ -336,7 +358,7 @@ public partial class Uapki
             try
             {
                 var response = await completed.ConfigureAwait(false);
-                if (response is not null)
+                if ((response is not null) && ((accept is null) || accept(response)))
                 {
                     cts.Cancel();
                     return response;
