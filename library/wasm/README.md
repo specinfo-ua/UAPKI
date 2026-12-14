@@ -20,6 +20,8 @@
 - **HTTP через браузерний `fetch()`**: libcurl не збирається — `HttpHelper` (`common/pkix/http-helper.cpp`, гілка `\\\_\\\_EMSCRIPTEN\\\_\\\_`) виконує TSP/OCSP/CRL запити через `fetch()`. Бібліотека чекає синхронних відповідей, тому збірка використовує **Asyncify** (`-sASYNCIFY`): WASM-стек призупиняється на час очікування Promise. Наслідок для інтеграторів: `process()` треба викликати асинхронно — `Module.cwrap("process", …, \\\{ async: true \\\})` — і чекати результат через `await`. **Обмеження CORS**: браузер дозволить запит лише якщо TSP/OCSP/CRL-сервер віддає CORS-заголовки; інакше — `CONNECTION\\\_ERROR`. Публічні українські TSP-сервери CORS зазвичай не дозволяють, тож для CAdES-T у продакшні потрібен reverse-proxy на своєму домені. Без мережі (`"offline": true`) доступний CAdES-BES з `options.ignoreCertStatus: true`. Порада: TSP-URL із сертифіката підписувача має пріоритет над конфігом; щоб використати свій (проксі-)URL — `tsp: \\\{ url: "…", forced: true \\\}`.
 
 - **Файли** — у віртуальній файловій системі Emscripten (MEMFS): файл контейнера записується у MEMFS (наприклад, `/storage/key.p12`), і цей шлях передається методу `OPEN`. MEMFS живе в межах сесії сторінки.
+- **Великі файли** — без копії в пам'яті: у Web Worker файл сторінки (`File`, `Blob`) монтується файловою системою WORKERFS і читається за шляхом, наприклад методом `DIGEST` з параметром `file`:
+  `FS.mkdir('/work'); FS.mount(FS.filesystems.WORKERFS, { blobs: [{ name: 'doc.pdf', data: file }] }, '/work');` → `"file": "/work/doc.pdf"`. WORKERFS працює лише у воркері.
 
 - ~~**Ентропія** — `uapkic/src/entropy.c` у гілці `\\\_\\\_EMSCRIPTEN\\\_\\\_` тягне випадкові байти з `Module.getRandomValue()` (реалізовано в `pre.js` через `crypto.getRandomValues`).~~
 

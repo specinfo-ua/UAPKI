@@ -35,6 +35,9 @@ target_link_options(${PROJECT_NAME} PRIVATE
     "-sASYNCIFY=1"
     "-sASYNCIFY_STACK_SIZE=131072"
     "-sINVOKE_RUN=0"
+    #  WORKERFS: a File or a Blob of the page is mounted in a worker and read in place by its path
+    #  (DIGEST of a large file without a copy of it in memory); the compiled module is the same
+    "-lworkerfs.js"
 )
 
 #  Platform output dir (library/out/wasm, see the root CMakeLists) and the
