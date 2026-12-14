@@ -434,7 +434,7 @@ int CrlStore::loadDir (void)
         if (s_genname != it->getFileName()) {
             const string s_oldpath = m_Path + it->getFileName();
             const string s_newpath = m_Path + s_genname;
-            if (rename(s_oldpath.c_str(), s_newpath.c_str()) == 0) {
+            if (rename_file(s_oldpath.c_str(), s_newpath.c_str()) == RET_OK) {
                 (void)it->setFileName(s_genname);
             }
         }
