@@ -217,7 +217,11 @@ int uapki_init (JSON_Object* joParams, JSON_Object* joResult)
     size_t cnt_trustlists = 0, cnt_refusedlists = 0;
     bool offline;
     uint32_t selftest_status = 0;
-    uint32_t* p_selftest_status = ParsonHelper::jsonObjectGetBoolean(joParams, "skipSelfTest", false) ? nullptr : &selftest_status;
+    //  The self-test is done by the first INIT of the process: an INIT that follows a DEINIT (or an INIT that
+    //  failed for another reason) does not repeat it
+    static bool crypto_initialized = false;
+    uint32_t* p_selftest_status = (crypto_initialized || ParsonHelper::jsonObjectGetBoolean(joParams, "skipSelfTest", false))
+        ? nullptr : &selftest_status;
 
     if (!lib_config || !lib_cerstore || !lib_crlstore) {
         SET_ERROR(RET_UAPKI_GENERAL_ERROR);
@@ -233,6 +237,7 @@ int uapki_init (JSON_Object* joParams, JSON_Object* joResult)
     }
 
     DO(uapkic_init(nullptr, p_selftest_status));
+    crypto_initialized = true;
 
     if (!fn_config.empty()) {
         DO(load_config(json, fn_config));

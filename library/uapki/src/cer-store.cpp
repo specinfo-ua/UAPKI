@@ -32,7 +32,7 @@
 #endif
 #include <string.h>
 #include <algorithm>
-#include <fstream>
+#include <sstream>
 #include <map>
 #include <set>
 #include "cer-store.h"
@@ -514,6 +514,18 @@ bool cutChainAtTrusted (
     return false;
 }
 
+static bool write_file_utf8 (
+        const string& fileName,
+        const void* data,
+        const size_t size
+)
+{
+    FILE* f = fopen_utf8(fileName.c_str(), 1);
+    if (!f) return false;
+    const bool ok = (size == 0) || (fwrite(data, 1, size, f) == size);
+    return (fclose(f) == 0) && ok;
+}
+
 //  One line per trusted list: "<sequence number> <identifier of the list>"
 static const char* TRUST_LIST_SEQUENCES_FILE = "trust-lists.seq";
 static const char* TRUST_LIST_EXT = ".xml";
@@ -613,9 +625,16 @@ int CerStore::applyTrustList (
     //  The numbers accepted before, also by another instance of the library with the same directory
     const string file_name = seq_path.empty() ? string() : (seq_path + TRUST_LIST_SEQUENCES_FILE);
     if (!file_name.empty()) {
-        ifstream file(file_name);
+        //  The path is UTF-8 (on Windows the streams of the C++ library take it in the ANSI code page)
+        SmartBA sba_file;
+        string s_file;
+        if ((ba_alloc_from_file(file_name.c_str(), &sba_file) == RET_OK) && (sba_file.size() > 0)) {
+            s_file.assign((const char*)sba_file.buf(), sba_file.size());
+        }
+        istringstream file(s_file);
         string line;
         while (getline(file, line)) {
+            if (!line.empty() && (line.back() == '\r')) line.pop_back();
             const size_t pos = line.find(' ');
             if ((pos == string::npos) || (pos == 0)) continue;
             const string id = line.substr(pos + 1);
@@ -632,25 +651,20 @@ int CerStore::applyTrustList (
     }
     m_TrustListSequences[listId] = sequenceNumber;
     if (!file_name.empty()) {
-        ofstream file(file_name, ios::trunc);
+        ostringstream file;
         for (const auto& it : m_TrustListSequences) {
             file << it.second << ' ' << it.first << '\n';
         }
-        if (!file.good()) return RET_UAPKI_FILE_WRITE_ERROR;
+        const string s_seqs = file.str();
+        if (!write_file_utf8(file_name, s_seqs.data(), s_seqs.size())) return RET_UAPKI_FILE_WRITE_ERROR;
     }
     //  The accepted list replaces its previous version in the directory of the lists
     if (stored) *stored = false;
     if (baList && !storeName.empty() && !list_path.empty()) {
         const string s_file = list_path + storeName + TRUST_LIST_EXT;
         const string s_temp = s_file + ".tmp";
-        {
-            ofstream file(s_temp, ios::trunc | ios::binary);
-            file.write((const char*)ba_get_buf_const(baList), (std::streamsize)ba_get_len(baList));
-            file.flush();
-            if (!file.good()) return RET_UAPKI_FILE_WRITE_ERROR;
-        }
-        (void)std::remove(s_file.c_str());
-        if (std::rename(s_temp.c_str(), s_file.c_str()) != 0) return RET_UAPKI_FILE_WRITE_ERROR;
+        if (!write_file_utf8(s_temp, ba_get_buf_const(baList), ba_get_len(baList))) return RET_UAPKI_FILE_WRITE_ERROR;
+        if (rename_file(s_temp.c_str(), s_file.c_str()) != RET_OK) return RET_UAPKI_FILE_WRITE_ERROR;
         if (stored) *stored = true;
     }
 
@@ -836,7 +850,7 @@ int CerStore::loadDir (void)
         if (s_genname != it->getFileName()) {
             const string s_oldpath = m_Path + it->getFileName();
             const string s_newpath = m_Path + s_genname;
-            if (rename(s_oldpath.c_str(), s_newpath.c_str()) == 0) {
+            if (rename_file(s_oldpath.c_str(), s_newpath.c_str()) == RET_OK) {
                 (void)it->setFileName(s_genname);
             }
         }

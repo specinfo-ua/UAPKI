@@ -190,7 +190,10 @@ int ba_to_file(const ByteArray * ba, const char * utf8path)
 cleanup:
 
     if (pFile) {
-        fclose(pFile);
+        //  The data may be written only when the file is closed (a full disk, a network drive)
+        if ((fclose(pFile) != 0) && (ret == RET_OK)) {
+            ret = RET_UAPKI_FILE_WRITE_ERROR;
+        }
     }
 
     return ret;
@@ -215,4 +218,31 @@ int delete_file(const char * utf8path)
 #endif
 
     return (r == 0) ? RET_OK : RET_UAPKI_FILE_DELETE_ERROR;
+}
+
+int rename_file(const char * utf8path_from, const char * utf8path_to)
+{
+    int r = -1;
+
+    if (!utf8path_from || !utf8path_to) return RET_UAPKI_INVALID_PARAMETER;
+
+#ifdef _WIN32
+    {
+        wchar_t* ws_from = utf8_to_wchar(utf8path_from);
+        wchar_t* ws_to = utf8_to_wchar(utf8path_to);
+        if ((ws_from != NULL) && (ws_to != NULL)) {
+            //  An existing file is replaced with its attributes and access rights kept
+            r = (ReplaceFileW(ws_to, ws_from, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL) ||
+                MoveFileExW(ws_from, ws_to, MOVEFILE_REPLACE_EXISTING)) ? 0 : -1;
+        }
+        free(ws_from);
+        free(ws_to);
+    }
+#elif defined(__linux__) || defined(__APPLE__) || defined(__GNUC__)
+    r = rename(utf8path_from, utf8path_to);
+#else
+#error Unsupported platform
+#endif
+
+    return (r == 0) ? RET_OK : RET_UAPKI_FILE_WRITE_ERROR;
 }

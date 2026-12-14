@@ -71,6 +71,9 @@ int ba_to_file(const ByteArray * ba, const char * utf8path);
 //  Додаткова функція: видалення файлу
 int delete_file(const char * utf8path);
 
+/* Renames a file, an existing file with the new name is replaced */
+int rename_file(const char * utf8path_from, const char * utf8path_to);
+
 
 #ifdef  __cplusplus
 }

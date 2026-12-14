@@ -28,6 +28,9 @@
 #define FILE_MARKER "cm-pkcs12/storage/file-storage.cpp"
 
 #include <stdlib.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include "file-storage.h"
 #include "cm-errors.h"
 #include "ba-utils.h"
@@ -697,7 +700,24 @@ int FileStorage::saveBuffer (void)
     int ret = RET_OK;
     if (!m_Filename.empty()) {
         if (ba_get_len(m_Buffer) > 0) {
-            ret = ba_to_file(m_Buffer, m_Filename.c_str());
+            //  Written next to the file and then put in its place: a write that fails (a full disk, the power)
+            //  leaves the file with the keys as it was
+            const string s_temp = m_Filename + ".tmp";
+            ret = ba_to_file(m_Buffer, s_temp.c_str());
+#ifndef _WIN32
+            {   //  The access rights of the file with the keys are kept (a new file gets the default ones)
+                struct stat st;
+                if ((ret == RET_OK) && (stat(m_Filename.c_str(), &st) == 0)) {
+                    (void)chmod(s_temp.c_str(), st.st_mode & 07777);
+                }
+            }
+#endif
+            if (ret == RET_OK) {
+                ret = rename_file(s_temp.c_str(), m_Filename.c_str());
+            }
+            if (ret != RET_OK) {
+                (void)delete_file(s_temp.c_str());
+            }
         }
         else {
             ret = delete_file(m_Filename.c_str());

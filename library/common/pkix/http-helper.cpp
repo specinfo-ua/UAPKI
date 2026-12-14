@@ -115,6 +115,11 @@ static size_t cb_curlwrite (
     return realsize;
 }   //  cb_curlwrite
 
+//  Every transfer is bounded (a server that accepts the connection and does not answer would hold the caller
+//  forever), and libcurl never installs SIGALRM handlers in a multithreaded process
+static const long CURL_CONNECT_TIMEOUT_MS = 10000;
+static const long CURL_TOTAL_TIMEOUT_MS = 60000;
+
 static bool curl_set_url_and_proxy (
         CURL* curl,
         const string& uri
@@ -129,6 +134,10 @@ static bool curl_set_url_and_proxy (
         //  A libcurl built without TLS knows no https
         if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http") != CURLE_OK) return false;
     }
+
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, CURL_CONNECT_TIMEOUT_MS);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, CURL_TOTAL_TIMEOUT_MS);
 
     //  Redirects are followed (a CA moves its CRLs from http:// to https://), only to http and https and not
     //  endlessly; a POST (OCSP, TSP) stays a POST after 301/302/303
