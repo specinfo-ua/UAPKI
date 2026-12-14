@@ -607,6 +607,10 @@ public partial class Uapki
         string list_certs_cmd = Request("LIST_CERTS", parameters, jsonCtx.ListCertsParams);
 
         var ret = JsonSerializer.Deserialize(Process(list_certs_cmd), jsonCtx.CertsListResult) ?? throw new UapkiException(0x2001);
+        //  An error is not an empty list: the caller tells "no certificates" from "the list is not given"
+        if (ret.ErrorCode != 0)
+            throw new UapkiException(ret.ErrorCode);
+
         if (ret.Result?.CertInfos is null)
             return new List<CertificateShortInfo>();
 

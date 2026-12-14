@@ -214,7 +214,9 @@ public partial class Uapki
                 var key = keys[i];
                 var ids = new List<string> { key.Id };
                 if (key.KeyId2 is not null) ids.Add(key.KeyId2!);
-                key.Certs = GetCertsShortInfoList(keyIds: ids);
+                //  The keys of the storage are listed even when the certificates of a key are not given
+                try { key.Certs = GetCertsShortInfoList(keyIds: ids); }
+                catch (UapkiException) { key.Certs = new List<CertificateShortInfo>(); }
                 keys[i] = key;
             }
         }

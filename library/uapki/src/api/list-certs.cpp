@@ -256,7 +256,15 @@ int uapki_list_certs (Context& context, JSON_Object* joParams, JSON_Object* joRe
 
         ret = storage->sessionGetCertificates(vba_certs);
         if (ret == RET_UAPKI_NOT_SUPPORTED) {
-            DO(storage->keyGetCertificates(vba_certs));
+            //  A storage that keeps no certificates at all (neither the session nor the key gives them): the list
+            //  is empty, it is not an error
+            ret = storage->keyGetCertificates(vba_certs);
+            if ((ret == RET_UAPKI_NOT_SUPPORTED) || (ret == RET_UAPKI_KEY_NOT_SELECTED)) {
+                ret = RET_OK;
+            }
+            if (ret != RET_OK) {
+                SET_ERROR(ret);
+            }
         }
 
         for (const auto& it : vba_certs) {
