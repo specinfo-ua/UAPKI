@@ -68,7 +68,7 @@ int uapki_list_crls (Context& context, JSON_Object* joParams, JSON_Object* joRes
         DO(json_array_append_base64(ja_crlids, crl_item->getCrlId()));
         if (show_crlinfos) {
             DO_JSON(json_array_append_value(ja_crlinfos, json_value_init_object()));
-            JSON_Object* jo_crlinfo = json_array_get_object(ja_crlinfos, idx);
+            JSON_Object* jo_crlinfo = json_array_get_object(ja_crlinfos, json_array_get_count(ja_crlinfos) - 1);
             DO(json_object_set_base64(jo_crlinfo, "crlId", crl_item->getCrlId()));
             DO(Crl::infoToJson(jo_crlinfo, crl_item));
             if (crl_item->getActuality() == Crl::CrlItem::Actuality::OBSOLETE) {

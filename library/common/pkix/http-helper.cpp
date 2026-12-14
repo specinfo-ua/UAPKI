@@ -80,6 +80,9 @@ static HTTP_HELPER http_helper;
 
 
 #if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+//  The largest answer that is taken (the biggest CRLs are tens of megabytes): a server cannot fill the memory
+static const size_t HTTP_MAX_RESPONSE_SIZE = 256 * 1024 * 1024;
+
 static size_t cb_curlwrite (
         void* dataIn,
         size_t size,
@@ -92,8 +95,12 @@ static size_t cb_curlwrite (
     size_t old_len = ba_get_len(data);
     uint8_t* buf;
 
-    ba_change_len(data, old_len + realsize);
+    //  Returning another number than realsize stops the transfer with an error
+    if (realsize == 0) return 0;
+    if ((old_len > HTTP_MAX_RESPONSE_SIZE) || (realsize > HTTP_MAX_RESPONSE_SIZE - old_len)) return 0;
+    if (ba_change_len(data, old_len + realsize) != RET_OK) return 0;
     buf = (uint8_t*)ba_get_buf(data);
+    if (!buf) return 0;
     memcpy(&(buf[old_len]), dataIn, realsize);
 
     return realsize;
@@ -113,6 +120,13 @@ static bool curl_set_url_and_proxy (
 {
     CURLcode rv_ccode = curl_easy_setopt(curl, CURLOPT_URL, uri.c_str());
     if (rv_ccode != CURLE_OK) return false;
+
+    //  Only http and https are requested: a URL comes from a certificate, a CRL, a signature or a parameter
+    //  (file://, ftp://, gopher:// and the others of libcurl are not for it)
+    if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK) {
+        //  A libcurl built without TLS knows no https
+        if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http") != CURLE_OK) return false;
+    }
 
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, CURL_CONNECT_TIMEOUT_MS);

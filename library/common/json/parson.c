@@ -691,6 +691,10 @@ static int parse_utf16(const char **unprocessed, char **processed) {
     if (!parse_succeeded) {
         return JSONFailure;
     }
+    if (cp == 0) {
+        /* \u0000 ends a C string: the value would be compared and used cut short */
+        return JSONFailure;
+    }
     if (cp < 0x80) {
         processed_ptr[0] = (char)cp; /* 0xxxxxxx */
     } else if (cp < 0x800) {

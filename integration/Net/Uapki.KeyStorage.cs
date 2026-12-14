@@ -138,9 +138,17 @@ public partial class Uapki
         public KeyStorageOpenMode Mode { get; init; }
     }
 
+    //  .P12 and .PFX in any case of letters are written to as .p12 and .pfx are
+    private static bool IsPkcs12Extension(string ext)
+    {
+        return ext.Equals(".p12", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pfx", StringComparison.OrdinalIgnoreCase);
+    }
+
     public class KeyStorageInfo
     {
         public List<MechanismInfo>? Mechanisms { get; init; }
+        //  Certificates of the storage that were not read when it was opened (the library of version 3)
+        public int? CertsNotRead { get; init; }
         public bool? UserPresense { get; init; }
     }
 
@@ -185,7 +193,7 @@ public partial class Uapki
         else
         {
             var ext = Path.GetExtension(storage.Id);
-            if ((mode == KeyStorageOpenMode.RO) || (storage.ProviderId == "PKCS12" && ext != ".p12" && ext != ".pfx"))
+            if ((mode == KeyStorageOpenMode.RO) || (storage.ProviderId == "PKCS12" && !IsPkcs12Extension(ext)))
                 openMode = "RO";
         }
 
@@ -267,7 +275,7 @@ public partial class Uapki
         else
         {
             var ext = Path.GetExtension(fileName);
-            if ((mode == KeyStorageOpenMode.RO) || (ext != ".p12" && ext != ".pfx"))
+            if ((mode == KeyStorageOpenMode.RO) || !IsPkcs12Extension(ext))
                 openMode = "RO";
         }
 
@@ -304,12 +312,19 @@ public partial class Uapki
 
         string close_cmd = Request("CLOSE");
 
-        var ret = JsonSerializer.Deserialize(Process(close_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        OpenedKeyStorage = null;
-        SelectedKey = null;
+        //  The library forgets the storage even when its provider fails to close it (a token pulled out):
+        //  the state here is cleared in any case, or no storage could be opened until the restart
+        try
+        {
+            var ret = JsonSerializer.Deserialize(Process(close_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
+            if (ret.ErrorCode != 0)
+                throw new UapkiException(ret.ErrorCode);
+        }
+        finally
+        {
+            OpenedKeyStorage = null;
+            SelectedKey = null;
+        }
     }
 
     public void ChangePassword(string newPassword)
