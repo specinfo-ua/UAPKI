@@ -720,6 +720,16 @@ int CerItem::checkValidity (
     return RET_OK;
 }
 
+HashAlg CerItem::getOcspHashAlgo (void) const
+{
+    string s_signalgo;
+
+    if (!m_Cert || (Util::oidFromAsn1(&m_Cert->signatureAlgorithm.algorithm, s_signalgo) != RET_OK)) return HASH_ALG_SHA1;
+    if (oid_is_parent(OID_DSTU4145_WITH_DSTU7564, s_signalgo.c_str())) return HASH_ALG_DSTU7564_256;
+    if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, s_signalgo.c_str())) return HASH_ALG_GOST34311;
+    return HASH_ALG_SHA1;
+}
+
 string CerItem::generateFileName (void) const
 {
     SmartBA sba_issuerandsn, sba_hashvalue;

@@ -52,7 +52,7 @@ int uapki_cert_status_by_ocsp (Context& context, JSON_Object* joParams, JSON_Obj
     Ocsp::OcspHelper ocsp_helper;
     Cert::CerStore& cer_store = *cert_validator.getCerStore();
     Cert::CerItem* cer_issuer = nullptr;
-    SmartBA sba_issuercertid, sba_serialnumber, sba_issuerbytes, sba_resp;
+    SmartBA sba_issuercertid, sba_serialnumber, sba_issuerbytes, sba_issuerpublickey, sba_resp;
 
     const string s_url = ParsonHelper::jsonObjectGetString(joParams, "url");
     const uint32_t nonce_len = ParsonHelper::jsonObjectGetUint32(joParams, "nonceLen", 0);
@@ -65,10 +65,12 @@ int uapki_cert_status_by_ocsp (Context& context, JSON_Object* joParams, JSON_Obj
     if (!sba_issuercertid.empty()) {
         //  Note: if cert not found the just return RET_UAPKI_CERT_NOT_FOUND without 'expectedCerts'
         DO(cer_store.getCertByCertId(sba_issuercertid.get(), &cer_issuer));
+        //  The certificate itself is not given: the hash is chosen by the signature of the issuer certificate
+        DO(CertValidator::CertValidator::publicKeyFromSpki(cer_issuer->getSpki(), &sba_issuerpublickey));
         DO(ocsp_helper.addIssuerAndSN(
-            cer_issuer->getAlgoKeyId(),
+            cer_issuer->getOcspHashAlgo(),
             cer_issuer->getSubject(),
-            cer_issuer->getKeyId(),
+            sba_issuerpublickey.get(),
             sba_serialnumber.get()
         ));
     }

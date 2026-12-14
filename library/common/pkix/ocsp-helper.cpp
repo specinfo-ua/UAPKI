@@ -142,23 +142,24 @@ cleanup:
 int OcspHelper::addIssuerAndSN (
         const HashAlg hashAlgo,
         const ByteArray* baIssuerName,
-        const ByteArray* baIssuerKeyId,
+        const ByteArray* baIssuerPublicKey,
         const ByteArray* baSerialNumber
 )
 {
     int ret = RET_OK;
     UapkiNS::AlgorithmIdentifier aid_hashalgo;
-    SmartBA sba_issuernamehash;
+    SmartBA sba_issuerkeyhash, sba_issuernamehash;
 
-    if (!m_OcspRequest || !baIssuerName || !baIssuerKeyId || !baSerialNumber) return RET_UAPKI_INVALID_PARAMETER;
+    if (!m_OcspRequest || !baIssuerName || !baIssuerPublicKey || !baSerialNumber) return RET_UAPKI_INVALID_PARAMETER;
 
     aid_hashalgo.algorithm = string(hash_to_oid(hashAlgo));
     DO(::hash(hashAlgo, baIssuerName, &sba_issuernamehash));
+    DO(::hash(hashAlgo, baIssuerPublicKey, &sba_issuerkeyhash));
 
     DO(addCertId(
         aid_hashalgo,
         sba_issuernamehash.get(),
-        baIssuerKeyId,
+        sba_issuerkeyhash.get(),
         baSerialNumber
     ));
 
@@ -530,7 +531,7 @@ int OcspHelper::findSingleResponse (
             (memcmp(cert_id.issuerNameHash.buf, sba_namehash.buf(), sba_namehash.size()) != 0)
         ) continue;
 
-        //  The issuer key hash is the hash of its public key (RFC 6960); UAPKI itself sends the key id
+        //  The issuer key hash is the hash of its public key (RFC 6960); earlier versions of UAPKI sent the key id
         bool key_matches = baIssuerKeyId &&
             ((size_t)cert_id.issuerKeyHash.size == ba_get_len(baIssuerKeyId)) &&
             (memcmp(cert_id.issuerKeyHash.buf, ba_get_buf_const(baIssuerKeyId), ba_get_len(baIssuerKeyId)) == 0);

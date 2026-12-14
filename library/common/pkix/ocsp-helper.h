@@ -112,11 +112,12 @@ namespace Ocsp {
             const ByteArray* baIssuerKeyHash,
             const ByteArray* baSerialNumber
         );
-        //  issuerNameHash = hash(issuerName), issuerKeyHash = issuerKeyId
+        //  issuerNameHash = hash(issuerName), issuerKeyHash = hash(issuerPublicKey): the content of
+        //  subjectPublicKey without the unused-bits octet (RFC 6960, 4.1.1)
         int addIssuerAndSN (
             const HashAlg hashAlgo,
             const ByteArray* baIssuerName,
-            const ByteArray* baIssuerKeyId,
+            const ByteArray* baIssuerPublicKey,
             const ByteArray* baSerialNumber
         );
         int genNonce (

@@ -290,6 +290,10 @@ public:
     HashAlg getAlgoKeyId (void) const {
         return m_AlgoKeyId;
     }
+    //  Hash algorithm of the CertID of an OCSP request (RFC 6960, 4.1.1), by the signature algorithm of the
+    //  certificate: DSTU 4145 with DSTU 7564 - DSTU 7564-256, DSTU 4145 with GOST 34.311 - GOST 34.311,
+    //  any other - SHA-1
+    HashAlg getOcspHashAlgo (void) const;
     const ByteArray* getAuthorityKeyId (void) const {
         return m_AuthorityKeyId;
     }

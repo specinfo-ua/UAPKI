@@ -820,7 +820,7 @@ int CertValidator::validateByOcsp (
     const LibraryConfig::OcspParams& ocsp_params = m_LibConfig->getOcsp();
     Cert::CertStatusInfo& certstatusinfo_by_ocsp = cerSubject->getCertStatusByOcsp();
     Ocsp::OcspHelper ocsp_helper;
-    SmartBA sba_ocsprequest, sba_ocspresponse;
+    SmartBA sba_issuerpublickey, sba_ocsprequest, sba_ocspresponse;
     const ByteArray* pba_ocspresponse = nullptr;
 
     if (joResult) {
@@ -852,10 +852,11 @@ int CertValidator::validateByOcsp (
         if (!cerIssuer) {
             SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
         }
+        DO(publicKeyFromSpki(cerIssuer->getSpki(), &sba_issuerpublickey));
         DO(ocsp_helper.addIssuerAndSN(
-            cerIssuer->getAlgoKeyId(),
+            cerSubject->getOcspHashAlgo(),
             cerIssuer->getSubject(),
-            cerIssuer->getKeyId(),
+            sba_issuerpublickey.get(),
             cerSubject->getSerialNumber()
         ));
         if (ocsp_params.nonceLen > 0) {
