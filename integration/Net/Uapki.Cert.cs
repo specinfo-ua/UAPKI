@@ -83,7 +83,9 @@ public partial class Uapki
                 if (TITLE is not null) result += "TITLE=" + TITLE + delimiter;
                 if (G is not null) result += "G=" + G + delimiter;
                 if (SN is not null) result += "SN=" + SN + delimiter;
-                return result.Remove(result.Length - delimiter.Length);
+                if (H is not null) result += "H=" + H + delimiter;
+                //  A name without these attributes (an empty subject) gives an empty string
+                return result.Length == 0 ? result : result.Remove(result.Length - delimiter.Length);
             }
         }
     }
@@ -154,6 +156,26 @@ public partial class Uapki
             }
         }
 
+        //  Length of the value of the element; offset is moved to the value. null - another tag or the value is out of the data
+        private static int? ReadDerHeader(byte[] data, ref int offset, byte tag)
+        {
+            if (offset + 2 > data.Length || data[offset] != tag)
+                return null;
+
+            int length = data[offset + 1];
+            offset += 2;
+            if (length >= 0x80)
+            {
+                int count = length & 0x7F;
+                if (count == 0 || count > 3 || offset + count > data.Length)
+                    return null;
+                length = 0;
+                for (int i = 0; i < count; i++)
+                    length = (length << 8) | data[offset++];
+            }
+            return length <= data.Length - offset ? length : null;
+        }
+
         [JsonIgnore]
         public  int PublicKeyBits
         {
@@ -162,6 +184,9 @@ public partial class Uapki
                 if (Algorithm == KeyAlgo.Dstu4145) return PublicKeyRaw.Length * 8;
                 else if (Algorithm == KeyAlgo.Ecdsa)
                 {
+                    if (PublicKeyRaw.Length == 0)
+                        return 0;
+
                     var pkBits = (PublicKeyRaw.Length - 1) * 8;
                     if (PublicKeyRaw[0] == 0x04)
                         pkBits >>= 1;
@@ -169,30 +194,13 @@ public partial class Uapki
                 }
                 else if (Algorithm == KeyAlgo.Rsa)
                 {
-                    int offset = 2;
-                    int lenLen = 1;
-                    if ((PublicKeyRaw[1] & 0x80) == 0x80)
-                        offset += PublicKeyRaw[1] & 0xF;
+                    //  RSAPublicKey ::= SEQUENCE { modulus INTEGER, ... }; 0 - the key is not encoded so
+                    int offset = 0;
+                    if (ReadDerHeader(PublicKeyRaw, ref offset, 0x30) is null ||
+                        ReadDerHeader(PublicKeyRaw, ref offset, 0x02) is not int length || length == 0)
+                        return 0;
 
-                    offset++;
-
-                    if ((PublicKeyRaw[offset] & 0x80) == 0x80)
-                    {
-                        lenLen = PublicKeyRaw[offset] & 0xF;
-                        offset++;
-                    }
-
-                    var pkBits = PublicKeyRaw[offset] * 8;
-                    if (lenLen == 2)
-                    {
-                        pkBits *= 256;
-                        pkBits += PublicKeyRaw[offset + 1] * 8;
-                    }
-
-                    if (PublicKeyRaw[offset + lenLen] == 0)
-                        pkBits -= 8;
-
-                    return pkBits;
+                    return (PublicKeyRaw[offset] == 0 ? length - 1 : length) * 8;
                 }
                 return 0;
             }
@@ -245,7 +253,8 @@ public partial class Uapki
             get { return _extensions; }
             init
             {
-                _extensions = value;
+                //  Null - a certificate without extensions or an answer with an error: then there is no Subject either
+                _extensions = value ?? new List<Extension>();
 
                 foreach (var extension in _extensions)
                 {
@@ -314,8 +323,9 @@ public partial class Uapki
 
                                 foreach (var name in extension.Decoded!.Value.GeneralNames!)
                                 {
-                                    SubjectAltName_Dns = name.Dns;
-                                    SubjectAltName_Email = name.Email;
+                                    //  The first name of each kind: the other names do not erase it
+                                    SubjectAltName_Dns ??= name.Dns;
+                                    SubjectAltName_Email ??= name.Email;
                                 }
                                 break;
 
@@ -385,8 +395,7 @@ public partial class Uapki
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.6.1") UNIT = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.7.1") USER = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.11.1") EDDR = attrib.Value;
-                                    else
-                                        throw new UapkiException(1);
+                                    //  An attribute that is not known is skipped, the next ones are read
                                 }
                                 break;
 
@@ -397,10 +406,10 @@ public partial class Uapki
                     catch { /*do nothing*/ }
                 }
 
-                if (DRFO is null && Subject.SERIALNUMBER is not null && Subject.SERIALNUMBER.StartsWith("TINUA-"))
+                if (DRFO is null && Subject?.SERIALNUMBER is not null && Subject.SERIALNUMBER.StartsWith("TINUA-"))
                     DRFO = Subject.SERIALNUMBER.Substring(6);
 
-                if (EDRPOU is null && Subject.OI is not null && Subject.OI.StartsWith("NTRUA-"))
+                if (EDRPOU is null && Subject?.OI is not null && Subject.OI.StartsWith("NTRUA-"))
                     EDRPOU = Subject.OI.Substring(6);
             }
         }
@@ -829,7 +838,7 @@ public partial class Uapki
         [JsonIgnore]
         public  DateTime ThisUpdate => ConvertUtcTimeToDateTime(ThisUpdateRaw);
 
-        [JsonPropertyName("NextUpdate")]
+        [JsonPropertyName("nextUpdate")]
         public string? NextUpdateRaw { get; init; }
 
         [JsonIgnore]

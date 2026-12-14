@@ -161,7 +161,8 @@ public partial class Uapki
                 if (CrlSign) s += UapkiResources.CrlSign + delimiter;
                 if (EncipherOnly) s += UapkiResources.EncipherOnly + delimiter;
                 if (DecipherOnly) s += UapkiResources.DecipherOnly + delimiter;
-                return s.Remove(s.Length - delimiter.Length);
+                //  A certificate without the key usage extension gives an empty string
+                return s.Length == 0 ? s : s.Remove(s.Length - delimiter.Length);
             }
         }
 

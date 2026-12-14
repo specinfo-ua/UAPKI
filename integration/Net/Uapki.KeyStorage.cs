@@ -107,11 +107,10 @@ public partial class Uapki
             string storages_cmd = Request("STORAGES", p => p.WriteString("provider", provider.Id));
 
             var ret = JsonSerializer.Deserialize(Process(storages_cmd), jsonCtx.StoragesResult) ?? throw new UapkiException(0x2001);
-            if (ret.ErrorCode != 0)
-                throw new UapkiException(ret.ErrorCode);
-
-            if (ret.Result is null)
-                throw new UapkiException(0x2001);
+            //  A provider that cannot list its storages now (no PKCS#11 module is loaded, a token fails) gives none:
+            //  the storages of the other providers are still listed
+            if (ret.ErrorCode != 0 || ret.Result is null)
+                continue;
 
             if (ret.Result.Storages is not null)
             {

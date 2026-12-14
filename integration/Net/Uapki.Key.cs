@@ -249,6 +249,9 @@ public partial class Uapki
 
         string select_cmd = Request("SELECT_KEY", p => p.WriteString("certId", certId));
 
+        //  The library has no key or another key selected when the request or reading its certificate fails:
+        //  the key selected before is not kept here
+        SelectedKey = null;
         var ret = JsonSerializer.Deserialize(Process(select_cmd), jsonCtx.SelectKeyResult) ?? throw new UapkiException(0x2001);
         if (ret.ErrorCode != 0)
             throw new UapkiException(ret.ErrorCode);
@@ -267,6 +270,9 @@ public partial class Uapki
 
         string select_cmd = Request("SELECT_KEY", p => p.WriteString("id", keyId));
 
+        //  The library has no key or another key selected when the request or reading its certificate fails:
+        //  the key selected before is not kept here
+        SelectedKey = null;
         var ret = JsonSerializer.Deserialize(Process(select_cmd), jsonCtx.SelectKeyResult) ?? throw new UapkiException(0x2001);
         if (ret.ErrorCode != 0)
             throw new UapkiException(ret.ErrorCode);

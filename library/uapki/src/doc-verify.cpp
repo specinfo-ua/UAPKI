@@ -2050,6 +2050,14 @@ int VerifiedSignerInfo::verifySignedAttribute (
 
     //  Get signer certificate
     ret = getCerStore()->getCertBySID(m_SignerInfo.getSidEncoded(), &m_CerSigner);
+    if ((ret == RET_UAPKI_CERT_NOT_FOUND) && !m_CadesXlInfo.certValues.empty()) {
+        //  The certificate-values attribute holds the signing certificate that is not in SignedData.certificates
+        //  (ETSI EN 319 122-1, A.1.1.2)
+        vector<Cert::CerStore::AddedCerItem> added_ceritems;
+        if (getCerStore()->addCerts(Cert::NOT_TRUSTED, Cert::NOT_PERMANENT, m_CadesXlInfo.certValues, added_ceritems) == RET_OK) {
+            ret = getCerStore()->getCertBySID(m_SignerInfo.getSidEncoded(), &m_CerSigner);
+        }
+    }
     if ((ret == RET_OK) && (m_SignerInfo.getSidType() == Pkcs7::SignerIdentifierType::SUBJECT_KEYID)) {
         //  One key may have certificates of several CAs (re-issued on the same key)
         selectSignerByKeyId(signatureCerts);

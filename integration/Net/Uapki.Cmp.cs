@@ -150,6 +150,8 @@ public partial class Uapki
         // OID
         ExpectTag(der, ref pos, 0x06, "OID");
         int oidLen = ReadLength(der, ref pos);
+        if (oidLen > der.Length - pos)
+            throw new InvalidDataException("Довжина OID більша за відповідь.");
         pos += oidLen; // пропускаємо байти OID
 
         // CONTEXT SPECIFIC [0]
@@ -158,7 +160,10 @@ public partial class Uapki
 
         // OCTET STRING
         ExpectTag(der, ref pos, 0x04, "OCTET STRING");
+        // Довжину задає сервер: пам'ять - лише під дані, які справді надійшли
         int payloadLen = ReadLength(der, ref pos);
+        if (payloadLen > der.Length - pos)
+            throw new InvalidDataException("Довжина OCTET STRING більша за відповідь.");
         byte[] payload = new byte[payloadLen];
         Array.Copy(der, pos, payload, 0, payloadLen);
 
@@ -251,9 +256,13 @@ public partial class Uapki
         if (first < 0x80) return first;
 
         int numBytes = first & 0x7F;
+        if (numBytes == 0 || numBytes > 4 || numBytes > data.Length - pos)
+            throw new InvalidDataException("Некоректна довжина елемента.");
         int length = 0;
         for (int i = 0; i < numBytes; i++)
             length = (length << 8) | data[pos++];
+        if (length < 0)
+            throw new InvalidDataException("Некоректна довжина елемента.");
         return length;
     }
 
