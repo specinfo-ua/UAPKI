@@ -768,14 +768,24 @@ CM_ERROR CryptokiStorage::getKeyInfo (
     default: return RET_CM_UNSUPPORTED_ALG;
     }
 
-    const vector<CK_ATTRIBUTE> template_pubkey = {
-        { CKA::CLASS,   (CK_VOID_PTR)&CKO::PUBLIC_KEY,  sizeof(CKO::PUBLIC_KEY) },
-        { CKA::ID,      (CK_VOID_PTR)keyInfo.id.data(), (CK_ULONG)keyInfo.id.size() }
+    //  The public key of the pair: the same CKA_ID and the same type of key. Other software may write pairs with
+    //  equal (or empty) CKA_ID - then the label, which the pair also shares, tells them apart
+    vector<CK_ATTRIBUTE> template_pubkey = {
+        { CKA::CLASS,       (CK_VOID_PTR)&CKO::PUBLIC_KEY,      sizeof(CKO::PUBLIC_KEY) },
+        { CKA::KEY_TYPE,    (CK_VOID_PTR)&keyInfo.keyType,      (CK_ULONG)sizeof(keyInfo.keyType) },
+        { CKA::ID,          (CK_VOID_PTR)keyInfo.id.data(),     (CK_ULONG)keyInfo.id.size() }
     };
 
     vector<CK_OBJECT_HANDLE> list_pubkeyobjects;
     ck_err = m_Session.findObjects(template_pubkey, list_pubkeyobjects);
     if (ck_err != CKR_OK) return toCmError(ck_err);
+
+    if (list_pubkeyobjects.size() > 1) {
+        template_pubkey.push_back({ CKA::LABEL, (CK_VOID_PTR)keyInfo.label.data(), (CK_ULONG)keyInfo.label.size() });
+        list_pubkeyobjects.clear();
+        ck_err = m_Session.findObjects(template_pubkey, list_pubkeyobjects);
+        if (ck_err != CKR_OK) return toCmError(ck_err);
+    }
 
     if (list_pubkeyobjects.size() != 1) return RET_CM_TOKEN_ERROR;
     keyInfo.hPublicKey = list_pubkeyobjects[0];
