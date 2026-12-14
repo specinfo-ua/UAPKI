@@ -1521,6 +1521,10 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
     bool dstu_signalgos[4]  = { false, false, false, false };
     bool ecdsa_signalgos[9] = { false, false, false, false, false, false, false, false, false };
     bool rsa_signalgos[9]   = { false, false, false, false, false, false, false, false, false };
+    //  A mechanism of the list with no info given by the token: the ability is absent, the storage is opened
+    const auto has_mechinfo = [&helper, slotId, &mech_info](const CK_MECHANISM_TYPE mechType) -> bool {
+        return (helper.getMechanismInfo(slotId, mechType, mech_info) == CKR_OK);
+    };
 
     for (const auto& it : mech_types) {
         //  DSTU-4145
@@ -1561,9 +1565,7 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
     }
 
     if (is_dstu4145) {
-        ck_err = helper.getMechanismInfo(slotId, CKM::UKR::DSTU4145_KEY_PAIR_GEN, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW)) {
+        if (has_mechinfo(CKM::UKR::DSTU4145_KEY_PAIR_GEN) && (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW))) {
             for (size_t i = 0; i < DSTU4145_ECPARAMINFO_NUMBER; i++) {
                 const EcParamInfo& ecparam_info = DSTU4145_ECPARAMINFOS[i];
                 if ((ecparam_info.keySize >= mech_info.minKeySize) && (ecparam_info.keySize <= mech_info.maxKeySize)) {
@@ -1572,9 +1574,7 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
             }
         }
 
-        ck_err = helper.getMechanismInfo(slotId, CKM::UKR::DSTU4145, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_SIGN | CKF_HW)) {
+        if (has_mechinfo(CKM::UKR::DSTU4145) && (mech_info.flags & (CKF_SIGN | CKF_HW))) {
             vector<string>& signalgos_dstu = m_SupportedSignAlgos.dstu;
             //  If present any DSTU-signalgo then support all cases DSTU-signalgo
             if (dstu_signalgos[0] || dstu_signalgos[1] || dstu_signalgos[2] || dstu_signalgos[3]) {
@@ -1586,21 +1586,15 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
         }
 
         if (m_SupportedKeyDeriveAlgos.dstu) {
-            ck_err = helper.getMechanismInfo(slotId, CKM::UKR::DSTU4145_ECDH_DERIVE, mech_info);
-            if (ck_err != CKR_OK) return toCmError(ck_err);
-            m_SupportedKeyDeriveAlgos.dstu = (mech_info.flags & (CKF_DERIVE | CKF_HW));
+            m_SupportedKeyDeriveAlgos.dstu = has_mechinfo(CKM::UKR::DSTU4145_ECDH_DERIVE) && (mech_info.flags & (CKF_DERIVE | CKF_HW));
         }
         if (m_SupportedKeyDeriveAlgos.dstuCofactor) {
-            ck_err = helper.getMechanismInfo(slotId, CKM::UKR::DSTU4145_ECDH_COFACTOR_DERIVE, mech_info);
-            if (ck_err != CKR_OK) return toCmError(ck_err);
-            m_SupportedKeyDeriveAlgos.dstuCofactor = (mech_info.flags & (CKF_DERIVE | CKF_HW));
+            m_SupportedKeyDeriveAlgos.dstuCofactor = has_mechinfo(CKM::UKR::DSTU4145_ECDH_COFACTOR_DERIVE) && (mech_info.flags & (CKF_DERIVE | CKF_HW));
         }
     }
 
     if (is_ecdsa) {
-        ck_err = helper.getMechanismInfo(slotId, CKM::EC_KEY_PAIR_GEN, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW)) {
+        if (has_mechinfo(CKM::EC_KEY_PAIR_GEN) && (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW))) {
             for (size_t i = 0; i < ECDSA_ECPARAMINFO_NUMBER; i++) {
                 const EcParamInfo& ecparam_info = ECDSA_ECPARAMINFOS[i];
                 if ((ecparam_info.keySize >= mech_info.minKeySize) && (ecparam_info.keySize <= mech_info.maxKeySize)) {
@@ -1609,9 +1603,7 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
             }
         }
 
-        ck_err = helper.getMechanismInfo(slotId, CKM::ECDSA, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_SIGN | CKF_HW)) {
+        if (has_mechinfo(CKM::ECDSA) && (mech_info.flags & (CKF_SIGN | CKF_HW))) {
             vector<string>& signalgos_ecdsa = m_SupportedSignAlgos.ecdsa;
             if (ecdsa_signalgos[2]) signalgos_ecdsa.push_back(string(OID_ECDSA_WITH_SHA256));
             if (ecdsa_signalgos[3]) signalgos_ecdsa.push_back(string(OID_ECDSA_WITH_SHA384));
@@ -1626,9 +1618,7 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
     }
 
     if (is_rsa) {
-        ck_err = helper.getMechanismInfo(slotId, CKM::RSA_PKCS_KEY_PAIR_GEN, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW)) {
+        if (has_mechinfo(CKM::RSA_PKCS_KEY_PAIR_GEN) && (mech_info.flags & (CKF_GENERATE_KEY_PAIR | CKF_HW))) {
             for (size_t i = 0; i < RSA_KEYSIZES_NUMBER; i++) {
                 const uint32_t modulus_bits = RSA_KEYSIZES[i];
                 if ((modulus_bits >= mech_info.minKeySize) && (modulus_bits <= mech_info.maxKeySize)) {
@@ -1637,9 +1627,7 @@ CM_ERROR CryptokiStorage::getSupportedMechanisms (
             }
         }
 
-        ck_err = helper.getMechanismInfo(slotId, CKM::RSA_PKCS, mech_info);
-        if (ck_err != CKR_OK) return toCmError(ck_err);
-        if (mech_info.flags & (CKF_SIGN | CKF_HW)) {
+        if (has_mechinfo(CKM::RSA_PKCS) && (mech_info.flags & (CKF_SIGN | CKF_HW))) {
             vector<string>& signalgos_rsa = m_SupportedSignAlgos.rsa;
             if (rsa_signalgos[2]) signalgos_rsa.push_back(string(OID_RSA_WITH_SHA256));
             if (rsa_signalgos[3]) signalgos_rsa.push_back(string(OID_RSA_WITH_SHA384));

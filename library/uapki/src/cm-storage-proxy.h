@@ -129,7 +129,8 @@ public:
         const ByteArray* baKeyId
     );
     int sessionGetCertificates (
-        std::vector<ByteArray*>& vbaCerts
+        std::vector<ByteArray*>& vbaCerts,
+        size_t* cntNotRead = nullptr    //  certificates of the storage that the provider did not read
     );
     int sessionChangePassword (
         const char* newPassword

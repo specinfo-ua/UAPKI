@@ -314,7 +314,8 @@ int CmStorageProxy::sessionDeleteCertificate (
 }
 
 int CmStorageProxy::sessionGetCertificates (
-        vector<ByteArray*>& vbaCerts
+        vector<ByteArray*>& vbaCerts,
+        size_t* cntNotRead
 )
 {
     lock_guard<mutex> lock(m_Mutex);
@@ -327,9 +328,20 @@ int CmStorageProxy::sessionGetCertificates (
     const int ret = (int)m_Session->getCertificates(m_Session, &cnt_certs, &cmba_certs);
     if (ret != RET_OK) return ret;
 
-    vbaCerts.resize(cnt_certs);
-    for (uint32_t i = 0; i < cnt_certs; i++) {
-        vbaCerts[i] = ba_copy_with_alloc((const ByteArray*)cmba_certs[i], 0, 0);
+    //  An empty item (nullptr) is a certificate that the provider did not read
+    size_t cnt_notread = 0;
+    vbaCerts.reserve(cnt_certs);
+    for (uint32_t i = 0; cmba_certs && (i < cnt_certs); i++) {
+        ByteArray* ba_cert = cmba_certs[i] ? ba_copy_with_alloc((const ByteArray*)cmba_certs[i], 0, 0) : nullptr;
+        if (ba_cert) {
+            vbaCerts.push_back(ba_cert);
+        }
+        else {
+            cnt_notread++;
+        }
+    }
+    if (cntNotRead) {
+        *cntNotRead = cnt_notread;
     }
     arrayCmbaFree(cnt_certs, cmba_certs);
     return ret;

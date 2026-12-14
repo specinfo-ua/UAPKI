@@ -414,15 +414,12 @@ static CM_ERROR cm_session_get_certificates (
     CM_BYTEARRAY** aba_certs = (CM_BYTEARRAY**)calloc(list_certobjects.size(), sizeof(CM_BYTEARRAY*));
     if (!aba_certs) return RET_CM_GENERAL_ERROR;
 
+    //  A certificate that is not read stays an empty item (nullptr), the others are returned
     for (size_t i = 0; i < list_certobjects.size(); i++) {
         cm_err = storage.readFile(list_certobjects[i], &aba_certs[i]);
         if (cm_err != RET_OK) {
-            for (size_t j = 0; j < i; j++) {
-                ba_free((ByteArray*)aba_certs[j]);
-                aba_certs[j] = nullptr;
-            }
-            ::free(aba_certs);
-            return RET_CM_TOKEN_ERROR;
+            ba_free((ByteArray*)aba_certs[i]);
+            aba_certs[i] = nullptr;
         }
     }
 

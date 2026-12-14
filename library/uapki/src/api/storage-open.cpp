@@ -71,7 +71,8 @@ static int session_info (
 
     for (auto& it : mechanisms) {
         string s_paramids;
-        DO(storage.sessionMechanismParameters(it, s_paramids));
+        //  A mechanism with no parameters given by the provider is not in the answer
+        if (storage.sessionMechanismParameters(it, s_paramids) != RET_OK) continue;
 
         jo_resp = json.parse(s_paramids.c_str());
         if (jo_resp) {
@@ -88,17 +89,18 @@ cleanup:
     return ret;
 }   //  session_info
 
-static int add_certs_from_storage_to_cache (
+//  Certificates of the storage that are not read or not added to the cache do not prevent
+//  the storage from being opened: its keys are used without them
+static void add_certs_from_storage_to_cache (
         CmStorageProxy& storage,
-        Cert::CerStore& cerStore
+        Cert::CerStore& cerStore,
+        size_t& cntNotRead
 )
 {
     VectorBA vba_encodedcerts;
     vector<Cert::CerStore::AddedCerItem> added_ceritems;
-    int ret = storage.sessionGetCertificates(vba_encodedcerts);
-    if (ret != RET_OK) {
-        return (ret == RET_UAPKI_NOT_SUPPORTED) ? RET_OK : ret;
-    }
+    cntNotRead = 0;
+    if (storage.sessionGetCertificates(vba_encodedcerts, &cntNotRead) != RET_OK) return;
 
     DEBUG_OUTCON(printf("Get certs from session: %zu\n", vba_encodedcerts.size()));
     DEBUG_OUTCON(for (size_t i = 0; i < vba_encodedcerts.size(); i++) {
@@ -106,16 +108,13 @@ static int add_certs_from_storage_to_cache (
         ba_print(stdout, vba_encodedcerts[i]);
     })
     if (!vba_encodedcerts.empty()) {
-        DO(cerStore.addCerts(
+        (void)cerStore.addCerts(
             Cert::NOT_TRUSTED,
             Cert::NOT_PERMANENT,
             vba_encodedcerts,
             added_ceritems
-        ));
+        );
     }
-
-cleanup:
-    return ret;
 }   //  add_certs_from_storage_to_cache
 
 
@@ -138,7 +137,12 @@ int uapki_storage_open (Context& context, JSON_Object* joParams, JSON_Object* jo
         return ret;
     }
 
-    ret = add_certs_from_storage_to_cache(*storage, *cer_store);
+    size_t cnt_notread = 0;
+    add_certs_from_storage_to_cache(*storage, *cer_store, cnt_notread);
+    if (json_object_set_number(joResult, "certsNotRead", (double)cnt_notread) != JSONSuccess) {
+        ret = RET_UAPKI_JSON_FAILURE;
+        context.storageClose();
+    }
 
     return ret;
 }
