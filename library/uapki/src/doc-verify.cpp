@@ -478,6 +478,7 @@ VerifiedSignerInfo::VerifiedSignerInfo (void)
     , m_StatusSignerUnknown(false)
     , m_TsaKeyCompromised(false)
     , m_TsaRevokedNoReason(false)
+    , m_SignerKeyUsageNotForSignature(false)
     , m_SignerCertNotFound(false)
 {}
 
@@ -791,6 +792,9 @@ vector<string> VerifiedSignerInfo::getWarningMessages (void) const
 
     if (m_SignerCertNotFound) {
         rv_warns.push_back("THE CERTIFICATE OF THE SIGNER IS NOT FOUND");
+    }
+    if (m_SignerKeyUsageNotForSignature) {
+        rv_warns.push_back("THE KEY USAGE OF THE SIGNER CERTIFICATE DOES NOT ALLOW SIGNING");
     }
     if (m_SignatureFormat <= SignatureFormat::CADES_BES) {
         if (m_SigningTime == 0) {
@@ -1119,6 +1123,19 @@ void VerifiedSignerInfo::validateStatusCerts (void)
 
     if (validation_status.isUndefined() || validation_status.isTotalFailed()) return;
 
+    //  The key usage of the signing certificate (RFC 5280, 4.2.1.3; ETSI EN 319 412-2, 4.3.2): digitalSignature or
+    //  nonRepudiation (contentCommitment) - a certificate of type A has the latter only. A certificate without the
+    //  extension is for any usage. Not for signatures - INDETERMINATE (ETSI EN 319 102-1: a constraint of the
+    //  certificate, not a failure of the cryptographic verification)
+    if (
+        m_CerSigner && (m_CerSigner->getKeyUsage() != 0) &&
+        !m_CerSigner->keyUsageByBit(KeyUsage_digitalSignature) &&
+        !m_CerSigner->keyUsageByBit(KeyUsage_nonRepudiation)
+    ) {
+        validation_status.setIndeterminate();
+        m_SignerKeyUsageNotForSignature = true;
+    }
+
     //  Current value is TOTAL_VALID or INDETERMINATE
     for (const auto& it : m_CertChainItems) {
         switch (it->getVerifyStatus()) {
@@ -1421,6 +1438,14 @@ int VerifiedSignerInfo::verifySignedAttribute (
 
     //  Get signer certificate
     ret = getCerStore()->getCertBySID(m_SignerInfo.getSidEncoded(), &m_CerSigner);
+    if ((ret == RET_UAPKI_CERT_NOT_FOUND) && !m_CadesXlInfo.certValues.empty()) {
+        //  The certificate-values attribute holds the signing certificate that is not in SignedData.certificates
+        //  (ETSI EN 319 122-1, A.1.1.2)
+        vector<Cert::CerStore::AddedCerItem> added_ceritems;
+        if (getCerStore()->addCerts(Cert::NOT_TRUSTED, Cert::NOT_PERMANENT, m_CadesXlInfo.certValues, added_ceritems) == RET_OK) {
+            ret = getCerStore()->getCertBySID(m_SignerInfo.getSidEncoded(), &m_CerSigner);
+        }
+    }
     if ((ret == RET_OK) && (m_SignerInfo.getSidType() == Pkcs7::SignerIdentifierType::SUBJECT_KEYID)) {
         //  One key may have certificates of several CAs (re-issued on the same key)
         selectSignerByKeyId(signatureCerts);

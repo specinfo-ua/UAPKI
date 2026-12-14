@@ -581,7 +581,14 @@ CM_ERROR CryptokiStorage::deleteKey (
     }
 
     const CM_ERROR cm_err = deleteFile(keyInfo.hPrivateKey);
-    return cm_err;
+    if (cm_err != RET_OK) return cm_err;
+
+    //  The public key of the pair goes with it: left behind, it takes the memory of the token with every deleted
+    //  key. A token that removes the whole pair itself answers with an error here - the key is deleted anyway
+    if (keyInfo.hPublicKey != (CK_OBJECT_HANDLE)-1) {
+        (void)deleteFile(keyInfo.hPublicKey);
+    }
+    return RET_OK;
 }
 
 CM_ERROR CryptokiStorage::findCerts (

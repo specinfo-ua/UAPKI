@@ -186,6 +186,8 @@ static size_t search_offset (
             left = mid + 1;
         }
         else if (item.offsetSn > offsetSn) {
+            //  Less than the first one: not an offset of a serial number (mid - 1 would wrap around)
+            if (mid == 0) break;
             right = mid - 1;
         }
         else {
@@ -558,7 +560,8 @@ int CrlItem::revokedCerts (
     DO(Util::encodeInteger(cerSubject->getSerialNumber(), &sba_snencoded));
 
     if (m_RevokedCertOffsets.empty()) return RET_OK;
-    if (sba_snencoded.size() > (size_t)m_TbsCrl->revokedCertificates.size) return RET_UAPKI_INVALID_STRUCT;
+    //  A serial number longer than the whole list is not in it
+    if (sba_snencoded.size() > (size_t)m_TbsCrl->revokedCertificates.size) return RET_OK;
 
     offsets = find_equal_sn(
         m_TbsCrl->revokedCertificates.buf,
@@ -719,6 +722,8 @@ int parseRevokedCerts (
     if (!ok || (tag != 0x30) || (vlen2 < 4)) return RET_UAPKI_INVALID_STRUCT;
 
     size2 = hlen2 + vlen2;
+    //  An entry is inside the list (the length of an entry is not checked by the decoder of the list)
+    if (size2 > vlen) return RET_UAPKI_INVALID_STRUCT;
     RevokedCertificate_t* revoked_cert = (RevokedCertificate_t*)asn_decode_with_alloc(get_RevokedCertificate_desc(), bufEncoded, size2);
     if (!revoked_cert) return RET_UAPKI_INVALID_STRUCT;
     asn_free(get_RevokedCertificate_desc(), revoked_cert);
@@ -737,8 +742,9 @@ int parseRevokedCerts (
             return RET_UAPKI_INVALID_STRUCT;
         }
 
-        Offsets.push_back(RevokedCertOffset(offset, offset + hlen2));
         size2 = hlen2 + vlen2;
+        if (size2 > vlen) return RET_UAPKI_INVALID_STRUCT;
+        Offsets.push_back(RevokedCertOffset(offset, offset + hlen2));
         bufEncoded += size2;
         offset += size2;
         vlen -= size2;
