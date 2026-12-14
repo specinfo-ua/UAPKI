@@ -453,8 +453,10 @@ static CM_ERROR cm_session_add_certificate (
     vector<StoreBag*> list_certs = storage.listBags(StoreBag::BAG_TYPE::CERT);
     DEBUG_OUTPUT(std::string("cm_session_add_certificate(), count certs: ") + std::to_string(list_certs.size()));
 
+    //  The certificate itself is already in the storage: nothing to write. Another certificate of the same key
+    //  (a renewed one, of another CA) is written next to the one that is there
     for (size_t i = 0; i < list_certs.size(); i++) {
-        if (StoreBag::certContainKeyId(list_certs[i]->bagValue(), sba_keyid.get())) {
+        if (ba_cmp(list_certs[i]->bagValue(), (const ByteArray*)baCertEncoded) == 0) {
             return RET_OK;
         }
     }

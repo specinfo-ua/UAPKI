@@ -322,11 +322,22 @@ int pbes2_crypt(CryptDirection direction, const PBES2_params_t *params, const ch
 
     kdf_params = &params->keyDerivationFunc;
 
+    //  The salt is the one given in the parameters; a salt of another source is not supported
+    if (kdf_params->parameters.salt.present != PBKDF2_Salt_PR_specified) {
+        SET_ERROR(RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG);
+    }
     DO(asn_OCTSTRING2ba(&kdf_params->parameters.salt.choice.specified, &salt));
     DO(asn_INTEGER2ulong(&kdf_params->parameters.iterationCount, &iterations));
 
-    DO(asn_oid_to_text(&kdf_params->parameters.prf->algorithm, &hash_oid));
-    if ((hash_alg = hash_from_oid(hash_oid)) == HASH_ALG_UNDEFINED) {
+    //  prf is OPTIONAL, the default is hmacWithSHA1 (RFC 8018, A.2): a file written without it is a valid one
+    if (kdf_params->parameters.prf) {
+        DO(asn_oid_to_text(&kdf_params->parameters.prf->algorithm, &hash_oid));
+        hash_alg = hash_from_oid(hash_oid);
+    }
+    else {
+        hash_alg = HASH_ALG_SHA1;
+    }
+    if (hash_alg == HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG);
     }
 

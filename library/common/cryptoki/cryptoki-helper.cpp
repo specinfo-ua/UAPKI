@@ -876,17 +876,23 @@ CK_RV Session::findObjects (
     m_LastResult = getApi()->C_FindObjectsInit(m_Handle, pFindObjAttrs, countFindObjAttrs);
     if (m_LastResult != CKR_OK) return m_LastResult;
 
+    CK_RV rv_find = CKR_OK;
     CK_ULONG cnt_objects = 1;
     while (cnt_objects > 0) {
         CK_OBJECT_HANDLE h_obj = 0;
-        m_LastResult = getApi()->C_FindObjects(m_Handle, &h_obj, 1, &cnt_objects);
-        if (m_LastResult != CKR_OK) break;
+        rv_find = getApi()->C_FindObjects(m_Handle, &h_obj, 1, &cnt_objects);
+        if (rv_find != CKR_OK) break;
         if (cnt_objects > 0) {
             objects.push_back(h_obj);
         }
     }
 
+    //  The search is always ended. An error of the search itself is the result: a list cut short by it is not
+    //  the list of the token (a key or a certificate would be "not found", a certificate written twice)
     m_LastResult = getApi()->C_FindObjectsFinal(m_Handle);
+    if (rv_find != CKR_OK) {
+        m_LastResult = rv_find;
+    }
     return m_LastResult;
 }
 

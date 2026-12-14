@@ -582,7 +582,14 @@ CM_ERROR CryptokiStorage::deleteKey (
     }
 
     const CM_ERROR cm_err = deleteFile(keyInfo.hPrivateKey);
-    return cm_err;
+    if (cm_err != RET_OK) return cm_err;
+
+    //  The public key of the pair goes with it: left behind, it takes the memory of the token with every deleted
+    //  key. A token that removes the whole pair itself answers with an error here - the key is deleted anyway
+    if (keyInfo.hPublicKey != (CK_OBJECT_HANDLE)-1) {
+        (void)deleteFile(keyInfo.hPublicKey);
+    }
+    return RET_OK;
 }
 
 CM_ERROR CryptokiStorage::findCerts (
@@ -769,14 +776,24 @@ CM_ERROR CryptokiStorage::getKeyInfo (
     default: return RET_CM_UNSUPPORTED_ALG;
     }
 
-    const vector<CK_ATTRIBUTE> template_pubkey = {
-        { CKA::CLASS,   (CK_VOID_PTR)&CKO::PUBLIC_KEY,  sizeof(CKO::PUBLIC_KEY) },
-        { CKA::ID,      (CK_VOID_PTR)keyInfo.id.data(), (CK_ULONG)keyInfo.id.size() }
+    //  The public key of the pair: the same CKA_ID and the same type of key. Other software may write pairs with
+    //  equal (or empty) CKA_ID - then the label, which the pair also shares, tells them apart
+    vector<CK_ATTRIBUTE> template_pubkey = {
+        { CKA::CLASS,       (CK_VOID_PTR)&CKO::PUBLIC_KEY,      sizeof(CKO::PUBLIC_KEY) },
+        { CKA::KEY_TYPE,    (CK_VOID_PTR)&keyInfo.keyType,      (CK_ULONG)sizeof(keyInfo.keyType) },
+        { CKA::ID,          (CK_VOID_PTR)keyInfo.id.data(),     (CK_ULONG)keyInfo.id.size() }
     };
 
     vector<CK_OBJECT_HANDLE> list_pubkeyobjects;
     ck_err = m_Session.findObjects(template_pubkey, list_pubkeyobjects);
     if (ck_err != CKR_OK) return toCmError(ck_err);
+
+    if (list_pubkeyobjects.size() > 1) {
+        template_pubkey.push_back({ CKA::LABEL, (CK_VOID_PTR)keyInfo.label.data(), (CK_ULONG)keyInfo.label.size() });
+        list_pubkeyobjects.clear();
+        ck_err = m_Session.findObjects(template_pubkey, list_pubkeyobjects);
+        if (ck_err != CKR_OK) return toCmError(ck_err);
+    }
 
     if (list_pubkeyobjects.size() != 1) return RET_CM_TOKEN_ERROR;
     keyInfo.hPublicKey = list_pubkeyobjects[0];
