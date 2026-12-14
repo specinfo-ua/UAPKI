@@ -414,20 +414,21 @@ static CM_ERROR cm_session_get_certificates (
     CM_BYTEARRAY** aba_certs = (CM_BYTEARRAY**)calloc(list_certobjects.size(), sizeof(CM_BYTEARRAY*));
     if (!aba_certs) return RET_CM_GENERAL_ERROR;
 
+    //  A certificate that is not read is skipped, the others are returned
+    size_t cnt_read = 0;
     for (size_t i = 0; i < list_certobjects.size(); i++) {
-        cm_err = storage.readFile(list_certobjects[i], &aba_certs[i]);
-        if (cm_err != RET_OK) {
-            for (size_t j = 0; j < i; j++) {
-                ba_free((ByteArray*)aba_certs[j]);
-                aba_certs[j] = nullptr;
-            }
-            ::free(aba_certs);
-            return RET_CM_TOKEN_ERROR;
+        CM_BYTEARRAY* cmba_cert = nullptr;
+        cm_err = storage.readFile(list_certobjects[i], &cmba_cert);
+        if ((cm_err == RET_OK) && cmba_cert) {
+            aba_certs[cnt_read++] = cmba_cert;
+        }
+        else {
+            ba_free((ByteArray*)cmba_cert);
         }
     }
 
     *abaCertificates = aba_certs;
-    *count = (uint32_t)list_certobjects.size();
+    *count = (uint32_t)cnt_read;
     return RET_OK;
 }   //  cm_session_get_certificates
 
