@@ -66,7 +66,8 @@ int uapki_cert_status_by_ocsp (JSON_Object* joParams, JSON_Object* joResult)
     if (!sba_issuercertid.empty()) {
         //  Note: if cert not found the just return RET_UAPKI_CERT_NOT_FOUND without 'expectedCerts'
         DO(cer_store.getCertByCertId(sba_issuercertid.get(), &cer_issuer));
-        DO(ocsp_helper.addIssuerAndSN(cer_issuer, sba_serialnumber.get()));
+        //  The certificate itself is not given: the hash is chosen by the signature of the issuer certificate
+        DO(ocsp_helper.addIssuerAndSN(cer_issuer->getOcspHashAlgo(), cer_issuer, sba_serialnumber.get()));
     }
     else {
         UapkiNS::AlgorithmIdentifier aid_hashalgo;

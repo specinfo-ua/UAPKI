@@ -131,7 +131,10 @@ namespace Ocsp {
             const ByteArray* baIssuerKeyHash,
             const ByteArray* baSerialNumber
         );
+        //  issuerNameHash = hash(subject of the issuer), issuerKeyHash = hash(public key of the issuer): the
+        //  content of subjectPublicKey without the unused-bits octet (RFC 6960, 4.1.1)
         int addIssuerAndSN (
+            const HashAlg hashAlgo,
             const Cert::CerItem* cerIssuer,
             const ByteArray* baSerialNumber
         );

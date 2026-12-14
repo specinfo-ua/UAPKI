@@ -113,7 +113,7 @@ int OcspHelper::addCert (
 {
     if (!cerSubject) return RET_UAPKI_INVALID_PARAMETER;
 
-    return addIssuerAndSN(cerIssuer, cerSubject->getSerialNumber());
+    return addIssuerAndSN(cerSubject->getOcspHashAlgo(), cerIssuer, cerSubject->getSerialNumber());
 }
 
 int OcspHelper::addCertId (
@@ -150,25 +150,28 @@ cleanup:
 }
 
 int OcspHelper::addIssuerAndSN (
+        const HashAlg hashAlgo,
         const Cert::CerItem* cerIssuer,
         const ByteArray* baSerialNumber
 )
 {
     int ret = RET_OK;
     UapkiNS::AlgorithmIdentifier aid_hashalgo;
-    SmartBA sba_subject, sba_issuernamehash;
+    SmartBA sba_subject, sba_publickey, sba_issuerkeyhash, sba_issuernamehash;
 
     if (!m_OcspRequest || !cerIssuer || !baSerialNumber) return RET_UAPKI_INVALID_PARAMETER;
 
     DO(asn_encode_ba(get_Name_desc(), &cerIssuer->getCert()->tbsCertificate.subject, &sba_subject));
+    DO(asn_BITSTRING2ba(&cerIssuer->getCert()->tbsCertificate.subjectPublicKeyInfo.subjectPublicKey, &sba_publickey));
 
-    aid_hashalgo.algorithm = string(hash_to_oid(cerIssuer->getAlgoKeyId()));
-    DO(::hash(cerIssuer->getAlgoKeyId(), sba_subject.get(), &sba_issuernamehash));
+    aid_hashalgo.algorithm = string(hash_to_oid(hashAlgo));
+    DO(::hash(hashAlgo, sba_subject.get(), &sba_issuernamehash));
+    DO(::hash(hashAlgo, sba_publickey.get(), &sba_issuerkeyhash));
 
     DO(addCertId(
         aid_hashalgo,
         sba_issuernamehash.get(),
-        cerIssuer->getKeyId(),
+        sba_issuerkeyhash.get(),
         baSerialNumber
     ));
 
@@ -531,7 +534,7 @@ int OcspHelper::findSingleResponse (
             (memcmp(cert_id.issuerNameHash.buf, sba_namehash.buf(), sba_namehash.size()) != 0)
         ) continue;
 
-        //  The issuer key hash is the hash of its public key (RFC 6960); UAPKI itself sends the key id
+        //  The issuer key hash is the hash of its public key (RFC 6960); earlier versions of UAPKI sent the key id
         bool key_matches = baIssuerKeyId &&
             ((size_t)cert_id.issuerKeyHash.size == ba_get_len(baIssuerKeyId)) &&
             (memcmp(cert_id.issuerKeyHash.buf, ba_get_buf_const(baIssuerKeyId), ba_get_len(baIssuerKeyId)) == 0);
