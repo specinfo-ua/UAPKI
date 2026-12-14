@@ -105,9 +105,20 @@ public static class Extensions
         throw new UapkiException("Непідтримуваний алгоритм гешування");
     }
 
+    private static readonly string[] Dstu4145Branches =
+    {
+        "1.2.804.2.1.1.1.1.3.1",    //  with GOST 34.311
+        "1.2.804.2.1.1.1.1.3.6.1",  //  with Kupyna 256
+        "1.2.804.2.1.1.1.1.3.6.2",  //  with Kupyna 384
+        "1.2.804.2.1.1.1.1.3.6.3"   //  with Kupyna 512
+    };
+
     public static KeyAlgo ToKeyAlgo(this string oid)
     {
-        if (oid.StartsWith("1.2.804.2.1.1.1.1.3")) return KeyAlgo.Dstu4145;
+        //  DSTU 4145 by its four branches - one for each hash (GOST 34.311, Kupyna 256, 384, 512); the basis and the
+        //  byte order below them are not told apart. Another branch of 1.2.804.2.1.1.1.1.3 is not DSTU 4145
+        foreach (var branch in Dstu4145Branches)
+            if (oid == branch || oid.StartsWith(branch + ".")) return KeyAlgo.Dstu4145;
         switch (oid)
         {
             case "1.2.840.10045.2.1": return KeyAlgo.Ecdsa;

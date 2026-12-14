@@ -305,7 +305,12 @@ public partial class Uapki : IDisposable
                 if (_signAlgoRaw is not null)
                 {
                     foreach (var alg in _signAlgoRaw)
-                        try { SignAlgos.Add(alg.ToSignAlgo()); } catch { /*!*/ }
+                        {
+                            //  An algorithm that is not known here is skipped, as a key parameter is
+                            var signAlgo = alg.ToSignAlgo();
+                            if (signAlgo != SignAlgo.Unsupported)
+                                SignAlgos.Add(signAlgo);
+                        }
                 }
             }
         }

@@ -945,6 +945,7 @@ When creating new PKCS#12 file containers, the values of the "bagCipher", "bagKd
 | serial         | String   | Storage serial number                                                    |
 | label          | String   | User-defined text description of the storage                         |
 | mechanisms     | Object[] | Array of structures describing the mechanisms available<br>for use |
+| certsNotRead   | Number   | Number of certificates on the storage that could not be read.<br>The storage is opened, these certificates are skipped |
 
 On successful file opening, the PKCS12 provider returns empty strings for the "model", "serial" and "label" parameters.
 
