@@ -52,13 +52,24 @@ public enum KeyAlgo {
         return oid;
     }
 
+    private static final String[] DSTU4145_BRANCHES = {
+        "1.2.804.2.1.1.1.1.3.1",    //  with GOST 34.311
+        "1.2.804.2.1.1.1.1.3.6.1",  //  with Kupyna 256
+        "1.2.804.2.1.1.1.1.3.6.2",  //  with Kupyna 384
+        "1.2.804.2.1.1.1.1.3.6.3"   //  with Kupyna 512
+    };
+
     /**
      * @param oid OID алгоритму ключа
      * @return алгоритм або {@link #UNSUPPORTED}
      */
     public static KeyAlgo fromOid(String oid) {
         if (oid == null) return UNSUPPORTED;
-        if (oid.startsWith("1.2.804.2.1.1.1.1.3")) return DSTU4145;
+        //  DSTU 4145 by its four branches - one for each hash (GOST 34.311, Kupyna 256, 384, 512); the basis and the
+        //  byte order below them are not told apart. Another branch of 1.2.804.2.1.1.1.1.3 is not DSTU 4145
+        for (String branch : DSTU4145_BRANCHES) {
+            if (oid.equals(branch) || oid.startsWith(branch + ".")) return DSTU4145;
+        }
         switch (oid) {
             case "1.2.840.10045.2.1": return ECDSA;
             case "1.2.840.113549.1.1.1": return RSA;

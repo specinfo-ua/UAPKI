@@ -96,34 +96,44 @@ public record SubjectPublicKeyInfo(
         if (algo == KeyAlgo.DSTU4145) {
             return pk.length * 8;
         } else if (algo == KeyAlgo.ECDSA) {
+            if (pk.length == 0)
+                return 0;
+
             int pkBits = (pk.length - 1) * 8;
             if (pk[0] == 0x04)
                 pkBits >>= 1;
             return pkBits;
         } else if (algo == KeyAlgo.RSA) {
-            int offset = 2;
-            int lenLen = 1;
-            if ((pk[1] & 0x80) == 0x80)
-                offset += pk[1] & 0xF;
+            //  RSAPublicKey ::= SEQUENCE { modulus INTEGER, ... }; 0 - the key is not encoded so
+            int[] offset = {0};
+            if (readDerHeader(pk, offset, 0x30) < 0)
+                return 0;
+            int length = readDerHeader(pk, offset, 0x02);
+            if (length <= 0)
+                return 0;
 
-            offset++;
-
-            if ((pk[offset] & 0x80) == 0x80) {
-                lenLen = pk[offset] & 0xF;
-                offset++;
-            }
-
-            int pkBits = (pk[offset] & 0xFF) * 8;
-            if (lenLen == 2) {
-                pkBits *= 256;
-                pkBits += (pk[offset + 1] & 0xFF) * 8;
-            }
-
-            if (pk[offset + lenLen] == 0)
-                pkBits -= 8;
-
-            return pkBits;
+            return (pk[offset[0]] == 0 ? length - 1 : length) * 8;
         }
         return 0;
+    }
+
+    //  Length of the value of the element; offset is moved to the value. -1 - another tag or the value is out of the data
+    private static int readDerHeader(byte[] data, int[] offset, int tag) {
+        int pos = offset[0];
+        if (pos + 2 > data.length || (data[pos] & 0xFF) != tag)
+            return -1;
+
+        int length = data[pos + 1] & 0xFF;
+        pos += 2;
+        if (length >= 0x80) {
+            int count = length & 0x7F;
+            if (count == 0 || count > 3 || pos + count > data.length)
+                return -1;
+            length = 0;
+            for (int i = 0; i < count; i++)
+                length = (length << 8) | (data[pos++] & 0xFF);
+        }
+        offset[0] = pos;
+        return length <= data.length - pos ? length : -1;
     }
 }

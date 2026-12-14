@@ -69,8 +69,12 @@ public record MechanismInfo(
 
     public List<SignAlgo> signAlgos() {
         List<SignAlgo> ret = new ArrayList<>();
-        for (String alg : signAlgoRaw)
-            ret.add(SignAlgo.fromOid(alg));
+        for (String alg : signAlgoRaw) {
+            //  An algorithm that is not known here is skipped, as a key parameter is
+            SignAlgo signAlgo = SignAlgo.fromOid(alg);
+            if (signAlgo != SignAlgo.UNSUPPORTED)
+                ret.add(signAlgo);
+        }
         return ret;
     }
 }

@@ -134,4 +134,43 @@ class JsonTest {
         assertEquals(3, ku.asInt());
         assertEquals("", CertKeyUsage.NONE.asString());
     }
+
+    @Test
+    void dstu4145ByItsBranches() {
+        assertEquals(KeyAlgo.DSTU4145, KeyAlgo.fromOid("1.2.804.2.1.1.1.1.3.1"));
+        assertEquals(KeyAlgo.DSTU4145, KeyAlgo.fromOid("1.2.804.2.1.1.1.1.3.1.1"));
+        assertEquals(KeyAlgo.DSTU4145, KeyAlgo.fromOid("1.2.804.2.1.1.1.1.3.6.3.1"));
+        assertEquals(KeyAlgo.UNSUPPORTED, KeyAlgo.fromOid("1.2.804.2.1.1.1.1.3.7"));
+        assertEquals(KeyAlgo.UNSUPPORTED, KeyAlgo.fromOid("1.2.804.2.1.1.1.1.3.10"));
+
+        MechanismInfo mechanism = Json.fromJson("{\"id\":\"1.2.804.2.1.1.1.1.3.1\",\"signAlgo\":[\"1.2.804.2.1.1.1.1.3.1.1\",\"1.2.3\"]}", MechanismInfo.class);
+        assertEquals(List.of(SignAlgo.DSTU4145_GOST34311), mechanism.signAlgos());
+    }
+
+    @Test
+    void publicKeyBits() {
+        byte[] rsa = new byte[4 + 4 + 257 + 5];
+        rsa[0] = 0x30; rsa[1] = (byte) 0x82; rsa[2] = 0x01; rsa[3] = 0x0A;
+        rsa[4] = 0x02; rsa[5] = (byte) 0x82; rsa[6] = 0x01; rsa[7] = 0x01;
+        rsa[9] = (byte) 0x80;
+        assertEquals(2048, new SubjectPublicKeyInfo(null, "1.2.840.113549.1.1.1", null, rsa).publicKeyBits());
+        assertEquals(0, new SubjectPublicKeyInfo(null, "1.2.840.113549.1.1.1", null, new byte[] { 0x30, (byte) 0x82 }).publicKeyBits());
+        assertEquals(0, new SubjectPublicKeyInfo(null, "1.2.840.113549.1.1.1", null, null).publicKeyBits());
+        assertEquals(0, new SubjectPublicKeyInfo(null, "1.2.840.10045.2.1", null, null).publicKeyBits());
+        byte[] ec = new byte[65];
+        ec[0] = 0x04;
+        assertEquals(256, new SubjectPublicKeyInfo(null, "1.2.840.10045.2.1", null, ec).publicKeyBits());
+    }
+
+    @Test
+    void keyGeneratedTime() {
+        assertEquals(Instant.parse("2026-12-14T15:07:00Z"), Json.fromJson("{\"id\":\"01\",\"label\":\"SIG:2026-12-14 15:07\"}", Key.class).generatedTime());
+        assertNull(Json.fromJson("{\"id\":\"01\",\"label\":\"SIG:yesterday\"}", Key.class).generatedTime());
+        assertNull(Json.fromJson("{\"id\":\"01\",\"label\":\"SIGN-1\"}", Key.class).generatedTime());
+        assertTrue(Json.fromJson("{\"id\":\"01\",\"label\":\"KEP:2026-12-14 15:07\"}", Key.class).name().endsWith("2026-12-14 15:07 UTC"));
+
+        KeyStorageInfo info = Json.fromJson("{\"mechanisms\":[],\"certsNotRead\":2}", KeyStorageInfo.class);
+        assertEquals(2, info.certsNotRead());
+        assertNull(Json.fromJson("{\"mechanisms\":[]}", KeyStorageInfo.class).certsNotRead());
+    }
 }

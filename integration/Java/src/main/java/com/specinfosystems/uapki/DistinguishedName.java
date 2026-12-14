@@ -65,6 +65,7 @@ public record DistinguishedName(
         if (title != null) result.append("TITLE=").append(title).append(delimiter);
         if (g != null) result.append("G=").append(g).append(delimiter);
         if (sn != null) result.append("SN=").append(sn).append(delimiter);
+        if (h != null) result.append("H=").append(h).append(delimiter);
         if (result.length() >= delimiter.length())
             result.setLength(result.length() - delimiter.length());
         return result.toString();

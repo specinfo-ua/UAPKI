@@ -30,7 +30,8 @@ package com.specinfosystems.uapki;
 import java.util.List;
 
 /**
- * Результат методу OPEN: підтримувані механізми
+ * Результат методу OPEN: підтримувані механізми; certsNotRead - сертифікати сховища, які не прочитано під час
+ * відкриття (бібліотека версії 3), або null
  */
-public record KeyStorageInfo(List<MechanismInfo> mechanisms, Boolean userPresense) {
+public record KeyStorageInfo(List<MechanismInfo> mechanisms, Integer certsNotRead, Boolean userPresense) {
 }

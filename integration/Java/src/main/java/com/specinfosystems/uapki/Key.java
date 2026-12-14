@@ -30,13 +30,14 @@ package com.specinfosystems.uapki;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /**
  * Ключ у сховищі (методи KEYS, SELECT_KEY)
  */
 public final class Key {
-    private static final DateTimeFormatter DISPLAY_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd hh:mm").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter DISPLAY_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC);
 
     private String id;
     private String keyId2;
@@ -120,7 +121,21 @@ public final class Key {
 
     public String dateTimeDisplay() {
         Instant t = dateTime();
-        return t != null ? DISPLAY_FORMAT.format(t) : "";
+        return t != null ? DISPLAY_FORMAT.format(t) + " UTC" : "";
+    }
+
+    /**
+     * @return час генерації ключа без сертифіката, UTC: з мітки "SIG:yyyy-MM-dd HH:mm" або "KEP:yyyy-MM-dd HH:mm";
+     * null - інша мітка або мітки немає
+     */
+    public Instant generatedTime() {
+        if (label == null || !(label.startsWith("SIG:") || label.startsWith("KEP:")))
+            return null;
+        try {
+            return Uapki.convertUtcTimeToInstant(label.substring(4));
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     public String name() {
@@ -129,10 +144,9 @@ public final class Key {
 
         String name = "Сертифікат відсутній";
         if (label != null) {
-            if (label.startsWith("SIG:"))
-                return name + "\nЗгенеровано: " + DISPLAY_FORMAT.format(Uapki.convertUtcTimeToInstant(label.substring(4)));
-            if (label.startsWith("KEP:"))
-                return name + "\nЗгенеровано: " + DISPLAY_FORMAT.format(Uapki.convertUtcTimeToInstant(label.substring(4)));
+            Instant generated = generatedTime();
+            if (generated != null)
+                return name + "\nЗгенеровано: " + DISPLAY_FORMAT.format(generated) + " UTC";
             //  Almaz
             if (label.startsWith("SIGN-"))
                 return name + "\nКонтекст: " + label.substring(5);

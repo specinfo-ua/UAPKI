@@ -163,8 +163,9 @@ public final class Certificate {
                             break;
 
                         for (GeneralNames name : value.generalNames()) {
-                            d.subjectAltNameDns = name.dns();
-                            d.subjectAltNameEmail = name.email();
+                            //  The first name of each kind: the other names do not erase it
+                            if (d.subjectAltNameDns == null) d.subjectAltNameDns = name.dns();
+                            if (d.subjectAltNameEmail == null) d.subjectAltNameEmail = name.email();
                         }
                         break;
 
@@ -227,7 +228,8 @@ public final class Certificate {
                                 case "1.2.804.2.1.1.1.11.1.4.6.1": d.unit = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.7.1": d.user = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.11.1": d.eddr = attrib.value(); break;
-                                default: throw new UapkiException(1);
+                                //  An attribute that is not known is skipped, the next ones are read
+                                default: break;
                             }
                         }
                         break;

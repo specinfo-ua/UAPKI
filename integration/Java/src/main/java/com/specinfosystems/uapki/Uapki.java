@@ -540,9 +540,14 @@ public final class Uapki implements AutoCloseable {
             if (!provider.supportListStorages())
                 continue;
 
-            KeyStoragesList ret = callResult(request("STORAGES", p -> p.name("provider").value(provider.id())), KeyStoragesList.class);
-            if (ret.storages() != null) {
-                for (KeyStorage storage : ret.storages()) {
+            //  A provider that cannot list its storages now (no PKCS#11 module is loaded, a token fails) gives none:
+            //  the storages of the other providers are still listed
+            Json.Response<KeyStoragesList> ret = response(request("STORAGES", p -> p.name("provider").value(provider.id())), KeyStoragesList.class);
+            if (ret.errorCode != 0 || ret.result == null)
+                continue;
+
+            if (ret.result.storages() != null) {
+                for (KeyStorage storage : ret.result.storages()) {
                     if (storage == null)
                         continue;
                     storage.setProviderId(provider.id());
@@ -558,7 +563,8 @@ public final class Uapki implements AutoCloseable {
         if (mode == KeyStorageOpenMode.CREATE)
             return "CREATE";
         String ext = Util.extension(storageId);
-        if (mode == KeyStorageOpenMode.RO || ("PKCS12".equals(providerId) && !ext.equals(".p12") && !ext.equals(".pfx")))
+        //  .P12 and .PFX in any case of letters are written to as .p12 and .pfx are
+        if (mode == KeyStorageOpenMode.RO || ("PKCS12".equals(providerId) && !ext.equalsIgnoreCase(".p12") && !ext.equalsIgnoreCase(".pfx")))
             return "RO";
         return "RW";
     }
@@ -656,10 +662,14 @@ public final class Uapki implements AutoCloseable {
     public void closeKeyStorage() {
         checkStorage();
 
-        callNoResult(request("CLOSE"));
-
-        openedKeyStorage = null;
-        selectedKey = null;
+        //  The library forgets the storage even when its provider fails to close it (a token pulled out):
+        //  the state here is cleared in any case, or no storage could be opened until the restart
+        try {
+            callNoResult(request("CLOSE"));
+        } finally {
+            openedKeyStorage = null;
+            selectedKey = null;
+        }
     }
 
     /**
@@ -703,7 +713,12 @@ public final class Uapki implements AutoCloseable {
                 ids.add(key.id());
                 if (key.keyId2() != null)
                     ids.add(key.keyId2());
-                key.setCerts(getCertsShortInfoList(false, 0, null, ids));
+                //  The keys of the storage are listed even when the certificates of a key are not given
+                try {
+                    key.setCerts(getCertsShortInfoList(false, 0, null, ids));
+                } catch (UapkiException e) {
+                    key.setCerts(new ArrayList<>());
+                }
             }
         }
 
@@ -720,6 +735,9 @@ public final class Uapki implements AutoCloseable {
     public void selectKeyByCert(String certId) {
         checkInit();
         checkStorage();
+        //  The library has no key or another key selected when the request or reading its certificate fails:
+        //  the key selected before is not kept here
+        selectedKey = null;
         setSelectedKey(call(request("SELECT_KEY", p -> p.name("certId").value(certId)), Key.class));
     }
 
@@ -729,6 +747,9 @@ public final class Uapki implements AutoCloseable {
     public void selectKey(String keyId) {
         checkInit();
         checkStorage();
+        //  The library has no key or another key selected when the request or reading its certificate fails:
+        //  the key selected before is not kept here
+        selectedKey = null;
         setSelectedKey(call(request("SELECT_KEY", p -> p.name("id").value(keyId)), Key.class));
     }
 
@@ -882,7 +903,8 @@ public final class Uapki implements AutoCloseable {
     }
 
     /**
-     * Коротка інформація про сертифікати (метод LIST_CERTS). Як і в .NET, помилка бібліотеки дає порожній список
+     * Коротка інформація про сертифікати (метод LIST_CERTS). Помилка бібліотеки - виняток, а не порожній список:
+     * "сертифікатів немає" відрізняється від "перелік не отримано"
      *
      * @param storage  сертифікати відкритого сховища ключів (інакше - кешу сертифікатів)
      * @param offset   зсув
@@ -893,10 +915,10 @@ public final class Uapki implements AutoCloseable {
         checkInit();
 
         ListCertsParams parameters = new ListCertsParams(storage, true, offset, pageSize, keyIds);
-        Json.Response<CertsList> ret = response(requestObject("LIST_CERTS", parameters), CertsList.class);
-        if (ret.result == null || ret.result.certInfos() == null)
+        CertsList ret = call(requestObject("LIST_CERTS", parameters), CertsList.class);
+        if (ret == null || ret.certInfos() == null)
             return new ArrayList<>();
-        return ret.result.certInfos();
+        return ret.certInfos();
     }
 
     /**

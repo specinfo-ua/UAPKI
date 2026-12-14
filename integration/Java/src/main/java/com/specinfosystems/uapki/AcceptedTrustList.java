@@ -27,6 +27,8 @@
 
 package com.specinfosystems.uapki;
 
+import java.time.Instant;
+
 /**
  * Прийнятий довірчий список (метод LIST_TRUST_LISTS); nextUpdatePassed - час наступного оновлення минув,
  * список варто отримати заново
@@ -45,4 +47,18 @@ public record AcceptedTrustList(
         int countCerts,
         int countTrustedCerts,
         boolean stored) {
+
+    /**
+     * @return listIssueDateTime, UTC; null - немає
+     */
+    public Instant listIssueTime() {
+        return listIssueDateTime == null || listIssueDateTime.isEmpty() ? null : Uapki.convertUtcTimeToInstant(listIssueDateTime);
+    }
+
+    /**
+     * @return nextUpdate, UTC; null - немає (закритий список)
+     */
+    public Instant nextUpdateTime() {
+        return nextUpdate == null || nextUpdate.isEmpty() ? null : Uapki.convertUtcTimeToInstant(nextUpdate);
+    }
 }

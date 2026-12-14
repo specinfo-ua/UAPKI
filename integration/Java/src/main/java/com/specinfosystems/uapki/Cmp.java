@@ -238,6 +238,8 @@ final class Cmp {
         // OID
         expectTag(der, pos, 0x06, "OID");
         int oidLen = readLength(der, pos);
+        if (oidLen > der.length - pos[0])
+            throw new IllegalArgumentException("Довжина OID більша за відповідь.");
         pos[0] += oidLen; // пропускаємо байти OID
 
         // CONTEXT SPECIFIC [0]
@@ -247,8 +249,8 @@ final class Cmp {
         // OCTET STRING
         expectTag(der, pos, 0x04, "OCTET STRING");
         int payloadLen = readLength(der, pos);
-        if (pos[0] + payloadLen > der.length)
-            throw new IllegalArgumentException("Несподіваний кінець даних.");
+        if (payloadLen > der.length - pos[0])
+            throw new IllegalArgumentException("Довжина OCTET STRING більша за відповідь.");
 
         if (payloadLen < 8)
             throw new IllegalArgumentException("Payload too short");
@@ -310,7 +312,7 @@ final class Cmp {
             return first;
 
         int numBytes = first & 0x7F;
-        if (numBytes > 3 || pos[0] + numBytes > data.length)
+        if (numBytes == 0 || numBytes > 3 || numBytes > data.length - pos[0])
             throw new IllegalArgumentException("Неправильна довжина.");
         int length = 0;
         for (int i = 0; i < numBytes; i++)
