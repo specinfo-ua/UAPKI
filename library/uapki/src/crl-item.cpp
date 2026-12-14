@@ -97,7 +97,9 @@ static int add_revokedcert (
         if (ret == RET_OK) {
             crl_reason = (UapkiNS::CrlReason)u32_crlreason;
         }
-        ExtensionHelper::getCrlInvalidityDate(revoked_cert->crlEntryExtensions, invalidity_date);
+        //  An entry without reasonCode (RFC 5280, 5.3.1: the extension is optional) is a revoked certificate as well
+        ret = RET_OK;
+        (void)ExtensionHelper::getCrlInvalidityDate(revoked_cert->crlEntryExtensions, invalidity_date);
     }
 
     revcert_item = new RevokedCertItem(revocation_date, crl_reason, invalidity_date);

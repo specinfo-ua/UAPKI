@@ -243,7 +243,7 @@ int uapki_list_certs (JSON_Object* joParams, JSON_Object* joResult)
             DO(json_array_append_base64(ja_certids, cer_item->getCertId()));
             if (show_certinfos) {
                 DO_JSON(json_array_append_value(ja_certinfos, json_value_init_object()));
-                JSON_Object* jo_certinfo = json_array_get_object(ja_certinfos, idx);
+                JSON_Object* jo_certinfo = json_array_get_object(ja_certinfos, json_array_get_count(ja_certinfos) - 1);
                 DO(info_to_json(jo_certinfo, cer_item));
             }
         }
@@ -263,7 +263,7 @@ int uapki_list_certs (JSON_Object* joParams, JSON_Object* joResult)
         for (const auto& it : vba_certs) {
             Cert::CerItem* cer_item = nullptr;
             ret = cer_store->getCertByEncoded(it, &cer_item);
-            if ((ret == RET_OK) && filter.check((const Cert::CerItem*)cer_store)) {
+            if ((ret == RET_OK) && filter.check((const Cert::CerItem*)cer_item)) {
                 cer_items.push_back(cer_item);
                 pagination.count++;
             }
@@ -275,7 +275,7 @@ int uapki_list_certs (JSON_Object* joParams, JSON_Object* joResult)
             DO(json_array_append_base64(ja_certids, cer_item->getCertId()));
             if (show_certinfos) {
                 DO_JSON(json_array_append_value(ja_certinfos, json_value_init_object()));
-                JSON_Object* jo_certinfo = json_array_get_object(ja_certinfos, idx);
+                JSON_Object* jo_certinfo = json_array_get_object(ja_certinfos, json_array_get_count(ja_certinfos) - 1);
                 DO(info_to_json(jo_certinfo, cer_item));
             }
         }
