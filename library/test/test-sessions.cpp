@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -2786,6 +2787,304 @@ static bool test_sign_cert_status (
     return checker.passed();
 }
 
+//  All elements of a DER sequence, each with its tag and length
+static vector<Der::Bytes> der_children (const Der::Bytes& der)
+{
+    vector<Der::Bytes> rv;
+    for (size_t i = 0; ; i++) {
+        const Der::Bytes child = der_child(der, i);
+        if (child.empty()) break;
+        rv.push_back(child);
+    }
+    return rv;
+}
+
+//  The content of a DER element
+static Der::Bytes der_value (const Der::Bytes& der)
+{
+    if (der.size() < 2) return Der::Bytes();
+    const size_t pos = 2 + ((der[1] & 0x80) ? (der[1] & 0x7F) : 0);
+    return (pos <= der.size()) ? Der::Bytes(der.begin() + pos, der.end()) : Der::Bytes();
+}
+
+static Der::Bytes der_join (const vector<Der::Bytes>& parts)
+{
+    Der::Bytes rv;
+    for (const auto& it : parts) rv.insert(rv.end(), it.begin(), it.end());
+    return rv;
+}
+
+static Der::Bytes der_generalized_time (const time_t time)
+{
+    char text[32] = { 0 };
+    const time_t value = time;
+    struct tm utc;
+#ifdef _WIN32
+    gmtime_s(&utc, &value);
+#else
+    gmtime_r(&value, &utc);
+#endif
+    strftime(text, sizeof(text), "%Y%m%d%H%M%SZ", &utc);
+    return Der::tlv(0x18, Der::Bytes(text, text + strlen(text)));
+}
+
+static Der::Bytes der_extension (const char* oid, const bool critical, const Der::Bytes& value)
+{
+    return Der::sequence(der_join({
+        Der::oid(oid), critical ? Der::tlv(0x01, Der::Bytes(1, 0xFF)) : Der::Bytes(), Der::octetString(value)
+    }));
+}
+
+//  A certificate v3 of given parts (the names, the serial number, the key and the algorithm are DER elements),
+//  valid for the time of the synthetic certificates
+static Der::Bytes synthetic_cert_of (
+        const Der::Bytes& serialNumber,
+        const Der::Bytes& issuer,
+        const Der::Bytes& subject,
+        const Der::Bytes& spki,
+        const Der::Bytes& extensions,
+        const Der::Bytes& signAlgo,
+        const CrlSigner& sign
+)
+{
+    const Der::Bytes tbs = Der::sequence(der_join({
+        Der::explicit0(Der::integer(2)), serialNumber, signAlgo, issuer,
+        Der::sequence(Der::concat(Der::utcTime("260101000000Z"), Der::utcTime("351231235959Z"))),
+        subject, spki, Der::tlv(0xA3, Der::sequence(extensions))
+    }));
+    return Der::sequence(der_join({ tbs, signAlgo, Der::bitString(sign(tbs)) }));
+}
+
+//  BasicOCSPResponse with one SingleResponse "good" and the certificate of the responder
+static Der::Bytes synthetic_ocsp (
+        const Der::Bytes& responderId,
+        const Der::Bytes& certId,
+        const time_t thisUpdate,
+        const time_t nextUpdate,
+        const Der::Bytes& signAlgo,
+        const CrlSigner& sign,
+        const Der::Bytes& cerResponder
+)
+{
+    const Der::Bytes single = Der::sequence(der_join({
+        certId, Der::tlv(0x80, Der::Bytes()), der_generalized_time(thisUpdate), Der::explicit0(der_generalized_time(nextUpdate))
+    }));
+    const Der::Bytes tbs = Der::sequence(der_join({ responderId, der_generalized_time(thisUpdate), Der::sequence(single) }));
+    return Der::sequence(der_join({ tbs, signAlgo, Der::bitString(sign(tbs)), Der::explicit0(Der::sequence(cerResponder)) }));
+}
+
+//  The CMS with the unsigned attributes certificate-values and revocation-values (OCSP responses) of its only
+//  signer; they are not covered by the signature
+static Der::Bytes cms_with_revocation_values (
+        const Der::Bytes& cms,
+        const vector<Der::Bytes>& certs,
+        const vector<Der::Bytes>& ocspResponses
+)
+{
+    const vector<Der::Bytes> content_info = der_children(cms);
+    if (content_info.size() != 2) return Der::Bytes();
+    vector<Der::Bytes> signed_data = der_children(der_value(content_info[1]));
+    if (signed_data.size() < 4) return Der::Bytes();
+
+    //  CertificateValues; RevocationValues { ocspVals [1] SEQUENCE OF BasicOCSPResponse }
+    const Der::Bytes attrs = Der::concat(
+        Der::sequence(Der::concat(Der::oid("1.2.840.113549.1.9.16.2.23"), Der::set(Der::sequence(der_join(certs))))),
+        Der::sequence(Der::concat(
+            Der::oid("1.2.840.113549.1.9.16.2.24"),
+            Der::set(Der::sequence(Der::tlv(0xA1, Der::sequence(der_join(ocspResponses)))))
+        ))
+    );
+    const Der::Bytes signer_info = der_child(signed_data.back(), 0);
+    signed_data.back() = Der::set(Der::sequence(Der::concat(der_value(signer_info), Der::tlv(0xA1, attrs))));
+    return Der::sequence(Der::concat(content_info[0], Der::explicit0(Der::sequence(der_join(signed_data)))));
+}
+
+//  A certificate is not recognized by its certId (the issuer name and the serial number - both are chosen by the
+//  one who makes a certificate). A twin of the trusted root - self-signed, with the name and the serial number of
+//  the root and a key of its own - signs an OCSP response about a certificate of the root; the response and the
+//  twin come inside the signature file (certificate-values, revocation-values). It is not a response of the root,
+//  and the twin is another certificate of the chains, not a trusted one.
+//  The key of the signer and the key of the twin are two RSA keys of a storage. No network is used
+static bool test_verify_cert_id_twin (
+        UapkiSessionLoader& loader,
+        const Options& options,
+        const RsaStorages& rsa
+)
+{
+    Checker checker;
+    Response resp;
+    const string p12_file = options.workDir + "/crl-root-twin.p12";
+    const string key_signer = rsa.keyIds[0], key_twin = rsa.keyIds2[0];
+    const char* OID_SHA256 = "2.16.840.1.101.3.4.2.1";
+    const Der::Bytes algo_ecdsa = Der::sequence(Der::oid(OID_ECDSA_WITH_SHA256));
+    const Der::Bytes algo_rsa = Der::sequence(Der::concat(Der::oid(OID_SHA256_WITH_RSA), Der::null()));
+    const time_t now = time(nullptr);
+
+    //  The root: its name, serial number and key
+    const Der::Bytes root_cert = base64_decode(CRL_ISSUER_CERT_B64);
+    const vector<Der::Bytes> root_tbs = der_children(der_child(root_cert, 0));
+    if (!checker.check(root_tbs.size() >= 7, "the certificate of the test CRL root is not parsed")) {
+        checker.report("VERIFY: a certificate with the certId of another one");
+        return false;
+    }
+    const Der::Bytes& root_serial = root_tbs[1];
+    const Der::Bytes& root_name = root_tbs[5];
+    const Der::Bytes& root_spki = root_tbs[6];
+    const Der::Bytes root_key_id(CRL_ISSUER_KEY_ID, CRL_ISSUER_KEY_ID + sizeof(CRL_ISSUER_KEY_ID));
+
+    UapkiSession ca_session(loader);
+    Api ca(loader, ca_session.getHandle());
+    bool ok = checker.check(ca_session.isCreated() && write_file(p12_file, base64_decode(CRL_ISSUER_P12_B64)), "the key of the test CRL root is not written")
+        && call_ok(ca, request_init(true), resp, checker, "INIT of the session of the CRL root")
+        && call_ok(ca, request_open(p12_file, CRL_ISSUER_P12_PASSWORD, "RO"), resp, checker, "OPEN of the key of the CRL root")
+        && !select_first_key(ca, resp, checker).empty();
+    const auto sign_raw = [&](Api& api, const char* signAlgo, const Der::Bytes& tbs) {
+        const string request = string("{\"method\":\"SIGN\",\"parameters\":{"
+            "\"signParams\":{\"signatureFormat\":\"RAW\",\"signAlgo\":\"") + signAlgo + "\"},"
+            "\"dataTbs\":[{\"id\":\"tbs\",\"bytes\":\"" + base64_encode(tbs) + "\"}]}}";
+        Response sign_resp;
+        if (!call_ok(api, request, sign_resp, checker, "SIGN RAW")) return Der::Bytes();
+        return base64_decode(sign_resp.signatureBytes());
+    };
+    const CrlSigner sign_root = [&](const Der::Bytes& tbs) { return sign_raw(ca, OID_ECDSA_WITH_SHA256, tbs); };
+    const auto sha256 = [&](const Der::Bytes& data) {
+        Response hash_resp;
+        const string request = string("{\"method\":\"DIGEST\",\"parameters\":{\"hashAlgo\":\"") + OID_SHA256
+            + "\",\"bytes\":\"" + base64_encode(data) + "\"}}";
+        if (!call_ok(ca, request, hash_resp, checker, "DIGEST")) return Der::Bytes();
+        return base64_decode(hash_resp.resultString("bytes"));
+    };
+    //  CertID of a certificate with this serial number, issued under the name of the root by this key
+    const auto cert_id = [&](const Der::Bytes& issuerSpki, const Der::Bytes& serialNumber) {
+        Der::Bytes public_key = der_value(der_child(issuerSpki, 1));
+        if (!public_key.empty()) public_key.erase(public_key.begin());
+        return Der::sequence(der_join({
+            Der::sequence(Der::concat(Der::oid(OID_SHA256), Der::null())),
+            Der::octetString(sha256(root_name)), Der::octetString(sha256(public_key)), serialNumber
+        }));
+    };
+    const auto ext_key_id = [](const Der::Bytes& keyId) { return der_extension("2.5.29.14", false, Der::octetString(keyId)); };
+    const auto ext_authority = [](const Der::Bytes& keyId) { return der_extension("2.5.29.35", false, Der::sequence(Der::tlv(0x80, keyId))); };
+    const Der::Bytes ext_signature = der_extension("2.5.29.15", true, Der::tlv(0x03, Der::Bytes({ 0x07, 0x80 })));
+
+    Der::Bytes cms;
+
+    if (ok) {
+        Der::Bytes spki_signer, spki_twin, cer_signer, cer_twin;
+        const Der::Bytes signer_serial = Der::integer(0x180000ULL);
+
+        //  The session of the one who makes the file: the storage with both keys
+        UapkiSession maker_session(loader);
+        Api maker(loader, maker_session.getHandle());
+        const auto select = [&](const string& keyId) { return call_ok(maker, request_select_key(keyId), resp, checker, "SELECT_KEY"); };
+        const auto spki_of = [&](const string& keyId) {
+            if (!select(keyId) || !call_ok(maker, request_method("GET_CSR"), resp, checker, "GET_CSR")) return Der::Bytes();
+            return der_child(der_child(base64_decode(resp.resultString("bytes")), 0), 2);
+        };
+        const CrlSigner sign_twin = [&](const Der::Bytes& tbs) {
+            return select(key_twin) ? sign_raw(maker, OID_SHA256_WITH_RSA, tbs) : Der::Bytes();
+        };
+        bool made = checker.check(maker_session.isCreated(), "session not created")
+            && call_ok(maker, request_init(true), resp, checker, "INIT")
+            && call_ok(maker, request_open(rsa.files[0], options.password, "RO"), resp, checker, "OPEN");
+        if (made) {
+            spki_signer = spki_of(key_signer);
+            spki_twin = spki_of(key_twin);
+            made = checker.check(!spki_signer.empty() && !spki_twin.empty(), "the public keys are not found in the certificate requests");
+        }
+        if (made) {
+            //  The twin: the name and the serial number of the root, a key of its own; a CA by its extensions
+            cer_twin = synthetic_cert_of(root_serial, root_name, root_name, spki_twin, der_join({
+                ext_key_id(hex_decode(key_twin)),
+                der_extension("2.5.29.19", true, Der::sequence(Der::tlv(0x01, Der::Bytes(1, 0xFF)))),
+                der_extension("2.5.29.15", true, Der::tlv(0x03, Der::Bytes({ 0x01, 0x86 })))
+            }), algo_rsa, sign_twin);
+            const Der::Bytes subject = Der::sequence(Der::set(Der::sequence(Der::concat(Der::oid("2.5.4.3"), Der::utf8String("UAPKI test signer")))));
+            cer_signer = synthetic_cert_of(signer_serial, root_name, subject, spki_signer, der_join({
+                ext_key_id(hex_decode(key_signer)), ext_authority(root_key_id), ext_signature
+            }), algo_ecdsa, sign_root);
+            made = checker.check(!cer_signer.empty() && !cer_twin.empty(), "the certificates are not made");
+        }
+        if (made) {
+            made = call_ok(maker, request_add_cert(CRL_ISSUER_CERT_B64), resp, checker, "ADD_CERT of the root")
+                && call_ok(maker, request_add_cert(base64_encode(cer_signer)), resp, checker, "ADD_CERT of the signer")
+                && select(key_signer)
+                && call_ok(maker, string("{\"method\":\"SIGN\",\"parameters\":{"
+                    "\"signParams\":{\"signatureFormat\":\"CAdES-BES\",\"detachedData\":false,\"includeCert\":true},"
+                    "\"options\":{\"ignoreCertStatus\":true},"
+                    "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"") + DATA_TBS_B64 + "\"}]}}", resp, checker, "SIGN");
+            if (made) {
+                const Der::Bytes signature = base64_decode(resp.signatureBytes());
+                //  The response of the twin, named as the responder by the name it shares with the root
+                const Der::Bytes ocsp_response = synthetic_ocsp(
+                    Der::tlv(0xA1, root_name), cert_id(root_spki, signer_serial), now - 60, now + 86400, algo_rsa, sign_twin, cer_twin
+                );
+                cms = cms_with_revocation_values(signature, { cer_twin }, { ocsp_response });
+                made = checker.check(!cms.empty(), "the signature is not parsed");
+            }
+        }
+        (void)maker.call(request_method("CLOSE"));
+        (void)maker.call(request_method("DEINIT"));
+        ok = made;
+    }
+    if (ok) {
+        //  The session of the one who verifies: the root is trusted, all the rest comes in the file
+        UapkiSession session(loader);
+        Api api(loader, session.getHandle());
+        ParsonHelper json;
+        (void)json.parse(request_init(true).c_str());
+        json_object_dotset_value(json.rootObject(), "parameters.certCache.trustedCerts", json_value_init_array());
+        json_array_append_string(json_object_dotget_array(json.rootObject(), "parameters.certCache.trustedCerts"), CRL_ISSUER_CERT_B64);
+        string request_init_trusted, request;
+        json.serialize(request_init_trusted);
+        (void)json.parse(request_verify(base64_encode(cms)).c_str());
+        json_object_dotset_string(json.rootObject(), "parameters.options.validationType", "FULL");
+        json.serialize(request);
+        //  VERIFY may report the response as an error of the method: the result has what was found
+        if (
+            checker.check(session.isCreated(), "session not created")
+            && call_ok(api, request_init_trusted, resp, checker, "INIT with the trusted root")
+            && checker.check(api.call(request, resp), "VERIFY: no answer")
+        ) {
+            JSON_Object* jo_info = json_array_get_object(json_object_get_array(resp.result, "signatureInfos"), 0);
+            JSON_Array* ja_chain = json_object_get_array(jo_info, "certificateChain");
+            const string status = ParsonHelper::jsonObjectGetString(jo_info, "status");
+            string status_ocsp;
+            size_t count_trusted = 0, count_twins = 0;
+            for (size_t i = 0; i < json_array_get_count(ja_chain); i++) {
+                JSON_Object* jo_item = json_array_get_object(ja_chain, i);
+                if (ParsonHelper::jsonObjectGetString(jo_item, "entity") == "SIGNER") {
+                    status_ocsp = ParsonHelper::jsonObjectGetString(json_object_get_object(jo_item, "validateByOCSP"), "statusSignature");
+                }
+                if (ParsonHelper::jsonObjectGetString(jo_item, "CN") == CRL_ISSUER_NAME) {
+                    count_twins++;
+                    count_trusted += (json_object_get_boolean(jo_item, "trusted") == 1) ? 1 : 0;
+                }
+            }
+            checker.check((status != "TOTAL-VALID") && (status_ocsp != "VALID"),
+                "an OCSP response signed by a twin of the root: the signature is " + status + ", the response is " + status_ocsp);
+            bool warned = false;
+            JSON_Array* ja_warnings = json_object_get_array(jo_info, "warnings");
+            for (size_t i = 0; i < json_array_get_count(ja_warnings); i++) {
+                const char* s_warning = json_array_get_string(ja_warnings, i);
+                warned = warned || (s_warning && (string(s_warning) == "THE ROOT CERTIFICATE IS NOT TRUSTED"));
+            }
+            checker.check(warned, "no warning that a root certificate of the chains (the twin) is not trusted");
+            checker.check(!status.empty() && (count_twins == 2) && (count_trusted == 1),
+                "the root and its twin are to be two certificates of the chains, only the root trusted: "
+                + to_string(count_twins) + " with the name of the root, trusted " + to_string(count_trusted) + ", the signature is " + status);
+        }
+        (void)api.call(request_method("DEINIT"));
+    }
+
+    (void)ca.call(request_method("CLOSE"));
+    (void)ca.call(request_method("DEINIT"));
+    remove(p12_file.c_str());
+
+    checker.report("VERIFY: a twin of the trusted root (its certId, another key) is not the root - its OCSP response is not accepted");
+    return checker.passed();
+}
+
 static int show_usage (const char* msg)
 {
     if (msg) puts(msg);
@@ -2900,6 +3199,7 @@ int main (int argc, char* argv[])
                 [&] { return test_verify_archive_timestamp_v2(loader, options); },
                 [&] { return test_build_cms_2pass(loader, options); },
                 [&] { return test_sign_cert_status(loader, options, rsa); },
+                [&] { return test_verify_cert_id_twin(loader, options, rsa); },
                 [&] { return test_verify_full_etsi(loader, options); },
                 [&] { return test_trust_list(loader, options); },
             };

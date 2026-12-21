@@ -403,7 +403,14 @@ int CerStore::getCertBySID (
 
     if (m_Overlay) {
         const int ret = m_Overlay->getCertBySID(baSID, cerItem);
-        return (ret == RET_UAPKI_CERT_NOT_FOUND) ? m_Base->getCertBySID(baSID, cerItem) : ret;
+        if (ret == RET_UAPKI_CERT_NOT_FOUND) return m_Base->getCertBySID(baSID, cerItem);
+        if ((ret == RET_OK) && !(*cerItem)->isTrusted()) {
+            CerItem* cer_base = nullptr;
+            if ((m_Base->getCertBySID(baSID, &cer_base) == RET_OK) && cer_base->isTrusted()) {
+                *cerItem = cer_base;
+            }
+        }
+        return ret;
     }
 
     lock_guard<mutex> lock(m_Mutex);
@@ -418,15 +425,22 @@ int CerStore::getCertBySID (
         return ret;
     }
 
+    //  Several certificates may have this issuer and serial number (both are chosen by the one who makes
+    //  a certificate): the trusted one of them, else the first one
     ret = RET_UAPKI_CERT_NOT_FOUND;
     for (auto& it : m_Items) {
         if (
             (ba_cmp(sba_serialnum.get(), it->getSerialNumber()) == RET_OK) &&
             (ba_cmp(sba_issuer.get(), it->getIssuer()) == RET_OK)
         ) {
-            *cerItem = it;
-            ret = RET_OK;
-            break;
+            if (ret != RET_OK) {
+                *cerItem = it;
+                ret = RET_OK;
+            }
+            if (it->isTrusted()) {
+                *cerItem = it;
+                break;
+            }
         }
     }
     return ret;

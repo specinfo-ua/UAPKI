@@ -45,7 +45,7 @@
       "comment": "Certificate info from cer-store (previous added certificate 'diia-test-sign-7775603.cer')",
       "method": "CERT_INFO",
       "parameters": {
-        "certId": "MIH6MIHhMRYwFAYDVQQKDA3QlNCfICLQlNCG0K8iMXMwcQYDVQQDDGoi0JTRltGPIi4g0JrQstCw0LvRltGE0ZbQutC+0LLQsNC90LjQuSDQvdCw0LTQsNCy0LDRhyDQtdC70LXQutGC0YDQvtC90L3QuNGFINC00L7QstGW0YDRh9C40YUg0L/QvtGB0LvRg9CzMRkwFwYDVQQFExBVQS00MzM5NTAzMy0xMDAwMQswCQYDVQQGEwJVQTERMA8GA1UEBwwI0JrQuNGX0LIxFzAVBgNVBGEMDk5UUlVBLTQzMzk1MDMzAhQ+1QgxYNvFmwQAAACpHgYAc6V2AA=="
+        "certId": "h2ON99NL4x4iG+Qm95BqWDQ6KSYO0DeCYYO/ZM3Ha+g="
       },
       "skip": false
     },
@@ -53,7 +53,7 @@
       "comment": "Verify certificate (validationType - issuerOnly) 'diia-test-sign-7775603.cer' from cer-store",
       "method": "VERIFY_CERT",
       "parameters": {
-        "certId": "MIH6MIHhMRYwFAYDVQQKDA3QlNCfICLQlNCG0K8iMXMwcQYDVQQDDGoi0JTRltGPIi4g0JrQstCw0LvRltGE0ZbQutC+0LLQsNC90LjQuSDQvdCw0LTQsNCy0LDRhyDQtdC70LXQutGC0YDQvtC90L3QuNGFINC00L7QstGW0YDRh9C40YUg0L/QvtGB0LvRg9CzMRkwFwYDVQQFExBVQS00MzM5NTAzMy0xMDAwMQswCQYDVQQGEwJVQTERMA8GA1UEBwwI0JrQuNGX0LIxFzAVBgNVBGEMDk5UUlVBLTQzMzk1MDMzAhQ+1QgxYNvFmwQAAACpHgYAc6V2AA==",
+        "certId": "h2ON99NL4x4iG+Qm95BqWDQ6KSYO0DeCYYO/ZM3Ha+g=",
         // "validationType": "",
         "reportTime": true
       },
@@ -63,7 +63,7 @@
       "comment": "Verify certificate (validationType - issuerAndOcsp) 'diia-test-sign-7775603.cer' from cer-store",
       "method": "VERIFY_CERT",
       "parameters": {
-        "certId": "MIH6MIHhMRYwFAYDVQQKDA3QlNCfICLQlNCG0K8iMXMwcQYDVQQDDGoi0JTRltGPIi4g0JrQstCw0LvRltGE0ZbQutC+0LLQsNC90LjQuSDQvdCw0LTQsNCy0LDRhyDQtdC70LXQutGC0YDQvtC90L3QuNGFINC00L7QstGW0YDRh9C40YUg0L/QvtGB0LvRg9CzMRkwFwYDVQQFExBVQS00MzM5NTAzMy0xMDAwMQswCQYDVQQGEwJVQTERMA8GA1UEBwwI0JrQuNGX0LIxFzAVBgNVBGEMDk5UUlVBLTQzMzk1MDMzAhQ+1QgxYNvFmwQAAACpHgYAc6V2AA==",
+        "certId": "h2ON99NL4x4iG+Qm95BqWDQ6KSYO0DeCYYO/ZM3Ha+g=",
         "validationType": "OCSP",
         "reportTime": true
       },
@@ -73,7 +73,7 @@
       "comment": "Verify certificate (validationType - issuerAndOcsp) 'diia-test-sign-7775603.cer' from cer-store - 2 time OCSP",
       "method": "VERIFY_CERT",
       "parameters": {
-        "certId": "MIH6MIHhMRYwFAYDVQQKDA3QlNCfICLQlNCG0K8iMXMwcQYDVQQDDGoi0JTRltGPIi4g0JrQstCw0LvRltGE0ZbQutC+0LLQsNC90LjQuSDQvdCw0LTQsNCy0LDRhyDQtdC70LXQutGC0YDQvtC90L3QuNGFINC00L7QstGW0YDRh9C40YUg0L/QvtGB0LvRg9CzMRkwFwYDVQQFExBVQS00MzM5NTAzMy0xMDAwMQswCQYDVQQGEwJVQTERMA8GA1UEBwwI0JrQuNGX0LIxFzAVBgNVBGEMDk5UUlVBLTQzMzk1MDMzAhQ+1QgxYNvFmwQAAACpHgYAc6V2AA==",
+        "certId": "h2ON99NL4x4iG+Qm95BqWDQ6KSYO0DeCYYO/ZM3Ha+g=",
         "validationType": "OCSP",
         "reportTime": true
       },
@@ -83,7 +83,7 @@
       "comment": "Verify certificate (validationType - issuerAndCrl) 'diia-test-sign-7775603.cer' from cer-store",
       "method": "VERIFY_CERT",
       "parameters": {
-        "certId": "MIH6MIHhMRYwFAYDVQQKDA3QlNCfICLQlNCG0K8iMXMwcQYDVQQDDGoi0JTRltGPIi4g0JrQstCw0LvRltGE0ZbQutC+0LLQsNC90LjQuSDQvdCw0LTQsNCy0LDRhyDQtdC70LXQutGC0YDQvtC90L3QuNGFINC00L7QstGW0YDRh9C40YUg0L/QvtGB0LvRg9CzMRkwFwYDVQQFExBVQS00MzM5NTAzMy0xMDAwMQswCQYDVQQGEwJVQTERMA8GA1UEBwwI0JrQuNGX0LIxFzAVBgNVBGEMDk5UUlVBLTQzMzk1MDMzAhQ+1QgxYNvFmwQAAACpHgYAc6V2AA==",
+        "certId": "h2ON99NL4x4iG+Qm95BqWDQ6KSYO0DeCYYO/ZM3Ha+g=",
         "validationType": "CRL",
         "validateTime": "2022-08-24 16:00:00",
         "reportTime": true

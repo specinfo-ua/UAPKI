@@ -1624,6 +1624,10 @@ void VerifiedSignerInfo::validateStatusCerts (
             //  A chain proves nothing unless it ends in a trusted root
             if ((it->getCertEntity() == CertEntity::ROOT) && !it->isTrusted()) {
                 validation_status.setIndeterminate();
+                const string s_warn = "THE ROOT CERTIFICATE IS NOT TRUSTED";
+                if (std::find(m_ChainWarnings.begin(), m_ChainWarnings.end(), s_warn) == m_ChainWarnings.end()) {
+                    m_ChainWarnings.push_back(s_warn);
+                }
             }
             //  Constraints of the chain (as ETSI EN 319 102-1 CHAIN_CONSTRAINTS_FAILURE / SIG_CONSTRAINTS_FAILURE)
             const UapkiNS::CertValidator::ChainConstraint constraint = UapkiNS::CertValidator::checkChainConstraints(*it, m_CertChainItems, checkCriticalExtensions);

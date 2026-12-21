@@ -361,6 +361,7 @@ CerItem::CerItem (void)
     , m_Cert(nullptr)
     , m_AuthorityKeyId(nullptr)
     , m_CertId(nullptr)
+    , m_IssuerAndSN(nullptr)
     , m_SerialNumber(nullptr)
     , m_KeyId(nullptr)
     , m_Issuer(nullptr)
@@ -394,6 +395,7 @@ CerItem::~CerItem (void)
     asn_free(get_Certificate_desc(), (Certificate_t*)m_Cert);
     ba_free((ByteArray*)m_AuthorityKeyId);
     ba_free((ByteArray*)m_CertId);
+    ba_free((ByteArray*)m_IssuerAndSN);
     ba_free((ByteArray*)m_SerialNumber);
     ba_free((ByteArray*)m_KeyId);
     ba_free((ByteArray*)m_Issuer);
@@ -758,7 +760,7 @@ int CerItem::getIssuerAndSN (
 ) const
 {
     if (!baIssuerAndSN) return RET_UAPKI_INVALID_PARAMETER;
-    *baIssuerAndSN = ba_copy_with_alloc(m_CertId, 0, 0);
+    *baIssuerAndSN = ba_copy_with_alloc(m_IssuerAndSN, 0, 0);
     return *baIssuerAndSN ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }
 
@@ -970,7 +972,7 @@ int parseCert (
     TBSCertificate_t& tbs = cert->tbsCertificate;
     Extensions_t* extns = tbs.extensions;
     SmartBA sba_authoritykeyid;
-    SmartBA sba_certid;
+    SmartBA sba_certid, sba_issuerandsn;
     SmartBA sba_encoded;
     SmartBA sba_issuer;
     SmartBA sba_keyid;
@@ -1002,7 +1004,8 @@ int parseCert (
         tbs.serialNumber.size -= (int)sn_shift;
         memmove(tbs.serialNumber.buf, tbs.serialNumber.buf + sn_shift, (size_t)tbs.serialNumber.size);
     }
-    DO(encode_issuer_and_sn(sba_issuer.get(), tbs.serialNumber, &sba_certid));
+    DO(encode_issuer_and_sn(sba_issuer.get(), tbs.serialNumber, &sba_issuerandsn));
+    DO(::hash(HASH_ALG_SHA256, baEncoded, &sba_certid));
     DO(asn_BITSTRING2ba(&tbs.subjectPublicKeyInfo.subjectPublicKey, &sba_pubkey));
 
     is_dstu = DstuNS::isDstu4145family(s_keyalgo);
@@ -1074,6 +1077,7 @@ int parseCert (
     cer_item->m_AuthorityKeyId = sba_authoritykeyid.pop();
     cer_item->m_AuthorityKeyIdExtn = has_authoritykeyid;
     cer_item->m_CertId = sba_certid.pop();
+    cer_item->m_IssuerAndSN = sba_issuerandsn.pop();
     cer_item->m_KeyAlgo = s_keyalgo;
     cer_item->m_SerialNumber = sba_serialnum.pop();
     cer_item->m_KeyId = sba_keyid.pop();

@@ -312,6 +312,10 @@ All method requests and responses have a unified format.
 | result         | Object  | Structure containing the method output parameters |
 | error          | String  | Short textual description of the error. Optional  |
 
+### Certificate identifier
+
+The identifier of a certificate (the fields "certId", "signerCertId", "subjectCertId", "issuerCertId") is the SHA-256 hash of the DER-encoded certificate. Two different certificates never have the same identifier, even when their issuer name and serial number are the same.
+
 ## VERSION method
 
 The method is intended for determining the library version. Input parameters: none.
@@ -2143,7 +2147,7 @@ The method supports four types of validation of a CMS/CAdES-format signature (th
 
 4. "FULL-ETSI" — full validation of the signature with the report of ETSI EN 319 102-1 and ETSI TS 119 102-2 and a validation policy (see the section «The validation type "FULL-ETSI"»).
 
-For the "CHAIN" and "FULL" types the certificate chain must end in a trusted root certificate (the "trustedCerts" field at initialization or certificates marked as trusted in the certificate cache). If the root certificate is not trusted, or a certificate needed to build the chain is missing (the "expectedCerts" field), the status of the signature is "INDETERMINATE".
+For the "CHAIN" and "FULL" types the certificate chain must end in a trusted root certificate (the "trustedCerts" field at initialization or certificates marked as trusted in the certificate cache). If the root certificate is not trusted, or a certificate needed to build the chain is missing (the "expectedCerts" field), the status of the signature is "INDETERMINATE". A root certificate that is not trusted is reported by the warning "THE ROOT CERTIFICATE IS NOT TRUSTED" (the "warnings" field).
 
 Certificate status data (the same rules for VERIFY, VERIFY_CERT and the certificate check before signing):
 

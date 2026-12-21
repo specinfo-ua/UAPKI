@@ -232,6 +232,8 @@ private:
                 m_AuthorityKeyId;
     const ByteArray*
                 m_CertId;
+    const ByteArray*
+                m_IssuerAndSN;
     std::string m_KeyAlgo;
     const ByteArray*
                 m_SerialNumber;
@@ -303,6 +305,8 @@ public:
     const CertExtKeyUsage& getCertExtKeyUsage (void) const {
         return m_CertExtKeyUsage;
     }
+    //  The identifier of the certificate: SHA-256 of the encoded certificate. The issuer name with the serial number
+    //  (getIssuerAndSN) does not identify a certificate - both are chosen by the one who makes it
     const ByteArray* getCertId (void) const {
         return m_CertId;
     }
