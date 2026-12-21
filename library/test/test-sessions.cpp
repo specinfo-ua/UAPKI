@@ -109,7 +109,9 @@ static const int ERR_INVALID_SESSION = 0x101D;
 static const int ERR_INVALID_SHARED_MEMORY = 0x101E;
 static const int ERR_ATTRIBUTE_NOT_PRESENT = 0x1035;
 static const int ERR_CERT_NOT_FOUND = 0x1041;
+static const int ERR_CERT_STATUS_REVOKED = 0x1045;
 static const int ERR_CRL_NOT_FOUND = 0x1053;
+static const int ERR_OCSP_URL_NOT_PRESENT = 0x1060;
 static const int ERR_TSP_NOT_RESPONDING = 0x1071;
 static const int ERR_TRUST_LIST_INVALID = 0x1078;
 static const int ERR_TRUST_LIST_VERIFY_FAILED = 0x1079;
@@ -385,10 +387,12 @@ static string request_sign_cades (void)
         "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"") + DATA_TBS_B64 + "\"}]}}";
 }
 
-static string request_sign_cades_t (void)
+//  A signature that needs the TSP service and not the status of the signer certificate: CAdES-BES with
+//  a content time-stamp (ignoreCertStatus is taken for CAdES-BES only)
+static string request_sign_cades_content_ts (void)
 {
     return string("{\"method\":\"SIGN\",\"parameters\":{"
-        "\"signParams\":{\"signatureFormat\":\"CAdES-T\",\"detachedData\":false,\"includeCert\":true},"
+        "\"signParams\":{\"signatureFormat\":\"CAdES-BES\",\"detachedData\":false,\"includeCert\":true,\"includeContentTS\":true},"
         "\"options\":{\"ignoreCertStatus\":true},"
         "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"") + DATA_TBS_B64 + "\"}]}}";
 }
@@ -551,6 +555,87 @@ static Der::Bytes synthetic_crl (const unsigned index, const unsigned countRevok
 
     Der::Bytes tbs;
     for (const Der::Bytes& part : { Der::integer(1), sign_algo, issuer, Der::utcTime("260101000000Z"), Der::utcTime("351231235959Z"), Der::sequence(revoked), extensions }) {
+        tbs.insert(tbs.end(), part.begin(), part.end());
+    }
+    const Der::Bytes tbs_seq = Der::sequence(tbs);
+    return Der::sequence(Der::concat(Der::concat(tbs_seq, sign_algo), Der::bitString(sign(tbs_seq))));
+}
+
+//  The element of a DER sequence by its index, with its tag and length; empty - there is no such element
+static Der::Bytes der_child (const Der::Bytes& der, const size_t index)
+{
+    const auto header = [&der](const size_t pos, size_t& content, size_t& end) -> bool {
+        if (pos + 2 > der.size()) return false;
+        size_t len = der[pos + 1];
+        content = pos + 2;
+        if (len & 0x80) {
+            const size_t count = len & 0x7F;
+            if ((count == 0) || (count > sizeof(size_t)) || (content + count > der.size())) return false;
+            len = 0;
+            for (size_t i = 0; i < count; i++) len = (len << 8) | der[content + i];
+            content += count;
+        }
+        if (len > der.size() - content) return false;
+        end = content + len;
+        return true;
+    };
+
+    size_t pos = 0, end = 0, content = 0, next = 0;
+    if (!header(0, pos, end)) return Der::Bytes();
+    for (size_t i = 0; pos < end; i++, pos = next) {
+        if (!header(pos, content, next) || (next > end)) return Der::Bytes();
+        if (i == index) return Der::Bytes(der.begin() + pos, der.begin() + next);
+    }
+    return Der::Bytes();
+}
+
+static Der::Bytes hex_decode (const string& hex)
+{
+    Der::Bytes rv;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        rv.push_back((uint8_t)strtoul(hex.substr(i, 2).c_str(), nullptr, 16));
+    }
+    return rv;
+}
+
+//  A certificate v3 of the test CRL root for a key of a storage: the subject key identifier is the identifier
+//  of the key (the library finds the certificate of the selected key by it), digitalSignature, and the CRL
+//  distribution point of a synthetic CRL (synthetic_crl(): the segment of this address), so its status is
+//  determined by this CRL; valid for the time of the synthetic CRLs
+static Der::Bytes synthetic_cert (
+        const uint64_t serialNumber,
+        const string& subjectName,
+        const Der::Bytes& spki,
+        const Der::Bytes& keyId,
+        const string& crlUri,
+        const CrlSigner& sign
+)
+{
+    const Der::Bytes sign_algo = Der::sequence(Der::oid(OID_ECDSA_WITH_SHA256));
+    const auto name = [](const string& commonName) {
+        return Der::sequence(Der::set(Der::sequence(Der::concat(Der::oid("2.5.4.3"), Der::utf8String(commonName)))));
+    };
+    const Der::Bytes critical = Der::tlv(0x01, Der::Bytes(1, 0xFF));
+
+    const Der::Bytes issuer_key_id(CRL_ISSUER_KEY_ID, CRL_ISSUER_KEY_ID + sizeof(CRL_ISSUER_KEY_ID));
+    const Der::Bytes ext_skid = Der::sequence(Der::concat(Der::oid("2.5.29.14"), Der::octetString(Der::octetString(keyId))));
+    const Der::Bytes ext_akid = Der::sequence(Der::concat(Der::oid("2.5.29.35"), Der::octetString(Der::sequence(Der::tlv(0x80, issuer_key_id)))));
+    //  KeyUsage { digitalSignature }, critical
+    const Der::Bytes ext_keyusage = Der::sequence(Der::concat(Der::concat(Der::oid("2.5.29.15"), critical), Der::octetString(Der::tlv(0x03, Der::Bytes({ 0x07, 0x80 })))));
+    //  CRLDistributionPoints { { distributionPoint [0] { fullName [0] { uniformResourceIdentifier [6] } } } }
+    const Der::Bytes ext_cdp = Der::sequence(Der::concat(Der::oid("2.5.29.31"), Der::octetString(
+        Der::sequence(Der::sequence(Der::explicit0(Der::explicit0(Der::tlv(0x86, Der::Bytes(crlUri.begin(), crlUri.end())))))))));
+    Der::Bytes extensions;
+    for (const Der::Bytes& part : { ext_skid, ext_akid, ext_keyusage, ext_cdp }) {
+        extensions.insert(extensions.end(), part.begin(), part.end());
+    }
+
+    Der::Bytes tbs;
+    for (const Der::Bytes& part : {
+        Der::explicit0(Der::integer(2)), Der::integer(serialNumber), sign_algo, name(CRL_ISSUER_NAME),
+        Der::sequence(Der::concat(Der::utcTime("260101000000Z"), Der::utcTime("351231235959Z"))),
+        name(subjectName), spki, Der::tlv(0xA3, Der::sequence(extensions))
+    }) {
         tbs.insert(tbs.end(), part.begin(), part.end());
     }
     const Der::Bytes tbs_seq = Der::sequence(tbs);
@@ -1296,11 +1381,11 @@ static bool test_config_isolation (
     }
 
     if (checker.passed()) {
-        //  CAdES-T needs a timestamp: the offline session must refuse, the online session must try its
-        //  (unreachable) TSP and report that it does not respond
-        called = offline_api.call(request_sign_cades_t(), resp);
+        //  A content time-stamp needs the TSP service: the offline session must refuse, the online session
+        //  must try its (unreachable) TSP and report that it does not respond
+        called = offline_api.call(request_sign_cades_content_ts(), resp);
         checker.check(called && (resp.errorCode == ERR_OFFLINE_MODE), "offline session: " + resp.error);
-        called = online_api.call(request_sign_cades_t(), resp);
+        called = online_api.call(request_sign_cades_content_ts(), resp);
         checker.check(called && (resp.errorCode == ERR_TSP_NOT_RESPONDING), "online session: " + resp.error);
     }
 
@@ -2594,6 +2679,113 @@ static bool test_build_cms_2pass (
     return checker.passed();
 }
 
+//  The status of the signer certificate decides whether SIGN signs: a certificate revoked by the CRL of its
+//  issuer is refused with CERT_STATUS_REVOKED, a certificate that is not in the CRL signs. "ignoreCertStatus"
+//  lets a revoked certificate sign CAdES-BES only: for CAdES-T the status is determined all the same.
+//  The certificates of two RSA keys of a storage are issued here by the test CRL root: the serial number of
+//  the first one is in the synthetic CRL, of the second one is not. No network is used
+static bool test_sign_cert_status (
+        UapkiSessionLoader& loader,
+        const Options& options,
+        const RsaStorages& rsa
+)
+{
+    Checker checker;
+    Response resp;
+    const string p12_file = options.workDir + "/crl-root-status.p12";
+    const string crl_uri = "http://synthetic.test/segment-0.crl";
+    //  synthetic_crl(0, 1): the only entry is the serial number 0x100000
+    const uint64_t serial_numbers[2] = { 0x100000ULL, 0x180000ULL };
+    const string key_ids[2] = { rsa.keyIds[0], rsa.keyIds2[0] };
+    string certs_b64[2], crl_b64;
+
+    //  The key of the CRL root in a session of its own: SIGN RAW for the certificates and the CRL
+    UapkiSession ca_session(loader);
+    Api ca(loader, ca_session.getHandle());
+    bool ok = checker.check(ca_session.isCreated() && write_file(p12_file, base64_decode(CRL_ISSUER_P12_B64)), "the key of the test CRL root is not written")
+        && call_ok(ca, request_init(true), resp, checker, "INIT of the session of the CRL root")
+        && call_ok(ca, request_open(p12_file, CRL_ISSUER_P12_PASSWORD, "RO"), resp, checker, "OPEN of the key of the CRL root")
+        && !select_first_key(ca, resp, checker).empty();
+    const CrlSigner sign = [&](const Der::Bytes& tbs) {
+        const string request = string("{\"method\":\"SIGN\",\"parameters\":{"
+            "\"signParams\":{\"signatureFormat\":\"RAW\",\"signAlgo\":\"") + OID_ECDSA_WITH_SHA256 + "\"},"
+            "\"dataTbs\":[{\"id\":\"tbs\",\"bytes\":\"" + base64_encode(tbs) + "\"}]}}";
+        Response sign_resp;
+        if (!call_ok(ca, request, sign_resp, checker, "SIGN by the key of the CRL root")) return Der::Bytes();
+        return base64_decode(sign_resp.signatureBytes());
+    };
+
+    //  A session with the storage open, the CRL root, the certificates of both keys and the CRL
+    const auto prepare = [&](Api& api, const bool offline) -> bool {
+        if (!call_ok(api, request_init(offline, offline ? nullptr : TSP_URL_UNREACHABLE), resp, checker, "INIT")) return false;
+        if (!call_ok(api, request_add_cert(CRL_ISSUER_CERT_B64), resp, checker, "ADD_CERT of the CRL root")) return false;
+        if (!call_ok(api, request_open(rsa.files[0], options.password, "RO"), resp, checker, "OPEN")) return false;
+        for (size_t i = 0; i < 2; i++) {
+            if (certs_b64[i].empty()) {
+                if (!call_ok(api, request_select_key(key_ids[i]), resp, checker, "SELECT_KEY")) return false;
+                if (!call_ok(api, request_method("GET_CSR"), resp, checker, "GET_CSR")) return false;
+                //  CertificationRequest { certificationRequestInfo { version, subject, subjectPKInfo, ... }, ... }
+                const Der::Bytes spki = der_child(der_child(base64_decode(resp.resultString("bytes")), 0), 2);
+                if (!checker.check(!spki.empty(), "the public key is not found in the certificate request")) return false;
+                certs_b64[i] = base64_encode(synthetic_cert(
+                    serial_numbers[i], "UAPKI test signer " + to_string(i), spki, hex_decode(key_ids[i]), crl_uri, sign
+                ));
+            }
+            if (!call_ok(api, request_add_cert(certs_b64[i]), resp, checker, "ADD_CERT of the signer")) return false;
+        }
+        if (crl_b64.empty()) {
+            crl_b64 = base64_encode(synthetic_crl(0, 1, sign));
+        }
+        return call_ok(api, request_add_crl(crl_b64), resp, checker, "ADD_CRL");
+    };
+    //  The error code of SIGN by the key (0 - signed)
+    const auto sign_by = [&](Api& api, const string& keyId, const char* format, const bool ignoreCertStatus) -> int {
+        if (!call_ok(api, request_select_key(keyId), resp, checker, "SELECT_KEY")) return -1;
+        const string request = string("{\"method\":\"SIGN\",\"parameters\":{"
+            "\"signParams\":{\"signatureFormat\":\"") + format + "\",\"detachedData\":false,\"includeCert\":true},"
+            "\"options\":{\"ignoreCertStatus\":" + (ignoreCertStatus ? "true" : "false") + "},"
+            "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"" + DATA_TBS_B64 + "\"}]}}";
+        if (!api.call(request, resp)) return -1;
+        return resp.errorCode;
+    };
+
+    if (ok) {
+        //  Offline: the status of the signer of CAdES-BES is determined by the CRL
+        UapkiSession session(loader);
+        Api api(loader, session.getHandle());
+        if (checker.check(session.isCreated(), "session not created") && prepare(api, true)) {
+            checker.check(sign_by(api, key_ids[0], "CAdES-BES", false) == ERR_CERT_STATUS_REVOKED,
+                "CAdES-BES by a revoked certificate: expected CERT_STATUS_REVOKED, got " + (resp.ok() ? string("a signature") : resp.error));
+            checker.check(sign_by(api, key_ids[0], "CAdES-BES", true) == 0,
+                "CAdES-BES by a revoked certificate with ignoreCertStatus: " + resp.error);
+            checker.check(sign_by(api, key_ids[1], "CAdES-BES", false) == 0,
+                "CAdES-BES by a certificate that is not revoked: " + resp.error);
+        }
+        (void)api.call(request_method("CLOSE"));
+        (void)api.call(request_method("DEINIT"));
+    }
+    if (ok) {
+        //  Not offline, CAdES-T: ignoreCertStatus is not taken, so the status is asked by OCSP - the certificate
+        //  names no OCSP responder (if the status were ignored, the error would be the one of the TSP service)
+        UapkiSession session(loader);
+        Api api(loader, session.getHandle());
+        if (checker.check(session.isCreated(), "session not created") && prepare(api, false)) {
+            checker.check(sign_by(api, key_ids[0], "CAdES-T", true) == ERR_OCSP_URL_NOT_PRESENT,
+                "CAdES-T with ignoreCertStatus: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+                + (resp.ok() ? string("a signature") : resp.error));
+        }
+        (void)api.call(request_method("CLOSE"));
+        (void)api.call(request_method("DEINIT"));
+    }
+
+    (void)ca.call(request_method("CLOSE"));
+    (void)ca.call(request_method("DEINIT"));
+    remove(p12_file.c_str());
+
+    checker.report("SIGN: a revoked signer certificate is refused, ignoreCertStatus signs CAdES-BES only");
+    return checker.passed();
+}
+
 static int show_usage (const char* msg)
 {
     if (msg) puts(msg);
@@ -2707,6 +2899,7 @@ int main (int argc, char* argv[])
                 [&] { return test_shared_memory_lifecycle(loader, options, shared_setup); },
                 [&] { return test_verify_archive_timestamp_v2(loader, options); },
                 [&] { return test_build_cms_2pass(loader, options); },
+                [&] { return test_sign_cert_status(loader, options, rsa); },
                 [&] { return test_verify_full_etsi(loader, options); },
                 [&] { return test_trust_list(loader, options); },
             };

@@ -506,6 +506,18 @@ int CertValidator::buildCertChain (
     return (ret == RET_OK) ? RET_UAPKI_CERT_ISSUER_NOT_FOUND : ret;
 }
 
+//  A certificate is used (to sign, as the TSA of a time-stamp just obtained) only when its status is "good"
+static int certStatusToError (
+        const CertStatus certStatus
+)
+{
+    switch (certStatus) {
+    case CertStatus::GOOD:      return RET_OK;
+    case CertStatus::REVOKED:   return RET_UAPKI_CERT_STATUS_REVOKED;
+    default:                    return RET_UAPKI_CERT_STATUS_UNKNOWN;
+    }
+}
+
 int CertValidator::getStatus (
         Cert::CerItem* cerItem,
         const CertEntity certEntity,
@@ -553,7 +565,9 @@ int CertValidator::getStatus (
         DO(it->getSubject()->checkValidity(validateTime));
     }
 
-    //  check status in chain-certs (the root has no status, nor a certificate without revocation check)
+    //  check status in chain-certs (the root has no status, nor a certificate without revocation check):
+    //  the certificate is used only with the status "good" (validateByOcsp() and validateByCrl() report
+    //  a status, the error is only that it is not obtained)
     for (const auto it : chain) {
         if ((it == root) || it->getSubject()->isNoRevocationCheck()) continue;
         if (m_ValidationType == Cert::ValidationType::OCSP) {
@@ -563,6 +577,7 @@ int CertValidator::getStatus (
                 it->getIssuer(),
                 it->getResultValidationByOcsp()
             ));
+            DO(certStatusToError(it->getResultValidationByOcsp().singleResponseInfo.certStatus));
             DO(addUniqueItem(obtained_certs, it->getResultValidationByOcsp().cerResponder));
         }
         else if (m_ValidationType == Cert::ValidationType::CRL) {
@@ -572,6 +587,7 @@ int CertValidator::getStatus (
                 true,
                 it->getResultValidationByCrl()
             ));
+            DO(certStatusToError(it->getResultValidationByCrl().certStatus));
             DO(addUniqueItem(obtained_certs, it->getResultValidationByCrl().cerIssuer));
         }
     }
@@ -602,6 +618,10 @@ int CertValidator::getStatus (
             ResultValidationByOcsp result_validation;
             DO(m_CerStore->getIssuerCert(it_obtcert, &cer_issuer, is_selfsigned));
             DO(validateByOcsp(it_obtcert, cer_issuer, result_validation));
+            //  A response of a responder that is not proven good proves nothing
+            if (result_validation.singleResponseInfo.certStatus != CertStatus::GOOD) {
+                SET_ERROR(RET_UAPKI_OCSP_RESPONSE_VERIFY_FAILED);
+            }
         }
         DO(addUniqueItem(
             m_ObtainedCerts,
@@ -1678,6 +1698,22 @@ int CertValidator::authorizeOcspResponder (
         return RET_OK;
     }
 
+    //  A delegate of the CA: recognized by the key of the CA. Only a responder that is not such a delegate is
+    //  looked for in a trusted list (byTrustList tells the one who validates what the trust rests on)
+    int ret_delegate = RET_OK;
+    if (!checkCertUsage(CertEntity::OCSP, cerResponder)) {
+        ret_delegate = RET_UAPKI_INVALID_KEY_USAGE;
+    }
+    else if (
+        !cerIssuer->equalKeyId(cerResponder->getAuthorityKeyId()) ||
+        (cerResponder->verifySignatureBy(cerIssuer->getSpki()) != RET_OK)
+    ) {
+        ret_delegate = RET_UAPKI_CERT_CHAIN_NOT_FOUND;
+    }
+    else {
+        return (producedAt > 0) ? cerResponder->checkValidity(producedAt) : RET_OK;
+    }
+
     //  RFC 6960, 4.2.2.2, 1: "Matches a local configuration of OCSP signing authority for the certificate in
     //  question" - a trusted list. A responder with no path to the key of the CA is listed as a service of its
     //  own (ETSI TS 119 612, 5.5.1.1: such services "shall be listed separately"); the list does not tell
@@ -1695,19 +1731,7 @@ int CertValidator::authorizeOcspResponder (
         return RET_OK;
     }
 
-    if (!checkCertUsage(CertEntity::OCSP, cerResponder)) return RET_UAPKI_INVALID_KEY_USAGE;
-    if (
-        !cerIssuer->equalKeyId(cerResponder->getAuthorityKeyId()) ||
-        (cerResponder->verifySignatureBy(cerIssuer->getSpki()) != RET_OK)
-    ) {
-        return RET_UAPKI_CERT_CHAIN_NOT_FOUND;
-    }
-    if (producedAt > 0) {
-        const int ret = cerResponder->checkValidity(producedAt);
-        if (ret != RET_OK) return ret;
-    }
-
-    return RET_OK;
+    return ret_delegate;
 }
 
 //  The CA services of trusted lists a certificate chains to: of the certificate itself, else of the first of its

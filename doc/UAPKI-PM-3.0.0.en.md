@@ -1587,7 +1587,9 @@ In the offline state, the library can create a signature in the CAdES-BES format
 
 Additional signature parameters can be specified in the options (the "options" field).
 
-When the "ignoreCertStatus" parameter is set to true, the status of the key owner's certificate will not be checked during signing. This option is available only for the CAdES-BES and CAdES-T signature formats; for other signature formats it will be ignored.
+A signature is created only with a certificate whose status is "GOOD": if the key owner's certificate (or a CA certificate of its chain, or the time-stamp certificate) is revoked, the error CERT_STATUS_REVOKED is returned; if its status is undetermined (the OCSP response "UNKNOWN") - CERT_STATUS_UNKNOWN. The same applies to the certificate of an OCSP responder whose status has to be checked (no id-pkix-ocsp-nocheck): if it is not "GOOD", the error OCSP_RESPONSE_VERIFY_FAILED is returned.
+
+When the "ignoreCertStatus" parameter is set to true, the status of the key owner's certificate will not be checked during signing. This option is available only for the CAdES-BES signature format (in the BUILD_CMS_2PASS method - for the CMS format as well); for other signature formats it will be ignored.
 
 When the "checkTrustedRoot" parameter is set to true, the status check of the key owner's certificate (and of the time-stamp certificate) requires the certificate chain to end in a trusted root certificate, otherwise the error CERT_NOT_TRUSTED is returned. Default false: whether to trust is decided by the one who verifies the signature. If the status is not checked ("ignoreCertStatus"), the parameter has no effect.
 
@@ -1639,7 +1641,7 @@ Signature formats are described in Appendix B. In the formats "CAdES-B-LT" and "
 
 | **Field name**   | **Type** | **Description**                                                                        |
 | ---------------- | ------- | ------------------------------------------------------------------------------------- |
-| ignoreCertStatus | Boolean | Do not check the status of the key owner's certificate.<br>Optional, default false     |
+| ignoreCertStatus | Boolean | Do not check the status of the key owner's certificate (CAdES-BES only).<br>Optional, default false |
 | checkTrustedRoot | Boolean | The chain of the key owner's certificate must end in<br>a trusted root certificate.<br>Optional, default false |
 
 ### Structure of the result field in the response
