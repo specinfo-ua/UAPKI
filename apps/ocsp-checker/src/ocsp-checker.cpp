@@ -27,6 +27,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include "ba-utils.h"
 #include "extension-helper.h"
 #include "http-helper.h"
@@ -53,7 +54,14 @@ static const uint8_t ASN1_NULL_ENCODED[2] = { 0x05, 0x00 };
 
 static const char* HELP_STRINGS =
     "Usage: ocsp-checker --cert <FILE_CER> [options...]\n"
+    "       ocsp-checker --cert-issuer <FILE_CER> --serial-number <SN_HEX> --url <URL> [options...]\n"
     "  --cert <FILE_CER>           File of certificate\n"
+    "  --cert-issuer <FILE_CER>    File of certificate of the issuer (instead of --cert, with --serial-number and --url)\n"
+    "  --serial-number <SN_HEX>    Serial number of the certificate\n"
+    "  --url <URL>                 URL of OCSP-service. Default: from the certificate (--cert)\n"
+    "  --digest-algo <ALGO>        Hash of CertID, with --cert-issuer only: OID or kupyna-256, gost-34311, sha1,\n"
+    "                              sha256. Default: the hash of the signature algorithm of the certificate\n"
+    "                              (DSTU 4145: GOST 34.311 or Kupyna-256; else SHA-1)\n"
     "  --header <HEADER>           Default: Content-Type:application/ocsp-request\n"
     "  --nonce-hex <NONCE_HEX>     Optional\n"
     "  --nonce-len <NONCE_LEN>     Optional\n"
@@ -80,6 +88,7 @@ static const char* STAGE7_NOT_VALID =
 struct CertInfo {
     HashAlg     algoKeyId = HASH_ALG_UNDEFINED;
     SmartBA     authorityKeyId;
+    bool        byIssuer = false;
     UapkiNS::AlgorithmIdentifier
                 keyAlgo;
     SmartBA     issuerEncoded;
@@ -126,25 +135,35 @@ static bool is_dstu_family (const char* algo)
     );
 }   //  is_dstu_family
 
-//  Геш, яким обчислено subjectKeyIdentifier (і яким обчислюється геш імені видавця в CertID).
-//  Ключі ДСТУ 4145: ГОСТ 34.311 у старих сертифікатах, ДСТУ 7564 (256 біт) у нових - ГОСТ 34.311 лише тоді,
-//  коли він дає subjectKeyIdentifier зі значення відкритого ключа. Решта ключів: SHA-1
-static HashAlg detect_keyid_hash (
-        const bool isDstu,
-        const ByteArray* baPublicKey,
-        const ByteArray* baSubjectKeyId
+//  Геш CertID - за алгоритмом підпису сертифіката: ДСТУ 4145 - ГОСТ 34.311 або ДСТУ 7564 (256 біт); решта - SHA-1
+static HashAlg hash_by_signalgo (
+        const string& signAlgo
 )
 {
-    if (!isDstu) return HASH_ALG_SHA1;
+    if (!is_dstu_family(signAlgo.c_str())) return HASH_ALG_SHA1;
 
-    SmartBA sba_hash;
-    const bool is_gost = (
-        (ba_get_len(baSubjectKeyId) > 0) &&
-        (::hash(HASH_ALG_GOST34311, baPublicKey, &sba_hash) == RET_OK) &&
-        (ba_cmp(sba_hash.get(), baSubjectKeyId) == 0)
-    );
-    return (is_gost) ? HASH_ALG_GOST34311 : HASH_ALG_DSTU7564_256;
-}   //  detect_keyid_hash
+    //  ДСТУ 7564 - завжди 256 біт, і для підпису з гешем 384/512 біт: ідентифікатор ключа видавця має 32 байти
+    return (oid_is_parent(OID_DSTU4145_WITH_GOST3411, signAlgo.c_str())) ? HASH_ALG_GOST34311 : HASH_ALG_DSTU7564_256;
+}   //  hash_by_signalgo
+
+//  --digest-algo: OID або назва
+static HashAlg hash_by_name (
+        const string& name
+)
+{
+    static const char* ALIASES[4][2] = {
+        { "KUPYNA-256", OID_DSTU7564_256 }, { "GOST-34311", OID_GOST34311 }, { "SHA1", OID_SHA1 }, { "SHA256", OID_SHA256 }
+    };
+
+    string s_upper = name;
+    for (auto& it : s_upper) {
+        it = (char)toupper((unsigned char)it);
+    }
+    for (size_t i = 0; i < 4; i++) {
+        if (s_upper == string(ALIASES[i][0])) return hash_from_oid(ALIASES[i][1]);
+    }
+    return (oid_is_valid(name.c_str())) ? hash_from_oid(name.c_str()) : HASH_ALG_UNDEFINED;
+}   //  hash_by_name
 
 static int parse_cert (
         const string& certFile,
@@ -152,7 +171,7 @@ static int parse_cert (
 )
 {
     int ret = RET_OK;
-    SmartBA sba_cert, sba_pubkey;
+    SmartBA sba_cert;
     Certificate_t* cert = nullptr;
     Extensions_t* extns = nullptr;
     TBSCertificate_t* tbs = nullptr;
@@ -172,7 +191,6 @@ static int parse_cert (
     DO(asn_INTEGER2ba(&tbs->serialNumber, &certInfo.serialNumber));
     DO(asn_encode_ba(get_Name_desc(), &tbs->issuer, &certInfo.issuerEncoded));
     DO(Util::algorithmIdentifierFromAsn1(tbs->subjectPublicKeyInfo.algorithm, certInfo.keyAlgo));
-    DO(asn_BITSTRING2ba(&tbs->subjectPublicKeyInfo.subjectPublicKey, &sba_pubkey));
     DO(ExtensionHelper::getAuthorityKeyId(extns, &certInfo.authorityKeyId));
     DO(ExtensionHelper::getOcspUris(extns, certInfo.ocsp));
     ret = ExtensionHelper::getSubjectKeyId(extns, &certInfo.subjectKeyId);
@@ -180,19 +198,64 @@ static int parse_cert (
         ret = RET_OK;
     }
     DO(ret);
-    certInfo.algoKeyId = detect_keyid_hash(
-        is_dstu_family(certInfo.keyAlgo.algorithm.c_str()),
-        sba_pubkey.get(),
-        certInfo.subjectKeyId.get()
-    );
     DO(Util::algorithmIdentifierFromAsn1(cert->signatureAlgorithm, certInfo.signAlgo));
+    certInfo.algoKeyId = hash_by_signalgo(certInfo.signAlgo.algorithm);
 
 cleanup:
     asn_free(get_Certificate_desc(), cert);
     return ret;
 }   //  parse_cert
 
-//  Сертифіката видавця немає: issuerKeyHash береться з authorityKeyIdentifier
+//  Запит за сертифікатом видавця і серійним номером: геш імені - від імені суб'єкта видавця, геш ключа - від
+//  значення його відкритого ключа (RFC 6960, 4.1.1). Яким гешем видавець підписав сертифікат - невідомо, тож геш
+//  задається (--digest-algo), інакше береться з алгоритму підпису сертифіката самого видавця
+static int parse_cert_issuer (
+        const string& certIssuerFile,
+        const string& serialNumberHex,
+        const HashAlg hashAlgo,
+        CertInfo& certInfo
+)
+{
+    int ret = RET_OK;
+    SmartBA sba_cert, sba_pubkey;
+    Certificate_t* cert = nullptr;
+    TBSCertificate_t* tbs = nullptr;
+
+    DO(ba_alloc_from_file(certIssuerFile.c_str(), &sba_cert));
+    if (sba_cert.empty()) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    }
+
+    cert = (Certificate_t*)asn_decode_ba_with_alloc(get_Certificate_desc(), sba_cert.get());
+    if (!cert) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    }
+    tbs = &cert->tbsCertificate;
+
+    certInfo.byIssuer = true;
+    if (!certInfo.serialNumber.set(ba_alloc_from_hex(serialNumberHex.c_str())) || certInfo.serialNumber.empty()) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
+    DO(asn_encode_ba(get_Name_desc(), &tbs->subject, &certInfo.issuerEncoded));
+    DO(Util::algorithmIdentifierFromAsn1(tbs->subjectPublicKeyInfo.algorithm, certInfo.keyAlgo));
+    DO(asn_BITSTRING2ba(&tbs->subjectPublicKeyInfo.subjectPublicKey, &sba_pubkey));
+    if (tbs->extensions) {
+        ret = ExtensionHelper::getSubjectKeyId(tbs->extensions, &certInfo.subjectKeyId);
+        if (ret == RET_UAPKI_EXTENSION_NOT_PRESENT) {
+            ret = RET_OK;
+        }
+        DO(ret);
+    }
+    DO(Util::algorithmIdentifierFromAsn1(cert->signatureAlgorithm, certInfo.signAlgo));
+    certInfo.algoKeyId = (hashAlgo != HASH_ALG_UNDEFINED) ? hashAlgo : hash_by_signalgo(certInfo.signAlgo.algorithm);
+    DO(::hash(certInfo.algoKeyId, sba_pubkey.get(), &certInfo.authorityKeyId));
+
+cleanup:
+    asn_free(get_Certificate_desc(), cert);
+    return ret;
+}   //  parse_cert_issuer
+
+//  Сертифіката видавця немає (--cert): issuerKeyHash береться з authorityKeyIdentifier
 static int add_certid (
         Ocsp::OcspHelper& ocspHelper,
         const CertInfo& certInfo
@@ -227,15 +290,16 @@ static void print_certinfo (
         WorkFlowInfo& wfi
 )
 {
-    wfi.cert += string("Certificate information:") + LF;
+    wfi.cert += string((cerItem.byIssuer) ? "Certificate of the issuer, information:" : "Certificate information:") + LF;
     wfi.cert += TAB + string("Serial number, HEX:   ") + baToHex(cerItem.serialNumber.get()) + LF;
     wfi.cert += TAB + string("Key algo, OID:        ") + cerItem.keyAlgo.algorithm + LF;
     wfi.cert += TAB + string("Key param, HEX:       ");
     wfi.cert += ((cerItem.keyAlgo.baParameters) ? baToHex(cerItem.keyAlgo.baParameters) : string("NOT PRESENT")) + LF;
-    wfi.cert += TAB + string("Authority keyid, HEX: ") + baToHex(cerItem.authorityKeyId.get()) + LF;
+    wfi.cert += TAB + string((cerItem.byIssuer) ? "Hash of key, HEX:     " : "Authority keyid, HEX: ");
+    wfi.cert += baToHex(cerItem.authorityKeyId.get()) + LF;
     wfi.cert += TAB + string("Subject keyid, HEX:   ");
     wfi.cert += ((cerItem.subjectKeyId.empty()) ? string("NOT PRESENT") : baToHex(cerItem.subjectKeyId.get())) + LF;
-    wfi.cert += TAB + string("Hash of keyid, OID:   ") + string(hash_to_oid(cerItem.algoKeyId)) + LF;
+    wfi.cert += TAB + string("Hash of CertID, OID:  ") + string(hash_to_oid(cerItem.algoKeyId)) + LF;
     const size_t cnt_uris = cerItem.ocsp.size();
     if (cnt_uris == 1) {
         wfi.cert += TAB + string("ocsp, URL:            ") + cerItem.ocsp[0] + LF;
@@ -363,6 +427,11 @@ int main (int argc, char* argv[])
     const int ret_opt = checkParsedOptions(options.parse(argc, argv), options.helper, argc);
     if (ret_opt != RET_OK) return ret_opt;
 
+    //  Статична uapkif: ініціалізатор описів ASN.1 потрапляє в програму лише з викликом uapkif_init()
+    //  (у DLL він є завжди); без нього розбір ASN.1 зациклюється
+    const int ret_init = uapkif_init(nullptr);
+    if (ret_init != RET_OK) return ret_init;
+
     if (options.outVersion) {
         puts("ocsp-checker version: " APP_VERSION);
     }
@@ -374,8 +443,30 @@ int main (int argc, char* argv[])
     if (options.header.empty()) {
         options.header = string(HttpHelper::CONTENT_TYPE_OCSP_REQUEST);
     }
-    if (options.certFile.empty()) {
-        return showOptionError(-1, string("required option '--cert' is missed"));
+    const bool by_issuer = !options.certIssuer.empty();
+    HashAlg hash_algo = HASH_ALG_UNDEFINED;
+    if (by_issuer) {
+        if (!options.certFile.empty()) {
+            return showOptionError(-1, string("options '--cert' and '--cert-issuer' are not used together"));
+        }
+        if (options.serialNumber.empty()) {
+            return showOptionError(-1, string("required option '--serial-number' is missed"));
+        }
+        if (options.url.empty()) {
+            return showOptionError(-1, string("required option '--url' is missed"));
+        }
+        if (!options.hashAlgo.empty()) {
+            hash_algo = hash_by_name(options.hashAlgo);
+            if (hash_algo == HASH_ALG_UNDEFINED) {
+                return showOptionError(-1, string("option '--digest-algo' have invalid value ") + options.hashAlgo);
+            }
+        }
+    }
+    else if (!options.hashAlgo.empty()) {
+        return showOptionError(-1, string("option '--digest-algo' is used with '--cert-issuer' only"));
+    }
+    if (!by_issuer && options.certFile.empty()) {
+        return showOptionError(-1, string("required option '--cert' or '--cert-issuer' is missed"));
     }
 
     CertInfo cer_item;
@@ -384,8 +475,15 @@ int main (int argc, char* argv[])
     WorkFlowInfo wfi;
 
     printf(STAGE_STRINGS[0]);
-    wfi.ret = parse_cert(options.certFile, cer_item);
+    wfi.ret = (by_issuer)
+        ? parse_cert_issuer(options.certIssuer, options.serialNumber, hash_algo, cer_item)
+        : parse_cert(options.certFile, cer_item);
     if (wfi.ret != RET_OK) return wfi.ret;
+    //  --url: адреса відповідача замість адрес із сертифіката
+    if (!options.url.empty()) {
+        cer_item.ocsp.clear();
+        cer_item.ocsp.push_back(options.url);
+    }
 
     printf(STAGE_STRINGS[1]);
     print_certinfo(cer_item, wfi);

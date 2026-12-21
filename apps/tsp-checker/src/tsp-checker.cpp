@@ -36,6 +36,7 @@
 #include "tsp-helper.h"
 #include "tsp-checker-options.h"
 #include "uapkic.h"
+#include "uapkif.h"
 #include "uapki-errors.h"
 #include "uapki-ns.h"
 #include "app-common.h"
@@ -178,6 +179,11 @@ int main (int argc, char* argv[])
     TspCheckerOptions options;
     const int ret_opt = checkParsedOptions(options.parse(argc, argv), options.helper, argc);
     if (ret_opt != RET_OK) return ret_opt;
+
+    //  Статична uapkif: ініціалізатор описів ASN.1 потрапляє в програму лише з викликом uapkif_init()
+    //  (у DLL він є завжди); без нього розбір ASN.1 зациклюється
+    const int ret_init = uapkif_init(nullptr);
+    if (ret_init != RET_OK) return ret_init;
 
     if (options.outVersion) {
         puts("tsp-checker version: " APP_VERSION);

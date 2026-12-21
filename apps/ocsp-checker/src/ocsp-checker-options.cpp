@@ -43,9 +43,10 @@ OcspCheckerOptions::OcspCheckerOptions (void)
     , outVersion(false)
 {
     helper.addOptionArgs("cert", 1);
-    //helper.addOptionArgs("cert-issuer", 1);
-    //helper.addOptionArgs("serial-number", 1);
-    //helper.addOptionArgs("digest-algo", 1);
+    helper.addOptionArgs("cert-issuer", 1);
+    helper.addOptionArgs("serial-number", 1);
+    helper.addOptionArgs("url", 1);
+    helper.addOptionArgs("digest-algo", 1);
     helper.addOptionArgs("nonce-hex", 1);
     helper.addOptionArgs("nonce-len", 1);
     //  HTTP specific
@@ -73,14 +74,17 @@ GetOptHelper::Error OcspCheckerOptions::parse (
     certFile = helper.getValue("cert");
     DEBUG_OUTCON(printf("cert: '%s'\n", certFile.c_str()));
 
-    //certIssuer = helper.getValue("cert-issuer");
-    //DEBUG_OUTCON(printf("cert-issuer: '%s'\n", certIssuer.c_str()));
+    certIssuer = helper.getValue("cert-issuer");
+    DEBUG_OUTCON(printf("cert-issuer: '%s'\n", certIssuer.c_str()));
 
-    //serialNumber = helper.getValue("serial-number");
-    //DEBUG_OUTCON(printf("serial-number: '%s'\n", serialNumber.c_str()));
+    serialNumber = helper.getValue("serial-number");
+    DEBUG_OUTCON(printf("serial-number: '%s'\n", serialNumber.c_str()));
 
-    //hashAlgo = helper.getValue("digest-algo");
-    //DEBUG_OUTCON(printf("digest-algo: '%s'\n", hashAlgo.c_str()));
+    url = helper.getValue("url");
+    DEBUG_OUTCON(printf("url: '%s'\n", url.c_str()));
+
+    hashAlgo = helper.getValue("digest-algo");
+    DEBUG_OUTCON(printf("digest-algo: '%s'\n", hashAlgo.c_str()));
 
     nonceHex = helper.getValue("nonce-hex");
     DEBUG_OUTCON(printf("nonce-hex: %s\n", nonceHex.c_str()));

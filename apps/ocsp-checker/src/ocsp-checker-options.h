@@ -36,9 +36,10 @@ struct OcspCheckerOptions {
     GetOptHelper
                 helper;
     std::string certFile;
-    //std::string certIssuer;
-    //std::string serialNumber;
-    //std::string hashAlgo;
+    std::string certIssuer;
+    std::string serialNumber;
+    std::string url;
+    std::string hashAlgo;
     std::string nonceHex;
     std::string nonceLen;
     //  HTTP specific
