@@ -522,6 +522,21 @@ static CM_ERROR cm_session_add_certificate (
         template_add,
         h_addedfile
     );
+    if (cm_err != RET_OK) {
+        //  A token that sets CKA_CERTIFICATE_CATEGORY itself refuses a template with it (CKR_ATTRIBUTE_READ_ONLY):
+        //  the certificate is written without the category
+        template_add.clear();
+        template_add.push_back(attr_subject);
+        cm_err = storage.addCert(
+            true,
+            false,
+            buf_cert,
+            buf_id,
+            s_label,
+            template_add,
+            h_addedfile
+        );
+    }
 
     return cm_err;
 }   //  cm_session_add_certificate
