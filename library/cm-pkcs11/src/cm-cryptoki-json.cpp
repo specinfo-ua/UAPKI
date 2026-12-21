@@ -41,7 +41,7 @@
 #include "rc-version.h"
 #else
  //  See cm-pkcs11\CMakeLists.txt
-#define STR_FILEVERSION "1.0.14"
+#define STR_FILEVERSION "1.0.15"
 #endif
 
 
