@@ -3742,6 +3742,8 @@ For storage in a binary file, it is recommended to use the p7b file extension. T
 
 The method is intended for forming an OCSP request and obtaining an OCSP response. The method allows forming an OCSP request based on the issuer certificate and the certificate serial number, or based on individual parameters. If the url field is not specified in the method request, the OCSP request will not be sent to the OCSP service — the result of the method will be only the requestBytes field in the method response.
 
+The hashes of the issuer name and public key in an OCSP request (issuerNameHash, issuerKeyHash) are computed with the hash algorithm the CA signed the certificate with; when the certificate is given in the method request only by its serial number - with the one the certificate of the issuer is signed with. For a signature algorithm whose identifier names no hash algorithm (RSASSA-PSS, EdDSA) SHA-1 is taken. The OCSP requests made during signing and signature validation are formed in the same way.
+
 ### Structure of the parameters field in the request
 
 | **Field name** | **Type** | **Description**                                                                                                                                                  |

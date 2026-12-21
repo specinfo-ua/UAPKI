@@ -726,10 +726,12 @@ HashAlg CerItem::getOcspHashAlgo (void) const
 {
     string s_signalgo;
 
+    //  The hash algorithm the CA signed the certificate with: the CA supports it. A signature algorithm that names
+    //  no hash algorithm by its identifier (RSASSA-PSS, EdDSA) or is not known - SHA-1, which every OCSP responder
+    //  is to support (RFC 6960, 4.3)
     if (!m_Cert || (Util::oidFromAsn1(&m_Cert->signatureAlgorithm.algorithm, s_signalgo) != RET_OK)) return HASH_ALG_SHA1;
-    if (oid_is_parent(OID_DSTU4145_WITH_DSTU7564, s_signalgo.c_str())) return HASH_ALG_DSTU7564_256;
-    if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, s_signalgo.c_str())) return HASH_ALG_GOST34311;
-    return HASH_ALG_SHA1;
+    const HashAlg hash_alg = hash_from_oid(s_signalgo.c_str());
+    return (hash_alg != HASH_ALG_UNDEFINED) ? hash_alg : HASH_ALG_SHA1;
 }
 
 string CerItem::generateFileName (void) const
