@@ -688,7 +688,7 @@ bool addCertIfUnique (
     if (!cerItem) return false;
 
     for (const auto& it : cerItems) {
-        if (ba_cmp(cerItem->getCertId(), it->getCertId()) == 0) return false;
+        if (cerItem->isSameCert(it)) return false;
     }
     cerItems.push_back(cerItem);
     return true;

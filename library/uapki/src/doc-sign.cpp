@@ -79,7 +79,7 @@ static void add_unique_cert (
     if (!item) return;
 
     for (const auto& it : certs) {
-        if (item->getSubject()->equalCertId(it->getSubjectCertId())) {
+        if (item->getSubject()->isSameCert(it->getSubject())) {
             return;
         }
     }

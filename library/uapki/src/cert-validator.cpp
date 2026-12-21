@@ -1507,11 +1507,10 @@ int CertValidator::authorizeOcspResponder (
 
     //  RFC 6960, 4.2.2.2: the issuer of the certificate itself, or its delegate with the extended key
     //  usage id-kp-OCSPSigning, recognized "only if the delegation certificate and the certificate being
-    //  checked for revocation were signed by the same key" - not by another key of the same CA
-    if (
-        cerResponder->equalCertId(cerIssuer->getCertId()) ||
-        (ba_cmp(cerResponder->getSpki(), cerIssuer->getSpki()) == 0)
-    ) {
+    //  checked for revocation were signed by the same key" - not by another key of the same CA.
+    //  The issuer is recognized by its key, not by its name and serial number: a certificate with them and
+    //  another key is not the issuer
+    if (ba_cmp(cerResponder->getSpki(), cerIssuer->getSpki()) == 0) {
         return RET_OK;
     }
 
@@ -1670,7 +1669,7 @@ int addUniqueItem (
     if (!cerItem) return RET_OK;
 
     for (const auto it : chainItems) {
-        if (cerItem->equalCertId(it->getSubjectCertId())) {
+        if (cerItem->isSameCert(it->getSubject())) {
             return RET_OK;
         }
     }
@@ -1753,7 +1752,7 @@ bool findItemByCertId (
 {
     if (cerItem) {
         for (const auto it : chainItems) {
-            if (cerItem->equalCertId(it->getCertId())) {
+            if (cerItem->isSameCert(it)) {
                 return true;
             }
         }
@@ -1769,7 +1768,7 @@ bool findItemByCertId (
 {
     if (cerItem) {
         for (const auto it : chainItems) {
-            if (cerItem->equalCertId(it->getSubjectCertId())) {
+            if (cerItem->isSameCert(it->getSubject())) {
                 return true;
             }
         }

@@ -203,12 +203,19 @@ int CerStore::getCertByCertId (
 {
     lock_guard<mutex> lock(m_Mutex);
 
+    //  Several certificates may have one certId (the issuer name and the serial number are chosen by the one who
+    //  makes a certificate): the trusted one of them, else the first one
     int ret = RET_UAPKI_CERT_NOT_FOUND;
     for (auto& it : m_Items) {
         if (ba_cmp(baCertId, it->getCertId()) == RET_OK) {
-            *cerItem = it;
-            ret = RET_OK;
-            break;
+            if (ret != RET_OK) {
+                *cerItem = it;
+                ret = RET_OK;
+            }
+            if (it->isTrusted()) {
+                *cerItem = it;
+                break;
+            }
         }
     }
     return ret;
@@ -311,15 +318,21 @@ int CerStore::getCertBySID (
         return ret;
     }
 
+    //  The trusted one of the certificates with this issuer and serial number, else the first one (getCertByCertId)
     ret = RET_UAPKI_CERT_NOT_FOUND;
     for (auto& it : m_Items) {
         if (
             (ba_cmp(sba_serialnum.get(), it->getSerialNumber()) == RET_OK) &&
             (ba_cmp(sba_issuer.get(), it->getIssuer()) == RET_OK)
         ) {
-            *cerItem = it;
-            ret = RET_OK;
-            break;
+            if (ret != RET_OK) {
+                *cerItem = it;
+                ret = RET_OK;
+            }
+            if (it->isTrusted()) {
+                *cerItem = it;
+                break;
+            }
         }
     }
     return ret;

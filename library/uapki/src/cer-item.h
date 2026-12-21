@@ -406,6 +406,13 @@ public:
     }
 
 public:
+    //  The same certificate. A certId (the issuer name and the serial number) does not tell certificates apart:
+    //  both are chosen by the one who makes a certificate
+    bool isSameCert (
+        const CerItem* cerItem
+    ) const {
+        return cerItem && ((cerItem == this) || (ba_cmp(getEncoded(), cerItem->getEncoded()) == 0));
+    }
     bool equalCertId (
         const ByteArray* baCertId
     ) const {
