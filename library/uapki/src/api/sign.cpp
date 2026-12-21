@@ -106,10 +106,8 @@ static int parse_sign_params (
     sharedData.includeTime = ParsonHelper::jsonObjectGetBoolean(joSignParams, "includeTime", false);
     sharedData.includeContentTS = ParsonHelper::jsonObjectGetBoolean(joSignParams, "includeContentTS", false);
 
-    if (
-        (sharedData.signatureFormat == SignatureFormat::CADES_BES) ||
-        (sharedData.signatureFormat == SignatureFormat::CADES_T)
-    ) {
+    //  Only CAdES-BES may be signed without the status of the signer certificate
+    if (sharedData.signatureFormat == SignatureFormat::CADES_BES) {
         sharedData.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(joSignOptions, "ignoreCertStatus", false);
     }
 

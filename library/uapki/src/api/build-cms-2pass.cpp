@@ -214,7 +214,14 @@ static int step2_encodesd (
     shared_data.aidDigest.algorithm = ParsonHelper::jsonObjectGetString(joStep2Params, "digestAlgo");
     shared_data.aidDigest.baParameters = json_object_get_base64(joStep2Params, "digestAlgoParams");
     shared_data.includeCert = ParsonHelper::jsonObjectGetBoolean(joStep2Params, "includeCert", false);
-    shared_data.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(json_object_get_object(joStep2Params, "options"), "ignoreCertStatus", false);
+    //  As SIGN: of the CAdES formats only CAdES-BES may be built without the status of the signer certificate
+    //  (CMS is not a CAdES format: SIGN does not determine the status for it at all)
+    if (
+        (shared_data.signatureFormat == SignatureFormat::CADES_BES) ||
+        (shared_data.signatureFormat == SignatureFormat::CMS_SID_KEYID)
+    ) {
+        shared_data.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(json_object_get_object(joStep2Params, "options"), "ignoreCertStatus", false);
+    }
     if (sba_encodedsa.empty() || !shared_data.aidSignature.isPresent() || sba_signvalue.empty() || !shared_data.aidDigest.isPresent()) return RET_UAPKI_INVALID_PARAMETER;
 
     shared_data.hashSignature = hash_from_oid(shared_data.aidSignature.algorithm.c_str());

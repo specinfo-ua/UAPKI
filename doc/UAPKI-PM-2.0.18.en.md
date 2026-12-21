@@ -4,7 +4,7 @@ Languages: [Українська](UAPKI-PM-2.0.18.md) | **English**
 
 | | |
 | ------------------- | ---------- |
-| Library version     | 2.0.18     |
+| Library version     | 2.0.19     |
 | Document revision   | 3          |
 | Revision date       | 2026-10-10 |
 
@@ -19,6 +19,7 @@ The version number in the document title corresponds to the version of the uapki
 | 3       | 2026-10-10 | Library version 2.0.18: the ADD_CRL method adds a CRL only with the certificate of its issuer in the cache and a valid signature; "options.onlyCrl" of the VERIFY method defaults to "validationByCrl"; freshness of the OCSP responses of the signature when CAdES-XL/A is verified; the certificate of a DSTU 4145 key by the key identifier of GOST 34.311 or DSTU 7564; the choice of the TSP service and all the access points of OCSP and CRL; archive time-stamps of the library 3.x verified by the index in the token; an expired certificate without a proof of the signing time gives INDETERMINATE, not TOTAL-FAILED |
 | 4       | 2026-10-12 | Trusted lists (ETSI TS 119 612): the ADD_TRUST_LIST method, the trustListCache parameter of the INIT method, the fields trusted, trustListSigner, trustServices of the CERT_INFO method. A certificate chain ends at the first certificate trusted at the validation time: a trusted certificate of INIT or a certificate of a service of a trusted list. The status of the certificate of an OCSP responder and of a CRL signer is required when a signature is validated, except for the services of a trusted list and the certificates with id-pkix-ocsp-nocheck. The time-stamps of a service whose certificate is revoked for a key compromise or with no reason given are not accepted (RFC 3161, section 4) |
 | 5       | 2026-10-24 | Signature validation: an OCSP responder given by name is the certificate with this name whose key verifies the signature of the response (the certificate of a responder is issued again with the same name); certificateRefs / revocationRefs that cannot be decoded do not stop the validation of the signature, they are not used (warnings "THE CERTIFICATE REFERENCES ARE NOT DECODED AND ARE NOT USED", "THE REVOCATION REFERENCES ARE NOT DECODED AND ARE NOT USED"). HTTP: redirects are followed (up to 5, http and https only); libcurl for Windows - 8.21.0 with TLS (Schannel). Trusted lists are recommended for signature validation (see "Trusted lists and the speed of validation"). Signature validation: an OCSP responder whose certificate is not issued by the key of the CA of the certificate being checked is recognized if it is an OCSP service of a trusted list of the same provider as the CA service and its certificate is issued by a CA service of this provider (RFC 6960, 4.2.2.2, item 1; ETSI TS 119 612, 5.5.1.1) - the field responderByTrustList of the VALIDATE_BY_OCSP_INFO structure, the warning "THE OCSP RESPONDER IS AUTHORIZED BY A TRUSTED LIST, NOT BY THE KEY OF THE CA". The field tspId of the TRUST_SERVICE structure - the registration identifier of the provider from TSPTradeName. A missing certificate of the signer - the warning "THE CERTIFICATE OF THE SIGNER IS NOT FOUND" |
+| 6       | 2026-12-18 | Library version 2.0.19, fixes. Signing (SIGN, BUILD_CMS_2PASS): the certificate status was checked, but the result of the check was ignored - a signature was created even when the certificate was revoked or its status was undetermined by OCSP or by CRL; now the error CERT_STATUS_REVOKED or CERT_STATUS_UNKNOWN is returned. "ignoreCertStatus" applies only to CAdES-BES (in BUILD_CMS_2PASS - to CMS as well), it applied to CAdES-T too. An OCSP responder whose certificate is issued with the key of the CA is recognized by that key; by a trusted list - only a responder that is not such (the warning about trust by a trusted list was given for every responder present in the list) |
 
 # General information
 
@@ -173,7 +174,7 @@ The method is intended for determining the library version. Input parameters: no
   "method": "VERSION",
   "result": {
     "name": "UAPKI",
-    "version": "2.0.18",
+    "version": "2.0.19",
     "uapkicVersion": "2.0.3",
     "uapkifVersion": "2.0.3"
   }
@@ -1386,7 +1387,9 @@ In the offline state, the library can create a signature in the CAdES-BES format
 
 Additional signature parameters can be specified in the options (the "options" field).
 
-When the "ignoreCertStatus" parameter is set to true, the status of the key owner's certificate will not be checked during signing. This option is available only for the CAdES-BES and CAdES-T signature formats; for other signature formats it will be ignored.
+A signature is created only with a certificate whose status is "GOOD": if the key owner's certificate (or a CA certificate of its chain, or the time-stamp certificate) is revoked, the error CERT_STATUS_REVOKED is returned; if its status is undetermined (the OCSP response "UNKNOWN") - CERT_STATUS_UNKNOWN. The same applies to the certificate of an OCSP responder whose status has to be checked (no id-pkix-ocsp-nocheck): if it is not "GOOD", the error OCSP_RESPONSE_VERIFY_FAILED is returned.
+
+When the "ignoreCertStatus" parameter is set to true, the status of the key owner's certificate will not be checked during signing. This option is available only for the CAdES-BES signature format (in the BUILD_CMS_2PASS method - for the CMS format as well); for other signature formats it will be ignored.
 
 The certificate of a DSTU 4145 key is looked up by the key identifier calculated by GOST 34.311 or DSTU 7564-256 - as the CA set the subjectKeyIdentifier of the certificate. In the "CMS" format the signer is identified by the subjectKeyIdentifier of the certificate if the certificate is added to the signature ("includeCert"), else by the key identifier.
 
@@ -1438,7 +1441,7 @@ Signature formats are described in Appendix B. The signature format names "CAdES
 
 | **Field name**   | **Type** | **Description**                                                                        |
 | ---------------- | ------- | ------------------------------------------------------------------------------------- |
-| ignoreCertStatus | Boolean | Do not check the status of the key owner's certificate.<br>Optional, default false     |
+| ignoreCertStatus | Boolean | Do not check the status of the key owner's certificate (CAdES-BES only).<br>Optional, default false |
 
 ### Structure of the result field in the response
 
