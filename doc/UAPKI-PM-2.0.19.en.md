@@ -1,12 +1,12 @@
 # UAPKI. Programmer's Manual
 
-Languages: [Українська](UAPKI-PM-2.0.18.md) | **English**
+Languages: [Українська](UAPKI-PM-2.0.19.md) | **English**
 
 | | |
 | ------------------- | ---------- |
 | Library version     | 2.0.19     |
-| Document revision   | 3          |
-| Revision date       | 2026-10-10 |
+| Document revision   | 6          |
+| Revision date       | 2026-12-18 |
 
 The version number in the document title corresponds to the version of the uapki library it describes (`project(uapki VERSION ...)` in `library/uapki/CMakeLists.txt`; returned by the VERSION method). The document revision is incremented when the description is edited without a change of the library version.
 
