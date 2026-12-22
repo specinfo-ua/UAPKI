@@ -518,6 +518,21 @@ static int certStatusToError (
     }
 }
 
+//  The chain is the certificate of the TSA alone, trusted by a trusted list: the service of qualified time-stamps
+//  (TSA/QTST, National-TSA/QTST, MR-TSA/QTST) is granted at the time
+static bool isTsaAnchor (
+        const CertChainItem& chainRoot,
+        const CertEntity certEntity,
+        const Cert::CerItem* cerItem,
+        const uint64_t msTime
+)
+{
+    return (certEntity == CertEntity::TSP) &&
+        (chainRoot.getSubject() == cerItem) &&
+        chainRoot.isTrusted() &&
+        cerItem->hasActiveTrustService("TSA/QTST", msTime);
+}
+
 int CertValidator::getStatus (
         Cert::CerItem* cerItem,
         const CertEntity certEntity,
@@ -537,6 +552,7 @@ int CertValidator::getStatus (
     vector<CertChainItem*> chain;
     vector<Cert::CerItem*> obtained_certs;
     CertChainItem* root = nullptr;
+    bool is_tsa_anchor = false;
 
     //  Build a chain of certs: [cerItem, its issuer, ..., root]
     ret = buildCertChain(certEntity, cerItem, chain, nullptr, validateTime);
@@ -546,7 +562,11 @@ int CertValidator::getStatus (
     }
     DO(ret);
     root = chain.back();
-    if (root->getCertEntity() != CertEntity::ROOT) {
+    //  A TSA is its own trust anchor when a trusted list grants the time-stamping service at the time: the certificate
+    //  of the service identifies it (ETSI TS 119 612, 5.5.3), the status is told by the list. Only for a TSA: the
+    //  certificate of a signer always needs its issuer and its revocation status, even if it is trusted itself
+    is_tsa_anchor = isTsaAnchor(*root, certEntity, cerItem, validateTime);
+    if (!is_tsa_anchor && (root->getCertEntity() != CertEntity::ROOT)) {
         SET_ERROR(RET_UAPKI_CERT_ISSUER_NOT_FOUND);
     }
 
@@ -601,27 +621,15 @@ int CertValidator::getStatus (
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
         }
     }
-    if (!root->getSubject()->getCertExtKeyUsage().isCa()) {
+    if (!is_tsa_anchor && !root->getSubject()->getCertExtKeyUsage().isCa()) {
         SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
     }
 
     //  check obtained certs: the status of a delegated OCSP responder (unless id-pkix-ocsp-nocheck)
     for (auto it_obtcert : obtained_certs) {
         if (findItemByCertId(chain, it_obtcert)) continue;
-        if (
-            (m_ValidationType == Cert::ValidationType::OCSP) &&
-            !it_obtcert->isNoRevocationCheck() &&
-            !it_obtcert->getUris().ocsp.empty()
-        ) {
-            Cert::CerItem* cer_issuer = nullptr;
-            bool is_selfsigned;
-            ResultValidationByOcsp result_validation;
-            DO(m_CerStore->getIssuerCert(it_obtcert, &cer_issuer, is_selfsigned));
-            DO(validateByOcsp(it_obtcert, cer_issuer, result_validation));
-            //  A response of a responder that is not proven good proves nothing
-            if (result_validation.singleResponseInfo.certStatus != CertStatus::GOOD) {
-                SET_ERROR(RET_UAPKI_OCSP_RESPONSE_VERIFY_FAILED);
-            }
+        if (m_ValidationType == Cert::ValidationType::OCSP) {
+            DO(checkResponderStatus(it_obtcert));
         }
         DO(addUniqueItem(
             m_ObtainedCerts,
@@ -632,6 +640,78 @@ int CertValidator::getStatus (
 
 cleanup:
     return ret;
+}
+
+int CertValidator::checkResponderStatus (
+        Cert::CerItem* cerResponder
+)
+{
+    if (cerResponder->isNoRevocationCheck() || cerResponder->getUris().ocsp.empty()) return RET_OK;
+
+    int ret = RET_OK;
+    Cert::CerItem* cer_issuer = nullptr;
+    bool is_selfsigned = false;
+    ResultValidationByOcsp result_validation;
+
+    DO(m_CerStore->getIssuerCert(cerResponder, &cer_issuer, is_selfsigned));
+    DO(validateByOcsp(cerResponder, cer_issuer, result_validation));
+    //  A response of a responder that is not proven good proves nothing
+    if (result_validation.singleResponseInfo.certStatus != CertStatus::GOOD) {
+        SET_ERROR(RET_UAPKI_OCSP_RESPONSE_VERIFY_FAILED);
+    }
+
+cleanup:
+    return ret;
+}
+
+int CertValidator::obtainTsaAnchorStatus (
+        Cert::CerItem* cerTsa,
+        bool& isObtained
+)
+{
+    isObtained = true;
+    if (!cerTsa) return RET_UAPKI_INVALID_PARAMETER;
+    if (m_ValidationType != Cert::ValidationType::OCSP) return RET_OK;
+
+    CertChainItem* tsa_item = nullptr;
+    for (const auto it : m_CertChain) {
+        if (it->getSubject() == cerTsa) {
+            tsa_item = it;
+            break;
+        }
+    }
+    //  Not an anchor: its status is already determined by getStatus()
+    if (!tsa_item || (tsa_item->getIssuer() != cerTsa) || cerTsa->isSelfSigned()) return RET_OK;
+
+    isObtained = false;
+    Cert::CerItem* cer_issuer = nullptr;
+    bool is_selfsigned = false;
+    if (
+        (m_CerStore->getIssuerCert(cerTsa, &cer_issuer, is_selfsigned) != RET_OK) ||
+        !cer_issuer ||
+        (cerTsa->verifySignatureBy(cer_issuer->getSpki()) != RET_OK)
+    ) return RET_OK;
+
+    int ret = addUniqueItem(m_ObtainedCerts, CertEntity::INTERMEDIATE, cer_issuer);
+    if (ret != RET_OK) return ret;
+
+    ResultValidationByOcsp& by_ocsp = tsa_item->getResultValidationByOcsp();
+    if (validateByOcsp(cerTsa, cer_issuer, by_ocsp) == RET_OK) {
+        const CertStatus cert_status = by_ocsp.singleResponseInfo.certStatus;
+        //  The answer is obtained and it is "revoked": such a time-stamp is not used (RFC 3161, 4)
+        if (cert_status == CertStatus::REVOKED) return RET_UAPKI_CERT_STATUS_REVOKED;
+        isObtained = (cert_status == CertStatus::GOOD) &&
+            (!by_ocsp.cerResponder || (checkResponderStatus(by_ocsp.cerResponder) == RET_OK));
+    }
+    if (isObtained) {
+        return addUniqueItem(m_ObtainedCerts, CertEntity::OCSP, by_ocsp.cerResponder);
+    }
+
+    //  Nothing of a response that proves nothing gets into the signature
+    by_ocsp.basicOcspResponse.clear();
+    by_ocsp.ocspIdentifier.clear();
+    by_ocsp.ocspResponse.clear();
+    return RET_OK;
 }
 
 int CertValidator::getCertByIssuerAndSN (

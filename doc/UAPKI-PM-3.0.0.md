@@ -1670,7 +1670,7 @@ PKCS12-провайдер при вдалому відкритті файлу д
 | contentTimeStamp   | Time    | Значення позначки часу від даних. Опціональний                               |
 | signatureTimeStamp | Time    | Значення позначки часу від підпису. Опціональний                             |
 | archiveTimeStamp   | Time    | Значення архівної позначки часу. Опціональний                                |
-| warnings           | String[] | Зауваження до доповнення підпису (формати "CAdES-B-LT" і<br>"CAdES-B-LTA"), як у методі AUGMENT_CMS. Опціональний |
+| warnings           | String[] | Зауваження до доповнення підпису (формати "CAdES-B-LT" і<br>"CAdES-B-LTA"), як у методі AUGMENT_CMS;<br>для "CAdES-XL" і "CAdES-A" - "THE REVOCATION STATUS OF THE TSA<br>CERTIFICATE IS NOT EMBEDDED". Опціональний |
 
 ### Приклад запиту
 

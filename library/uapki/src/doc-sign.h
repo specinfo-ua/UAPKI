@@ -155,7 +155,8 @@ public:
     SmartBA     signature;
     SmartBA     augmented;      //  CAdES-B-LT/B-LTA: the signature with the validation data
     std::vector<std::string>
-                warnings;       //  CAdES-B-LT/B-LTA: e.g. a CRL of a responder not embedded
+                warnings;       //  CAdES-B-LT/B-LTA: e.g. a CRL of a responder not embedded;
+                                //  CAdES-XL/A: WARNING_TSA_STATUS_NOT_EMBEDDED
     std::string tspUri;
     uint64_t    contentTimeStamp;
     uint64_t    signatureTimeStamp;

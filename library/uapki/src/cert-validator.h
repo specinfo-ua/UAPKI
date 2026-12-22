@@ -491,6 +491,18 @@ public:
         const uint64_t validateTime
     );
 
+    //  The status of a delegated OCSP responder is "good" (or is not looked for: id-pkix-ocsp-nocheck, no OCSP URI)
+    int checkResponderStatus (
+        Cert::CerItem* cerResponder
+    );
+    //  After getStatus() of a TSA that is its own trust anchor (a trusted list): the OCSP response about its certificate
+    //  for the validation data of the signature. The trust does not depend on it: a response that is not obtained or
+    //  proves nothing is not an error (isObtained = false), only the status "revoked" is
+    int obtainTsaAnchorStatus (
+        Cert::CerItem* cerTsa,
+        bool& isObtained
+    );
+
     //  The one chain builder for signing and verifying: the item of cerItem and its issuers up to
     //  a self-signed root are added to chainItems (an item already there is reused), each link is
     //  verified, the root is marked. A missing issuer is expected: RET_UAPKI_CERT_ISSUER_NOT_FOUND.

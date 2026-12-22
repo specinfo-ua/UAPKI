@@ -2717,8 +2717,17 @@ static bool test_sign_cert_status (
     };
 
     //  A session with the storage open, the CRL root, the certificates of both keys and the CRL
-    const auto prepare = [&](Api& api, const bool offline) -> bool {
-        if (!call_ok(api, request_init(offline, offline ? nullptr : TSP_URL_UNREACHABLE), resp, checker, "INIT")) return false;
+    const auto prepare = [&](Api& api, const bool offline, const string& trustedCert = string()) -> bool {
+        string init = request_init(offline, offline ? nullptr : TSP_URL_UNREACHABLE);
+        if (!trustedCert.empty()) {
+            ParsonHelper json;
+            if (!checker.check(json.parse(init.c_str()) != nullptr, "the request INIT is not parsed")) return false;
+            json_object_dotset_value(json.rootObject(), "parameters.certCache.trustedCerts", json_value_init_array());
+            json_array_append_string(json_object_dotget_array(json.rootObject(), "parameters.certCache.trustedCerts"), trustedCert.c_str());
+            init.clear();
+            json.serialize(init);
+        }
+        if (!call_ok(api, init, resp, checker, "INIT")) return false;
         if (!call_ok(api, request_add_cert(CRL_ISSUER_CERT_B64), resp, checker, "ADD_CERT of the CRL root")) return false;
         if (!call_ok(api, request_open(rsa.files[0], options.password, "RO"), resp, checker, "OPEN")) return false;
         for (size_t i = 0; i < 2; i++) {
@@ -2761,6 +2770,17 @@ static bool test_sign_cert_status (
                 "CAdES-BES by a revoked certificate with ignoreCertStatus: " + resp.error);
             checker.check(sign_by(api, key_ids[1], "CAdES-BES", false) == 0,
                 "CAdES-BES by a certificate that is not revoked: " + resp.error);
+        }
+        (void)api.call(request_method("CLOSE"));
+        (void)api.call(request_method("DEINIT"));
+    }
+    if (ok) {
+        //  The trust given to the certificate of a signer itself does not replace its status
+        UapkiSession session(loader);
+        Api api(loader, session.getHandle());
+        if (checker.check(session.isCreated(), "session not created") && prepare(api, true, certs_b64[0])) {
+            checker.check(sign_by(api, key_ids[0], "CAdES-BES", false) > 0,
+                "CAdES-BES by a revoked certificate given to INIT as trusted: expected an error, got a signature");
         }
         (void)api.call(request_method("CLOSE"));
         (void)api.call(request_method("DEINIT"));

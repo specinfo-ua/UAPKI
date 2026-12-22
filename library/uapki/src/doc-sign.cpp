@@ -70,6 +70,9 @@ namespace Doc {
 namespace Sign {
 
 
+//  CAdES-XL, CAdES-A: the TSA is trusted by a trusted list, the OCSP response about its certificate is not obtained
+static const char* WARNING_TSA_STATUS_NOT_EMBEDDED = "THE REVOCATION STATUS OF THE TSA CERTIFICATE IS NOT EMBEDDED";
+
 static void add_unique_cert (
         vector<CertValidator::CertChainItem*>& certs,
         CertValidator::CertChainItem* item
@@ -521,6 +524,17 @@ int SigningDoc::getTimestamp (
         TimeUtil::mtimeNow()
     ));
 
+    if (
+        (sharedData->signatureFormat == SignatureFormat::CADES_XL) ||
+        (sharedData->signatureFormat == SignatureFormat::CADES_A)
+    ) {
+        bool is_obtained = false;
+        DO(certValidator.obtainTsaAnchorStatus(cer_signer, is_obtained));
+        if (!is_obtained && (std::find(warnings.begin(), warnings.end(), WARNING_TSA_STATUS_NOT_EMBEDDED) == warnings.end())) {
+            warnings.push_back(WARNING_TSA_STATUS_NOT_EMBEDDED);
+        }
+    }
+
     DO(tspHelper.tstInfoIsEqualRequest());
 
 cleanup:
@@ -852,13 +866,19 @@ int SigningDoc::addTspValidationData (void)
             DO(AttributeHelper::encodeAttribute(attr, &sba_attr));
             encoded_attrs.push_back(vector<uint8_t>(sba_attr.buf(), sba_attr.buf() + sba_attr.size()));
         }
-        DO(encodeRevocationValues(tsp_certs, &sba_revocvalues));
-        {
+        bool has_ocspvalues = false;
+        for (const auto it : tsp_certs) {
+            has_ocspvalues = has_ocspvalues || !it->getResultValidationByOcsp().basicOcspResponse.empty();
+        }
+        if (has_ocspvalues) {
+            DO(encodeRevocationValues(tsp_certs, &sba_revocvalues));
             Attribute attr(OID_PKCS9_REVOCATION_VALUES, sba_revocvalues.pop());
             SmartBA sba_attr;
             DO(AttributeHelper::encodeAttribute(attr, &sba_attr));
             encoded_attrs.push_back(vector<uint8_t>(sba_attr.buf(), sba_attr.buf() + sba_attr.size()));
         }
+
+        if (encoded_attrs.empty()) return RET_OK;
 
         ByteArray* ba_token = nullptr;
         DO(addUnsignedAttrsToToken(attr_ts->baValues, encoded_attrs, &ba_token));

@@ -1670,7 +1670,7 @@ Signature formats are described in Appendix B. In the formats "CAdES-B-LT" and "
 | contentTimeStamp   | Time    | Content timestamp value. Optional                                            |
 | signatureTimeStamp | Time    | Signature timestamp value. Optional                                          |
 | archiveTimeStamp   | Time    | Archive timestamp value. Optional                                            |
-| warnings           | String[] | Remarks on the augmentation of the signature (the formats "CAdES-B-LT"<br>and "CAdES-B-LTA"), as in the AUGMENT_CMS method. Optional |
+| warnings           | String[] | Remarks on the augmentation of the signature (the formats "CAdES-B-LT"<br>and "CAdES-B-LTA"), as in the AUGMENT_CMS method;<br>for "CAdES-XL" and "CAdES-A" - "THE REVOCATION STATUS OF THE TSA<br>CERTIFICATE IS NOT EMBEDDED". Optional |
 
 ### Request example
 
