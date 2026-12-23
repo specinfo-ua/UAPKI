@@ -218,10 +218,11 @@ static int step2_encodesd (
     shared_data.aidDigest.algorithm = ParsonHelper::jsonObjectGetString(joStep2Params, "digestAlgo");
     shared_data.aidDigest.baParameters = json_object_get_base64(joStep2Params, "digestAlgoParams");
     shared_data.includeCert = ParsonHelper::jsonObjectGetBoolean(joStep2Params, "includeCert", false);
-    //  As SIGN: of the CAdES formats only CAdES-BES may be built without the status of the signer certificate
-    //  (CMS is not a CAdES format: SIGN does not determine the status for it at all)
+    //  As SIGN: of the CAdES formats only CAdES-BES and CAdES-T may be built without the status of the signer
+    //  certificate, and CMS
     if (
         (shared_data.signatureFormat == SignatureFormat::CADES_BES) ||
+        (shared_data.signatureFormat == SignatureFormat::CADES_T) ||
         (shared_data.signatureFormat == SignatureFormat::CMS_SID_KEYID)
     ) {
         shared_data.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(json_object_get_object(joStep2Params, "options"), "ignoreCertStatus", false);

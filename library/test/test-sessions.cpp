@@ -389,7 +389,7 @@ static string request_sign_cades (void)
 }
 
 //  A signature that needs the TSP service and not the status of the signer certificate: CAdES-BES with
-//  a content time-stamp (ignoreCertStatus is taken for CAdES-BES only)
+//  a content time-stamp (ignoreCertStatus is taken for CAdES-BES and CAdES-T)
 static string request_sign_cades_content_ts (void)
 {
     return string("{\"method\":\"SIGN\",\"parameters\":{"
@@ -2682,7 +2682,8 @@ static bool test_build_cms_2pass (
 
 //  The status of the signer certificate decides whether SIGN signs: a certificate revoked by the CRL of its
 //  issuer is refused with CERT_STATUS_REVOKED, a certificate that is not in the CRL signs. "ignoreCertStatus"
-//  lets a revoked certificate sign CAdES-BES only: for CAdES-T the status is determined all the same.
+//  lets a revoked certificate sign CMS, CAdES-BES and CAdES-T only: for CAdES-XL the status is determined all the same.
+//  CMS without the certificate has no status to determine.
 //  The certificates of two RSA keys of a storage are issued here by the test CRL root: the serial number of
 //  the first one is in the synthetic CRL, of the second one is not. No network is used
 static bool test_sign_cert_status (
@@ -2749,10 +2750,10 @@ static bool test_sign_cert_status (
         return call_ok(api, request_add_crl(crl_b64), resp, checker, "ADD_CRL");
     };
     //  The error code of SIGN by the key (0 - signed)
-    const auto sign_by = [&](Api& api, const string& keyId, const char* format, const bool ignoreCertStatus) -> int {
+    const auto sign_by = [&](Api& api, const string& keyId, const char* format, const bool ignoreCertStatus, const bool includeCert = true) -> int {
         if (!call_ok(api, request_select_key(keyId), resp, checker, "SELECT_KEY")) return -1;
         const string request = string("{\"method\":\"SIGN\",\"parameters\":{"
-            "\"signParams\":{\"signatureFormat\":\"") + format + "\",\"detachedData\":false,\"includeCert\":true},"
+            "\"signParams\":{\"signatureFormat\":\"") + format + "\",\"detachedData\":false,\"includeCert\":" + (includeCert ? "true" : "false") + "},"
             "\"options\":{\"ignoreCertStatus\":" + (ignoreCertStatus ? "true" : "false") + "},"
             "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"" + DATA_TBS_B64 + "\"}]}}";
         if (!api.call(request, resp)) return -1;
@@ -2786,13 +2787,26 @@ static bool test_sign_cert_status (
         (void)api.call(request_method("DEINIT"));
     }
     if (ok) {
-        //  Not offline, CAdES-T: ignoreCertStatus is not taken, so the status is asked by OCSP - the certificate
-        //  names no OCSP responder (if the status were ignored, the error would be the one of the TSP service)
+        //  Not offline: the status is asked by OCSP and the certificate names no OCSP responder. CAdES-T with
+        //  ignoreCertStatus goes on to the TSP service, which does not respond; CAdES-XL does not take the option
         UapkiSession session(loader);
         Api api(loader, session.getHandle());
         if (checker.check(session.isCreated(), "session not created") && prepare(api, false)) {
-            checker.check(sign_by(api, key_ids[0], "CAdES-T", true) == ERR_OCSP_URL_NOT_PRESENT,
-                "CAdES-T with ignoreCertStatus: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+            checker.check(sign_by(api, key_ids[0], "CAdES-T", false) == ERR_OCSP_URL_NOT_PRESENT,
+                "CAdES-T: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+                + (resp.ok() ? string("a signature") : resp.error));
+            checker.check(sign_by(api, key_ids[0], "CAdES-T", true) == ERR_TSP_NOT_RESPONDING,
+                "CAdES-T with ignoreCertStatus: expected TSP_NOT_RESPONDING (the status is ignored), got "
+                + (resp.ok() ? string("a signature") : resp.error));
+            checker.check(sign_by(api, key_ids[0], "CMS", false) == ERR_OCSP_URL_NOT_PRESENT,
+                "CMS with the certificate: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+                + (resp.ok() ? string("a signature") : resp.error));
+            checker.check(sign_by(api, key_ids[0], "CMS", true) == 0,
+                "CMS with the certificate and ignoreCertStatus: " + resp.error);
+            checker.check(sign_by(api, key_ids[0], "CMS", false, false) == 0,
+                "CMS without the certificate: " + resp.error);
+            checker.check(sign_by(api, key_ids[0], "CAdES-XL", true) == ERR_OCSP_URL_NOT_PRESENT,
+                "CAdES-XL with ignoreCertStatus: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
                 + (resp.ok() ? string("a signature") : resp.error));
         }
         (void)api.call(request_method("CLOSE"));
@@ -2803,7 +2817,7 @@ static bool test_sign_cert_status (
     (void)ca.call(request_method("DEINIT"));
     remove(p12_file.c_str());
 
-    checker.report("SIGN: a revoked signer certificate is refused, ignoreCertStatus signs CAdES-BES only");
+    checker.report("SIGN: a revoked signer certificate is refused, ignoreCertStatus signs CMS, CAdES-BES and CAdES-T only");
     return checker.passed();
 }
 

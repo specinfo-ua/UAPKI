@@ -30,7 +30,7 @@ package com.specinfosystems.uapki;
 import java.util.List;
 
 /**
- * Посилання на дані про відкликання (атрибут revocationRefs)
+ * Посилання на дані про скасування (атрибут revocationRefs)
  */
 public record RevocationRefInfo(List<CrlId> crlIds, List<OcspId> ocspIds) {
 }

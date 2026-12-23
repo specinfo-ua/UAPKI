@@ -32,7 +32,7 @@ import com.google.gson.annotations.SerializedName;
 import java.time.Instant;
 
 /**
- * Відкликаний сертифікат у СВС
+ * Скасований сертифікат у СВС
  */
 public record RevokedCertInfo(
         @SerializedName("userCertificate") String userCertificateRaw,
@@ -58,7 +58,7 @@ public record RevokedCertInfo(
     }
 
     /**
-     * @return код причини відкликання (RFC 5280)
+     * @return код причини скасування (RFC 5280)
      * @throws IllegalArgumentException для невідомої причини
      */
     public short crlReason() {

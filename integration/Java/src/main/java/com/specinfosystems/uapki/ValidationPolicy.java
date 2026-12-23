@@ -91,7 +91,7 @@ public class ValidationPolicy {
     /** "digitalSignatureOrNonRepudiation" або "nonRepudiation" */
     public String getSignerKeyUsage() { return signerKeyUsage; }
     public ValidationPolicy setSignerKeyUsage(String signerKeyUsage) { this.signerKeyUsage = signerKeyUsage; return this; }
-    /** ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про відкликання */
+    /** ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про скасування */
     public Boolean getCaRemovesExpiredCerts() { return caRemovesExpiredCerts; }
     public ValidationPolicy setCaRemovesExpiredCerts(Boolean caRemovesExpiredCerts) { this.caRemovesExpiredCerts = caRemovesExpiredCerts; return this; }
     /** Сертифікат з невідомим критичним розширенням непридатний; false - зауваження */

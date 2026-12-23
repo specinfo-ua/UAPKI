@@ -100,8 +100,13 @@ static int parse_sign_params (
     sharedData.includeTime = ParsonHelper::jsonObjectGetBoolean(joSignParams, "includeTime", false);
     sharedData.includeContentTS = ParsonHelper::jsonObjectGetBoolean(joSignParams, "includeContentTS", false);
 
-    //  Only CAdES-BES may be signed without the status of the signer certificate
-    if (sharedData.signatureFormat == SignatureFormat::CADES_BES) {
+    //  Of the CAdES formats only CAdES-BES and CAdES-T may be signed without the status of the signer certificate:
+    //  the other ones hold the data about it
+    if (
+        (sharedData.signatureFormat == SignatureFormat::CMS_SID_KEYID) ||
+        (sharedData.signatureFormat == SignatureFormat::CADES_BES) ||
+        (sharedData.signatureFormat == SignatureFormat::CADES_T)
+    ) {
         sharedData.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(joSignOptions, "ignoreCertStatus", false);
     }
     sharedData.options.checkTrustedRoot = ParsonHelper::jsonObjectGetBoolean(joSignOptions, "checkTrustedRoot", false);
@@ -335,21 +340,22 @@ int uapki_sign (
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
         }
 
-        if (shared_data.isCadesFormat) {
-            if (!shared_data.options.ignoreCertStatus) {
-                const Cert::ValidationType validation_type = (
-                        (shared_data.signatureFormat == SignatureFormat::CADES_C) ||
-                        ((shared_data.signatureFormat == SignatureFormat::CADES_BES) && config.getOffline())
-                    ) ? Cert::ValidationType::CRL : Cert::ValidationType::OCSP;
-                cert_validator.setValidationType(validation_type);
-                cert_validator.setCheckTrustedRoot(shared_data.options.checkTrustedRoot);
-            }
-            DO(cert_validator.getStatus(
-                shared_data.cerSigner,
-                CertValidator::CertEntity::SIGNER,
-                TimeUtil::mtimeNow()
-            ));
+        //  CMS: the status of the certificate that is included, as BUILD_CMS_2PASS
+        if (!shared_data.options.ignoreCertStatus) {
+            const Cert::ValidationType validation_type = (
+                    (shared_data.signatureFormat == SignatureFormat::CADES_C) ||
+                    ((shared_data.signatureFormat == SignatureFormat::CADES_BES) && config.getOffline())
+                ) ? Cert::ValidationType::CRL : Cert::ValidationType::OCSP;
+            cert_validator.setValidationType(validation_type);
+            cert_validator.setCheckTrustedRoot(shared_data.options.checkTrustedRoot);
+        }
+        DO(cert_validator.getStatus(
+            shared_data.cerSigner,
+            CertValidator::CertEntity::SIGNER,
+            TimeUtil::mtimeNow()
+        ));
 
+        if (shared_data.isCadesFormat) {
             DO(shared_data.encodeSigningCertificate());
         }
     }

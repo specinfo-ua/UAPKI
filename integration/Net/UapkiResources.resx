@@ -436,7 +436,7 @@
     <value>Сертифікат видавця не знайдено</value>
   </data>
   <data name="Error_1045" xml:space="preserve">
-    <value>Сертифікат відкликано</value>
+    <value>Сертифікат скасовано</value>
   </data>
   <data name="Error_1046" xml:space="preserve">
     <value>Статус сертифікату не визначено</value>

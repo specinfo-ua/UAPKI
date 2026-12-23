@@ -36,7 +36,7 @@ public class AugmentOptions {
     private Boolean checkCriticalExtensions;
     private Boolean caRemovesExpiredCerts;
 
-    /** Свіжість даних про відкликання, хвилини 0-120 (0 - завжди нові дані); за замовчуванням 120 */
+    /** Свіжість даних про скасування, хвилини 0-120 (0 - завжди нові дані); за замовчуванням 120 */
     public Integer getRevocationFreshness() { return revocationFreshness; }
     public AugmentOptions setRevocationFreshness(Integer revocationFreshness) { this.revocationFreshness = revocationFreshness; return this; }
     /** Використовувати виключно СВС (за замовчуванням як "validationByCrl" при ініціалізації) */
@@ -45,7 +45,7 @@ public class AugmentOptions {
     /** Як у VERIFY: сертифікат з невідомим критичним розширенням непридатний; за замовчуванням false */
     public Boolean getCheckCriticalExtensions() { return checkCriticalExtensions; }
     public AugmentOptions setCheckCriticalExtensions(Boolean checkCriticalExtensions) { this.checkCriticalExtensions = checkCriticalExtensions; return this; }
-    /** Як у VERIFY: ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про відкликання; за замовчуванням false */
+    /** Як у VERIFY: ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про скасування; за замовчуванням false */
     public Boolean getCaRemovesExpiredCerts() { return caRemovesExpiredCerts; }
     public AugmentOptions setCaRemovesExpiredCerts(Boolean caRemovesExpiredCerts) { this.caRemovesExpiredCerts = caRemovesExpiredCerts; return this; }
 }

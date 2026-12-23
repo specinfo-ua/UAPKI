@@ -80,7 +80,7 @@ public class UapkiException extends RuntimeException {
             case 0x1042: return "Термін дії сертифікату не настав";
             case 0x1043: return "Термін дії сертифікату закінчився";
             case 0x1044: return "Сертифікат видавця не знайдено";
-            case 0x1045: return "Сертифікат відкликано";
+            case 0x1045: return "Сертифікат скасовано";
             case 0x1046: return "Статус сертифікату не визначено";
             case 0x1047: return "Кореневий сертифікат не довірений";
             case 0x1050: return "Помилка завантаження сховища СВС";

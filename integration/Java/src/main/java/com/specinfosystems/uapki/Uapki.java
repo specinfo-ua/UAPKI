@@ -1171,7 +1171,7 @@ public final class Uapki implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------------------------
 
     /**
-     * @return інформація про СВС з кешу з переліком відкликаних сертифікатів (метод CRL_INFO)
+     * @return інформація про СВС з кешу з переліком скасованих сертифікатів (метод CRL_INFO)
      */
     public CrlInfo getCrlInfo(String crlId) {
         return getCrlInfo(crlId, true);
@@ -1179,7 +1179,7 @@ public final class Uapki implements AutoCloseable {
 
     /**
      * @param crlId            ідентифікатор СВС
-     * @param showRevokedCerts повернути перелік відкликаних сертифікатів
+     * @param showRevokedCerts повернути перелік скасованих сертифікатів
      * @return інформація про СВС з кешу (метод CRL_INFO)
      */
     public CrlInfo getCrlInfo(String crlId, boolean showRevokedCerts) {

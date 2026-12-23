@@ -57,8 +57,8 @@ public class ValidationOptions {
     /** Сертифікат з невідомим критичним розширенням непридатний (RFC 5280, 4.2); за замовчуванням false */
     public Boolean getCheckCriticalExtensions() { return checkCriticalExtensions; }
     public ValidationOptions setCheckCriticalExtensions(Boolean checkCriticalExtensions) { this.checkCriticalExtensions = checkCriticalExtensions; return this; }
-    /** ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про відкликання (RFC 5280, 3.3): дані, видані після
-     *  закінчення строку дії сертифіката, не доводять, що його не відкликано; за замовчуванням false */
+    /** ЦСК вилучають сертифікати, строк дії яких закінчився, з даних про скасування (RFC 5280, 3.3): дані, видані після
+     *  закінчення строку дії сертифіката, не доводять, що його не скасовано; за замовчуванням false */
     public Boolean getCaRemovesExpiredCerts() { return caRemovesExpiredCerts; }
     public ValidationOptions setCaRemovesExpiredCerts(Boolean caRemovesExpiredCerts) { this.caRemovesExpiredCerts = caRemovesExpiredCerts; return this; }
 }

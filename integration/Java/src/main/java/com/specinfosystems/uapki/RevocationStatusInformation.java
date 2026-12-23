@@ -32,7 +32,7 @@ import com.google.gson.annotations.SerializedName;
 import java.time.Instant;
 
 /**
- * Дані про відкликання сертифіката
+ * Дані про скасування сертифіката
  */
 public record RevocationStatusInformation(
         String validationObjectId,
