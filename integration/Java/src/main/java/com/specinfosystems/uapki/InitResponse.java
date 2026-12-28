@@ -28,10 +28,14 @@
 package com.specinfosystems.uapki;
 
 /**
- * Результат методу INIT
+ * Результат методу INIT: параметри, з якими працює бібліотека
+ *
+ * @param trustListCache присутнє, якщо задано каталог довірчих списків або їхні адреси
+ * @param validationPolicy назва політики параметра {@link Config#getValidationPolicy()}; "custom" - задана значеннями
  */
 public record InitResponse(
         int countCmProviders,
+        CmProvidersInfo cmProviders,
         CertCacheInfo certCache,
         CrlCacheInfo crlCache,
         TrustListCacheInfo trustListCache,
@@ -39,10 +43,14 @@ public record InitResponse(
         TspParams tsp,
         ProxyParams proxy,
         boolean offline,
-        boolean validationByCrl) {
+        boolean validationByCrl,
+        int timeStampOrderTolerance,
+        boolean trustListOcspResponders,
+        String validationPolicy) {
 
     public InitResponse {
+        if (cmProviders == null) cmProviders = new CmProvidersInfo(0, 0, null);
         if (certCache == null) certCache = new CertCacheInfo(0, 0);
-        if (crlCache == null) crlCache = new CrlCacheInfo(0);
+        if (crlCache == null) crlCache = new CrlCacheInfo(0, false);
     }
 }

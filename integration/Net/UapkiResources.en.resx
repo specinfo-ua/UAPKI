@@ -336,280 +336,214 @@
   <data name="KeyAlgo_Unsupported" xml:space="preserve">
     <value>Unsupported</value>
   </data>
-  <data name="ErrorPrefix" xml:space="preserve">
-    <value>Cryptographic library error</value>
+  <data name="KeyAlgo_MlDsa44" xml:space="preserve">
+    <value>ML-DSA-44</value>
   </data>
-  <data name="ErrorUnknownCode" xml:space="preserve">
-    <value>Error code {0}</value>
+  <data name="KeyAlgo_MlDsa65" xml:space="preserve">
+    <value>ML-DSA-65</value>
   </data>
-  <data name="Error_1002" xml:space="preserve">
-    <value>Server connection error</value>
+  <data name="KeyAlgo_MlDsa87" xml:space="preserve">
+    <value>ML-DSA-87</value>
   </data>
-  <data name="Error_1003" xml:space="preserve">
-    <value>Invalid JSON request format</value>
+  <data name="KeyAlgo_SlhDsaSha2_128s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128s</value>
   </data>
-  <data name="Error_1004" xml:space="preserve">
-    <value>Invalid method</value>
+  <data name="KeyAlgo_SlhDsaSha2_128f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128f</value>
   </data>
-  <data name="Error_1005" xml:space="preserve">
-    <value>Invalid parameter</value>
+  <data name="KeyAlgo_SlhDsaSha2_192s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192s</value>
   </data>
-  <data name="Error_1006" xml:space="preserve">
-    <value>Invalid key storage type</value>
+  <data name="KeyAlgo_SlhDsaSha2_192f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192f</value>
   </data>
-  <data name="Error_1007" xml:space="preserve">
-    <value>File name is required as the key storage identifier</value>
+  <data name="KeyAlgo_SlhDsaSha2_256s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256s</value>
   </data>
-  <data name="Error_1008" xml:space="preserve">
-    <value>User name is required as the key storage identifier</value>
+  <data name="KeyAlgo_SlhDsaSha2_256f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256f</value>
   </data>
-  <data name="Error_1009" xml:space="preserve">
-    <value>Library is not initialized</value>
+  <data name="KeyAlgo_SlhDsaShake_128s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128s</value>
   </data>
-  <data name="Error_1010" xml:space="preserve">
-    <value>Invalid key identifier</value>
+  <data name="KeyAlgo_SlhDsaShake_128f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128f</value>
   </data>
-  <data name="Error_1017" xml:space="preserve">
-    <value>Method is not allowed (for example, for shared session memory)</value>
+  <data name="KeyAlgo_SlhDsaShake_192s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192s</value>
   </data>
-  <data name="Error_1018" xml:space="preserve">
-    <value>Offline mode is set</value>
+  <data name="KeyAlgo_SlhDsaShake_192f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192f</value>
   </data>
-  <data name="Error_1019" xml:space="preserve">
-    <value>Key storage is not open</value>
+  <data name="KeyAlgo_SlhDsaShake_256s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256s</value>
   </data>
-  <data name="Error_1020" xml:space="preserve">
-    <value>File open error</value>
+  <data name="KeyAlgo_SlhDsaShake_256f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256f</value>
   </data>
-  <data name="Error_1021" xml:space="preserve">
-    <value>File read error</value>
+  <data name="SignAlgo_MlDsa44" xml:space="preserve">
+    <value>ML-DSA-44</value>
   </data>
-  <data name="Error_1022" xml:space="preserve">
-    <value>File write error</value>
+  <data name="SignAlgo_MlDsa65" xml:space="preserve">
+    <value>ML-DSA-65</value>
   </data>
-  <data name="Error_1024" xml:space="preserve">
-    <value>File delete error</value>
+  <data name="SignAlgo_MlDsa87" xml:space="preserve">
+    <value>ML-DSA-87</value>
   </data>
-  <data name="Error_1025" xml:space="preserve">
-    <value>HTTP status error</value>
+  <data name="SignAlgo_SlhDsaSha2_128s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128s</value>
   </data>
-  <data name="Error_1030" xml:space="preserve">
-    <value>Invalid ContentInfo structure</value>
+  <data name="SignAlgo_SlhDsaSha2_128f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128f</value>
   </data>
-  <data name="Error_1031" xml:space="preserve">
-    <value>Invalid document structure</value>
+  <data name="SignAlgo_SlhDsaSha2_192s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192s</value>
   </data>
-  <data name="Error_1032" xml:space="preserve">
-    <value>Invalid document structure version</value>
+  <data name="SignAlgo_SlhDsaSha2_192f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192f</value>
   </data>
-  <data name="Error_1033" xml:space="preserve">
-    <value>Data is missing</value>
+  <data name="SignAlgo_SlhDsaSha2_256s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256s</value>
   </data>
-  <data name="Error_1034" xml:space="preserve">
-    <value>Invalid attribute</value>
+  <data name="SignAlgo_SlhDsaSha2_256f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256f</value>
   </data>
-  <data name="Error_1035" xml:space="preserve">
-    <value>Attribute is missing</value>
+  <data name="SignAlgo_SlhDsaShake_128s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128s</value>
   </data>
-  <data name="Error_1036" xml:space="preserve">
-    <value>Extension is missing</value>
+  <data name="SignAlgo_SlhDsaShake_128f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128f</value>
   </data>
-  <data name="Error_1037" xml:space="preserve">
-    <value>Extension is not marked as critical</value>
+  <data name="SignAlgo_SlhDsaShake_192s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192s</value>
   </data>
-  <data name="Error_1039" xml:space="preserve">
-    <value>Invalid hash value</value>
+  <data name="SignAlgo_SlhDsaShake_192f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192f</value>
   </data>
-  <data name="Error_1040" xml:space="preserve">
-    <value>Error loading the certificate store</value>
+  <data name="SignAlgo_SlhDsaShake_256s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256s</value>
   </data>
-  <data name="Error_1041" xml:space="preserve">
-    <value>Certificate not found</value>
+  <data name="SignAlgo_SlhDsaShake_256f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256f</value>
   </data>
-  <data name="Error_1042" xml:space="preserve">
-    <value>Certificate is not yet valid</value>
+  <data name="KeyParameter_None" xml:space="preserve">
+    <value></value>
   </data>
-  <data name="Error_1043" xml:space="preserve">
-    <value>Certificate has expired</value>
+  <data name="HashAlgo_Shake128" xml:space="preserve">
+    <value>SHAKE128</value>
   </data>
-  <data name="Error_1044" xml:space="preserve">
-    <value>Issuer certificate not found</value>
+  <data name="HashAlgo_Shake256" xml:space="preserve">
+    <value>SHAKE256</value>
   </data>
-  <data name="Error_1045" xml:space="preserve">
-    <value>Certificate is revoked</value>
+  <data name="KeyAlgo_Sm2" xml:space="preserve">
+    <value>SM2</value>
   </data>
-  <data name="Error_1046" xml:space="preserve">
-    <value>Certificate status is unknown</value>
+  <data name="KeyAlgo_Ed25519" xml:space="preserve">
+    <value>Ed25519</value>
   </data>
-  <data name="Error_1047" xml:space="preserve">
-    <value>Root certificate is not trusted</value>
+  <data name="KeyAlgo_Ed448" xml:space="preserve">
+    <value>Ed448</value>
   </data>
-  <data name="Error_1050" xml:space="preserve">
-    <value>Error loading the CRL store</value>
+  <data name="KeyAlgo_X25519" xml:space="preserve">
+    <value>X25519</value>
   </data>
-  <data name="Error_1051" xml:space="preserve">
-    <value>Certificate has no CRL distribution point</value>
+  <data name="KeyAlgo_X448" xml:space="preserve">
+    <value>X448</value>
   </data>
-  <data name="Error_1052" xml:space="preserve">
-    <value>Error downloading the CRL from the server</value>
+  <data name="KeyAlgo_Dstu9212_128_64" xml:space="preserve">
+    <value>DSTU 9212 (128-64)</value>
   </data>
-  <data name="Error_1053" xml:space="preserve">
-    <value>CRL not found</value>
+  <data name="KeyAlgo_Dstu9212_256_128" xml:space="preserve">
+    <value>DSTU 9212 (256-128)</value>
   </data>
-  <data name="Error_1054" xml:space="preserve">
-    <value>CRL has expired</value>
+  <data name="KeyAlgo_Dstu9212_384_192" xml:space="preserve">
+    <value>DSTU 9212 (384-192)</value>
   </data>
-  <data name="Error_1060" xml:space="preserve">
-    <value>Certificate has no OCSP access point</value>
+  <data name="KeyAlgo_Dstu9212_512_256" xml:space="preserve">
+    <value>DSTU 9212 (512-256)</value>
   </data>
-  <data name="Error_1061" xml:space="preserve">
-    <value>OCSP server does not respond</value>
+  <data name="KeyAlgo_MlKem512" xml:space="preserve">
+    <value>ML-KEM-512</value>
   </data>
-  <data name="Error_1062" xml:space="preserve">
-    <value>OCSP server response is not successful</value>
+  <data name="KeyAlgo_MlKem768" xml:space="preserve">
+    <value>ML-KEM-768</value>
   </data>
-  <data name="Error_1063" xml:space="preserve">
-    <value>OCSP server response is corrupted</value>
+  <data name="KeyAlgo_MlKem1024" xml:space="preserve">
+    <value>ML-KEM-1024</value>
   </data>
-  <data name="Error_1064" xml:space="preserve">
-    <value>OCSP server response is invalid</value>
+  <data name="KeyAlgo_Dstu8961_256_128" xml:space="preserve">
+    <value>DSTU 8961 (256-128)</value>
   </data>
-  <data name="Error_1065" xml:space="preserve">
-    <value>OCSP server response has an invalid nonce</value>
+  <data name="KeyAlgo_Dstu8961_384_192" xml:space="preserve">
+    <value>DSTU 8961 (384-192)</value>
   </data>
-  <data name="Error_1066" xml:space="preserve">
-    <value>Invalid OCSP server response</value>
+  <data name="KeyAlgo_Dstu8961_512_256" xml:space="preserve">
+    <value>DSTU 8961 (512-256)</value>
   </data>
-  <data name="Error_1070" xml:space="preserve">
-    <value>Certificate has no TSP access point</value>
+  <data name="KeyParameter_Sm2" xml:space="preserve">
+    <value>EC SM2</value>
   </data>
-  <data name="Error_1071" xml:space="preserve">
-    <value>TSP server does not respond</value>
+  <data name="SignAlgo_Ecdsa_Sha3_224" xml:space="preserve">
+    <value>ECDSA with SHA3-224</value>
   </data>
-  <data name="Error_1072" xml:space="preserve">
-    <value>TSP server response is "not granted"</value>
+  <data name="SignAlgo_Ecdsa_Sha3_256" xml:space="preserve">
+    <value>ECDSA with SHA3-256</value>
   </data>
-  <data name="Error_1073" xml:space="preserve">
-    <value>TSP server response does not match the request</value>
+  <data name="SignAlgo_Ecdsa_Sha3_384" xml:space="preserve">
+    <value>ECDSA with SHA3-384</value>
   </data>
-  <data name="Error_1074" xml:space="preserve">
-    <value>TSP server response is corrupted</value>
+  <data name="SignAlgo_Ecdsa_Sha3_512" xml:space="preserve">
+    <value>ECDSA with SHA3-512</value>
   </data>
-  <data name="Error_1078" xml:space="preserve">
-    <value>The trusted list does not conform to the format</value>
+  <data name="SignAlgo_RsaPkcs_Sha512_224" xml:space="preserve">
+    <value>RSA with SHA512/224</value>
   </data>
-  <data name="Error_1079" xml:space="preserve">
-    <value>Invalid signature of the trusted list</value>
+  <data name="SignAlgo_RsaPkcs_Sha512_256" xml:space="preserve">
+    <value>RSA with SHA512/256</value>
   </data>
-  <data name="Error_107A" xml:space="preserve">
-    <value>The certificate that signs the trusted list is not trusted for that</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_224" xml:space="preserve">
+    <value>RSA with SHA3-224</value>
   </data>
-  <data name="Error_107B" xml:space="preserve">
-    <value>A trusted list with a greater sequence number is accepted</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_256" xml:space="preserve">
+    <value>RSA with SHA3-256</value>
   </data>
-  <data name="Error_107C" xml:space="preserve">
-    <value>A certificate trusted at the initialization is not removed</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_384" xml:space="preserve">
+    <value>RSA with SHA3-384</value>
   </data>
-  <data name="Error_2001" xml:space="preserve">
-    <value>Invalid response from the cryptographic library</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_512" xml:space="preserve">
+    <value>RSA with SHA3-512</value>
   </data>
-  <data name="Error_4001" xml:space="preserve">
-    <value>Signature verification after signing failed</value>
+  <data name="SignAlgo_RsaPkcs_Sm3" xml:space="preserve">
+    <value>RSA with SM3</value>
   </data>
-  <data name="Error_100A" xml:space="preserve">
-    <value>Library is already initialized</value>
+  <data name="SignAlgo_Sm2_Sm3" xml:space="preserve">
+    <value>SM2 with SM3</value>
   </data>
-  <data name="Error_100B" xml:space="preserve">
-    <value>Key storage is not open (absent)</value>
+  <data name="SignAlgo_Ed25519" xml:space="preserve">
+    <value>Ed25519</value>
   </data>
-  <data name="Error_100C" xml:space="preserve">
-    <value>Key is not selected</value>
+  <data name="SignAlgo_Ed448" xml:space="preserve">
+    <value>Ed448</value>
   </data>
-  <data name="Error_100D" xml:space="preserve">
-    <value>Key cannot be used for this operation</value>
+  <data name="SignAlgo_Dstu9212_128_64" xml:space="preserve">
+    <value>DSTU 9212 (128-64)</value>
   </data>
-  <data name="Error_100E" xml:space="preserve">
-    <value>Unsupported algorithm</value>
+  <data name="SignAlgo_Dstu9212_256_128" xml:space="preserve">
+    <value>DSTU 9212 (256-128)</value>
   </data>
-  <data name="Error_100F" xml:space="preserve">
-    <value>Invalid hash value size</value>
+  <data name="SignAlgo_Dstu9212_384_192" xml:space="preserve">
+    <value>DSTU 9212 (384-192)</value>
   </data>
-  <data name="Error_101A" xml:space="preserve">
-    <value>Error loading the key storage library</value>
+  <data name="SignAlgo_Dstu9212_512_256" xml:space="preserve">
+    <value>DSTU 9212 (512-256)</value>
   </data>
-  <data name="Error_101B" xml:space="preserve">
-    <value>Function is not supported by the key storage library</value>
+  <data name="HashAlgo_Sha512_224" xml:space="preserve">
+    <value>SHA512/224</value>
   </data>
-  <data name="Error_101C" xml:space="preserve">
-    <value>Key storage is already open</value>
+  <data name="HashAlgo_Sha512_256" xml:space="preserve">
+    <value>SHA512/256</value>
   </data>
-  <data name="Error_101D" xml:space="preserve">
-    <value>Invalid session (the session has been released)</value>
-  </data>
-  <data name="Error_101E" xml:space="preserve">
-    <value>Invalid shared memory (the shared memory has been released)</value>
-  </data>
-  <data name="Error_103A" xml:space="preserve">
-    <value>The user's key cannot be used to decrypt this file</value>
-  </data>
-  <data name="Error_0402" xml:space="preserve">
-    <value>Invalid function parameter, contact the developer</value>
-  </data>
-  <data name="Error_0403" xml:space="preserve">
-    <value>Key storage library not found</value>
-  </data>
-  <data name="Error_0406" xml:space="preserve">
-    <value>Function is not supported by the key storage library</value>
-  </data>
-  <data name="Error_0407" xml:space="preserve">
-    <value>Parameter is not supported by the key storage library</value>
-  </data>
-  <data name="Error_0408" xml:space="preserve">
-    <value>Key storage is not open</value>
-  </data>
-  <data name="Error_0409" xml:space="preserve">
-    <value>Algorithm is not supported</value>
-  </data>
-  <data name="Error_040B" xml:space="preserve">
-    <value>Invalid password or corrupted key</value>
-  </data>
-  <data name="Error_0411" xml:space="preserve">
-    <value>Invalid password</value>
-  </data>
-  <data name="Error_0412" xml:space="preserve">
-    <value>Key storage is open read-only</value>
-  </data>
-  <data name="Error_0415" xml:space="preserve">
-    <value>Certificate not found</value>
-  </data>
-  <data name="Error_0416" xml:space="preserve">
-    <value>Key is not selected</value>
-  </data>
-  <data name="Error_0417" xml:space="preserve">
-    <value>Algorithm is not supported</value>
-  </data>
-  <data name="Error_0423" xml:space="preserve">
-    <value>Key is corrupted</value>
-  </data>
-  <data name="Error_0429" xml:space="preserve">
-    <value>Key storage is not open</value>
-  </data>
-  <data name="Error_042A" xml:space="preserve">
-    <value>Key storage error</value>
-  </data>
-  <data name="Error_042C" xml:space="preserve">
-    <value>Key storage is out of free space</value>
-  </data>
-  <data name="Error_042F" xml:space="preserve">
-    <value>Key storage not found</value>
-  </data>
-  <data name="Error_0436" xml:space="preserve">
-    <value>Error setting the password</value>
-  </data>
-  <data name="Error_0437" xml:space="preserve">
-    <value>Invalid certificate</value>
-  </data>
-  <data name="Error_0438" xml:space="preserve">
-    <value>Invalid key identifier</value>
+  <data name="HashAlgo_Sm3" xml:space="preserve">
+    <value>SM3</value>
   </data>
 </root>

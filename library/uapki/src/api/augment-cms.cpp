@@ -29,6 +29,7 @@
 #include "archive-timestamp-v3.h"
 #include "cms-augment.h"
 #include "der-helper.h"
+#include "doc-json.h"
 #include "doc-sign.h"
 #include "http-helper.h"
 #include "oid-utils.h"
@@ -70,6 +71,21 @@ static bool has_attr (
         if (it.type == string(type)) return true;
     }
     return false;
+}
+
+//  The signature has a signature time-stamp of its value, with a right signature of the token. Whether its TSA is trusted is not
+//  asked here: that needs the path and the revocation data, which level T does not have
+static bool has_signature_timestamp (
+        Verify::VerifySignedDoc& verifySdoc,
+        const ByteArray* baSignature,
+        ContentHasher& contentHasher,
+        const bool isDigest,
+        const size_t idxSigner
+)
+{
+    return verifySdoc.isInitialized() &&
+        (Verify::verifySignedDocument(verifySdoc, baSignature, contentHasher, isDigest) == RET_OK) &&
+        verifySdoc.verifiedSignerInfos[idxSigner].getSignatureTS().isCryptoValid();
 }
 
 template <typename T>
@@ -241,8 +257,6 @@ static int rebuild_signed_data (
     int ret = RET_OK;
     Pkcs7::SignedDataParser sdata_parser;
     Pkcs7::SignedDataBuilder sdata_builder;
-    uint32_t version = 0;
-    bool has_other = false;
 
     DO(sdata_parser.parse(baSignature));
     DO(sdata_builder.init());
@@ -258,7 +272,6 @@ static int rebuild_signed_data (
         for (const VectorBA* crls : crl_lists) {
             for (const auto& it : *crls) {
                 DO(sdata_builder.addCrl(it));
-                has_other |= (ba_get_len(it) > 0) && (ba_get_buf_const(it)[0] == 0xA1);
             }
         }
     }
@@ -268,25 +281,45 @@ static int rebuild_signed_data (
         DO(sdata_parser.encodeSignerInfo(i, &sba_signerinfo));
         if ((i == idxSigner) && !encodedAttr.empty()) {
             DO(signer_info_add_unsigned_attr(sba_signerinfo.get(), encodedAttr, &sba_modified));
-            (void)sba_signerinfo.set(sba_modified.pop());
+            (void)sba_signerinfo.reset(sba_modified.pop());
         }
         if ((i == idxSigner) && !tokenAttrs.empty()) {
             DO(signer_info_add_attrs_to_last_archive_token(sba_signerinfo.get(), tokenAttrs, &sba_modified));
-            (void)sba_signerinfo.set(sba_modified.pop());
+            (void)sba_signerinfo.reset(sba_modified.pop());
         }
         DO(sdata_builder.addSignerInfo());
         DO(sdata_builder.getSignerInfo(sdata_builder.getCountSignerInfos() - 1)->fillFromEncoded(sba_signerinfo.get()));
     }
 
-    //  RFC 5652, 5.1: the version is 5 if crls contain the other revocation info format
-    version = sdata_parser.getVersion();
-    if (has_other) {
-        version = 5;
-    }
-    DO(sdata_builder.setVersion(version));
     DO(sdata_builder.setEncapContentInfo(sdata_parser.getEncapContentInfo()));
     DO(sdata_builder.encode());
     (void)sbaResult.set(sdata_builder.getEncoded(true));
+
+cleanup:
+    return ret;
+}
+
+//  The SignerInfos are a SET OF in DER: one that got an attribute takes another place in the rebuilt SignedData. The
+//  place of the signer with this signature value
+static int find_signer (
+        const ByteArray* baSignature,
+        const ByteArray* baSignatureValue,
+        size_t& idxSigner
+)
+{
+    int ret = RET_OK;
+    Pkcs7::SignedDataParser sdata_parser;
+
+    DO(sdata_parser.parse(baSignature));
+    for (size_t i = 0; i < sdata_parser.getCountSignerInfos(); i++) {
+        Pkcs7::SignedDataParser::SignerInfo signer_info;
+        DO(sdata_parser.parseSignerInfo(i, signer_info));
+        if (ba_cmp(signer_info.getSignature(), baSignatureValue) == 0) {
+            idxSigner = i;
+            return RET_OK;
+        }
+    }
+    ret = RET_UAPKI_INDEX_OUT_OF_RANGE;
 
 cleanup:
     return ret;
@@ -322,7 +355,9 @@ static int request_timestamp (
         const TspUris& uris,
         const AlgorithmIdentifier& aidDigest,
         const ByteArray* baHash,
-        SmartBA& sbaToken
+        SmartBA& sbaToken,
+        uint64_t* msGenTime = nullptr,
+        Cert::CerItem** cerTsa = nullptr
 )
 {
     int ret = RET_OK;
@@ -350,10 +385,79 @@ static int request_timestamp (
     DO(Doc::Sign::verifySignedData(cert_validator, tsp_helper.getTsToken(), &cer_signer));
     DO(tsp_helper.tstInfoIsEqualRequest());
 
+    if (msGenTime) {
+        *msGenTime = tsp_helper.getGenTime();
+    }
+    if (cerTsa) {
+        *cerTsa = cer_signer;
+    }
     (void)sbaToken.set(tsp_helper.getTsToken(true));
 
 cleanup:
     return ret;
+}
+
+//  A time-stamp is added to a CMS signature only when the certificate of its TSA has the status "good", as SIGN does for
+//  the signature time-stamp (RFC 3161, 2.2)
+static int request_timestamp_of_good_tsa (
+        LibraryConfig* libConfig,
+        Cert::CerStore* cerStore,
+        Crl::CrlStore* crlStore,
+        const TspUris& uris,
+        const AlgorithmIdentifier& aidDigest,
+        const ByteArray* baHash,
+        SmartBA& sbaToken,
+        uint64_t* msGenTime = nullptr
+)
+{
+    int ret = RET_OK;
+    CertValidator::CertValidator cert_validator;
+    Cert::CerItem* cer_tsa = nullptr;
+
+    DO(request_timestamp(libConfig, cerStore, crlStore, uris, aidDigest, baHash, sbaToken, msGenTime, &cer_tsa));
+    if (!cert_validator.init(libConfig, cerStore, crlStore)) {
+        SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+    }
+    cert_validator.setValidationType(Cert::ValidationType::OCSP);
+    DO(cert_validator.getStatus(cer_tsa, CertValidator::CertEntity::TSP, TimeUtil::mtimeNow()));
+
+cleanup:
+    return ret;
+}
+
+int requestTimeStamp (
+        LibraryConfig* libConfig,
+        Cert::CerStore* cerStore,
+        Crl::CrlStore* crlStore,
+        const Cert::CerItem* cerSigner,
+        const HashAlg hashAlgo,
+        const ByteArray* baHash,
+        SmartBA& sbaToken,
+        uint64_t& msGenTime
+)
+{
+    TspUris uris;
+    Doc::Sign::tspUris(libConfig->getTsp(), cerSigner, uris.uris, uris.fallbackUris);
+    return request_timestamp(libConfig, cerStore, crlStore, uris, AlgorithmIdentifier(hash_to_oid(hashAlgo)), baHash, sbaToken, &msGenTime);
+}
+
+bool isRevocationDataFresh (
+        const Verify::VerifiedSignerInfo& verifiedInfo,
+        const uint64_t msTime,
+        const uint32_t freshness
+)
+{
+    bool rv_fresh = true;
+    for (const auto& it : verifiedInfo.getUsedChainItems()) {
+        //  As VERIFY (the constraint revocationFreshnessChecker): of the certificates that are not revoked
+        if ((it->getCertStatus() != CertStatus::GOOD) || it->isStatusDataFresh(msTime, freshness)) continue;
+        rv_fresh = false;
+        if (it->getValidationType() == Cert::ValidationType::OCSP) {
+            std::lock_guard<std::mutex> lock(it->getSubject()->getStatusMutex());
+            it->getSubject()->getCertStatusByOcsp().reset();
+        }
+    }
+    return rv_fresh;
 }
 
 int addArchiveTimeStamp (
@@ -404,7 +508,7 @@ int addArchiveTimeStamp (
             sba_hashindex.get(),
             &sba_hash
         ));
-        DO(request_timestamp(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
+        DO(request_timestamp_of_good_tsa(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
             aid_digest, sba_hash.get(), sba_token));
     }
 
@@ -448,11 +552,13 @@ int augmentCms (
 
     int ret = RET_OK;
     SmartBA sba_current;
-    vector<size_t> signer_indexes;
+    VectorBA signer_values;         //  the signature values of the signers to augment, in the order of the given document
+    vector<size_t> signer_indexes;  //  their places in the document with the signature time-stamps (find_signer)
     vector<string> augment_warnings;
     bool has_archive_ts_noindex = false;
     VectorBA add_certs, add_crls, add_ocsp_basics;
     Verify::VerifyOptions verify_options;
+    uint64_t ms_timestamp = 0;      //  the time of the signature time-stamp added here (of the last one), 0 - none is added
 
     if (!sba_current.set(ba_copy_with_alloc(baSignature, 0, 0))) return RET_UAPKI_GENERAL_ERROR;
 
@@ -502,17 +608,28 @@ int augmentCms (
             if (is_target_a && !has_ts101733_attrs) {
                 SET_ERROR(RET_UAPKI_NOT_SUPPORTED);
             }
-            signer_indexes.push_back(i);
+            signer_values.push_back(ba_copy_with_alloc(signer_info.getSignature(), 0, 0));
+            if (!signer_values.back()) {
+                SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+            }
         }
     }
 
     //  T: a signature-time-stamp of the signature value (EN 319 122-1, 5.3)
-    for (const auto idx : signer_indexes) {
+    for (const auto& it : signer_values) {
+        size_t idx = 0;
         Pkcs7::SignedDataParser sdata_parser;
         Pkcs7::SignedDataParser::SignerInfo signer_info;
+        DO(find_signer(sba_current.get(), it, idx));
         DO(sdata_parser.parse(sba_current.get()));
         DO(sdata_parser.parseSignerInfo(idx, signer_info));
-        if (has_attr(signer_info.getUnsignedAttrs(), OID_PKCS9_TIMESTAMP_TOKEN)) continue;
+        if (has_attr(signer_info.getUnsignedAttrs(), OID_PKCS9_TIMESTAMP_TOKEN)) {
+            //  One that is not of this signature is not used when it is verified: a new one is added beside it
+            verify_options.validationType = Verify::VerifyOptions::ValidationType::STRUCT;
+            verify_options.verifySignerInfoIndex = (int)idx;
+            Verify::VerifySignedDoc verify_sdoc(libConfig, cerStore, crlStore, verify_options);
+            if (has_signature_timestamp(verify_sdoc, sba_current.get(), contentHasher, isDigest, idx)) continue;
+        }
 
         const AlgorithmIdentifier& aid_digest = signer_info.getDigestAlgorithm();
         const HashAlg hash_alg = hash_from_oid(aid_digest.algorithm.c_str());
@@ -522,11 +639,11 @@ int augmentCms (
             SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
         }
         DO(::hash(hash_alg, signer_info.getSignature(), &sba_hash));
-        DO(request_timestamp(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
-            aid_digest, sba_hash.get(), sba_token));
+        DO(request_timestamp_of_good_tsa(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
+            aid_digest, sba_hash.get(), sba_token, &ms_timestamp));
         DO(encode_attribute(OID_PKCS9_TIMESTAMP_TOKEN, sba_token.get(), encoded_attr));
         DO(rebuild_signed_data(sba_current.get(), VectorBA(), VectorBA(), idx, encoded_attr, sba_next));
-        (void)sba_current.set(sba_next.pop());
+        (void)sba_current.reset(sba_next.pop());
     }
 
     if (params.signatureFormat == SignatureFormat::CADES_T) {
@@ -534,11 +651,27 @@ int augmentCms (
         return RET_OK;
     }
 
+    for (const auto& it : signer_values) {
+        size_t idx = 0;
+        DO(find_signer(sba_current.get(), it, idx));
+        signer_indexes.push_back(idx);
+    }
+
     {   //  LT: the validation of the signature in its current state (EN 319 102-1, 4.3.4.4), then all the data
         //  used by it that the signature has not (EN 319 122-1, table 1, a - e, o - r)
         verify_options = params.verifyOptions;
         verify_options.validationType = Verify::VerifyOptions::ValidationType::FULL;
-        verify_options.verifySignerInfoIndex = params.signerInfoIndex;
+        verify_options.verifySignerInfoIndex = (params.signerInfoIndex >= 0) ? (int)signer_indexes[0] : -1;
+        //  options.revocationFreshness is counted from the time of the signature time-stamp added here: what is issued not
+        //  later than the freshness before it is obtained again (thisUpdate has whole seconds: with 0 also what is issued
+        //  in the second of the time-stamp)
+        if (params.hasRevocationFreshness && (ms_timestamp > 0)) {
+            verify_options.revocationMinThisUpdate = ms_timestamp - (uint64_t)params.revocationFreshness * 1000 + 1;
+        }
+        //  SIGN with options.revocationFreshness 0: what is issued before the time is obtained again
+        if ((params.msFreshnessTime > 0) && (params.revocationFreshness == 0)) {
+            verify_options.revocationMinThisUpdate = params.msFreshnessTime;
+        }
         Verify::VerifySignedDoc verify_sdoc(libConfig, cerStore, crlStore, verify_options);
         if (!verify_sdoc.isInitialized()) {
             SET_ERROR(RET_UAPKI_GENERAL_ERROR);
@@ -561,11 +694,20 @@ int augmentCms (
                     verify_options
                 ));
             }
-            all_valid &= verified_sinfo.isTotalValid();
+            //  B-LT is B-T with the validation data: a signature time-stamp that is used is needed
+            all_valid &= verified_sinfo.isTotalValid() && verified_sinfo.getSignatureTS().isUsable();
         }
         //  TOTAL-FAILED, or INDETERMINATE (e.g. no revocation data): not augmented
         if (!all_valid) {
             SET_ERROR(RET_UAPKI_NOT_ALLOWED);
+        }
+        //  SIGN with options.revocationFreshness: the data that goes to the signature meets the freshness
+        if (params.msFreshnessTime > 0) {
+            for (const auto idx : signer_indexes) {
+                if (!isRevocationDataFresh(verify_sdoc.verifiedSignerInfos[idx], params.msFreshnessTime, params.revocationFreshness)) {
+                    SET_ERROR(RET_UAPKI_CERT_STATUS_UNKNOWN);
+                }
+            }
         }
 
         //  What the signature has: in the SignedData and, for CAdES-A, in its attributes certificate-values and
@@ -584,7 +726,7 @@ int augmentCms (
         }
         for (const auto idx : signer_indexes) {
             Verify::VerifiedSignerInfo& verified_sinfo = verify_sdoc.verifiedSignerInfos[idx];
-            for (const auto& it : verified_sinfo.getCertChainItems()) {
+            for (const auto& it : verified_sinfo.getUsedChainItems()) {
                 //  The certificates, the trust anchor included (EN 319 122-1, table 1, d). CAdES-A: not the ones
                 //  the signature has in its time-stamp tokens
                 if (!is_target_a || (it->getDataSource() != CertValidator::DataSource::SIGNATURE)) {
@@ -704,17 +846,19 @@ int augmentCms (
             }
             DO(rebuild_signed_data(sba_current.get(), VectorBA(), VectorBA(), signer_indexes[0], vector<uint8_t>(), sba_next, token_attrs));
         }
-        (void)sba_current.set(sba_next.pop());
+        (void)sba_current.reset(sba_next.pop());
     }
 
     //  LTA, A: archive-time-stamp-v3 with ats-hash-index-v3 in its token (EN 319 122-1, 5.5.2, 5.5.3); it covers
     //  the earlier archive time-stamps too (re-archiving)
     if ((params.signatureFormat == SignatureFormat::CADES_B_LTA) || is_target_a) {
-        for (const auto idx : signer_indexes) {
+        for (const auto& it : signer_values) {
+            size_t idx = 0;
             ByteArray* ba_next = nullptr;
+            DO(find_signer(sba_current.get(), it, idx));
             ret = addArchiveTimeStamp(libConfig, cerStore, crlStore, sba_current.get(), idx,
                 Pkcs7::AtsV3::IndexType::EN_319_122, &ba_next);
-            (void)sba_current.set(ba_next);
+            (void)sba_current.reset(ba_next);
             DO(ret);
         }
     }
@@ -743,36 +887,30 @@ cleanup:
 }   //  end namespace UapkiNS
 
 
-static int parse_content (
-        JSON_Object* joSignature,
-        ContentHasher& contentHasher
+int UapkiNS::augmentParamsFromJson (
+        const LibraryConfig& config,
+        JSON_Object* joParams,
+        Doc::Augment::Params& params
 )
 {
-    int ret = RET_OK;
+    JSON_Object* jo_options = json_object_get_object(joParams, "options");
 
-    if (ParsonHelper::jsonObjectHasValue(joSignature, "content", JSONString)) {
-        DO(contentHasher.setContent(json_object_get_base64(joSignature, "content"), true));
-    }
-    else if (ParsonHelper::jsonObjectHasValue(joSignature, "file", JSONString)) {
-        DO(contentHasher.setContent(json_object_get_string(joSignature, "file")));
-    }
-    else if (
-        ParsonHelper::jsonObjectHasValue(joSignature, "ptr", JSONString) &&
-        ParsonHelper::jsonObjectHasValue(joSignature, "size", JSONNumber)
-    ) {
-        SmartBA sba_ptr;
-        (void)sba_ptr.set(json_object_get_hex(joSignature, "ptr"));
-        const uint8_t* ptr = ContentHasher::baToPtr(sba_ptr.get());
-        size_t size = 0;
-        if (!ptr || !ContentHasher::numberToSize(json_object_get_number(joSignature, "size"), size)) {
-            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-        }
-        DO(contentHasher.setContent(ptr, size));
+    params.signerInfoIndex = ParsonHelper::jsonObjectGetInt32(joParams, "signerInfoIndex", -1);
+    if (params.signerInfoIndex < 0) {
+        params.signerInfoIndex = -1;
     }
 
-cleanup:
-    return ret;
-}
+    //  The validation as VERIFY (FULL); revocationFreshness: the cached and stored revocation data not issued
+    //  within these seconds is obtained again (0 - always new), for a signature without revocation data
+    params.verifyOptions.onlyCrl = ParsonHelper::jsonObjectGetBoolean(jo_options, "onlyCrl", config.getValidationByCrl());
+    params.verifyOptions.checkCriticalExtensions = ParsonHelper::jsonObjectGetBoolean(jo_options, "checkCriticalExtensions", false);
+    params.verifyOptions.caRemovesExpiredCerts = ParsonHelper::jsonObjectGetBoolean(jo_options, "caRemovesExpiredCerts", false);
+    params.revocationFreshness = Doc::Verify::ValidationPolicy::REVOCATION_FRESHNESS_DEFAULT;
+    const int ret = revocationFreshnessFromJson(jo_options, params.hasRevocationFreshness, params.revocationFreshness);
+    if (ret != RET_OK) return ret;
+    params.verifyOptions.revocationMinThisUpdate = TimeUtil::mtimeNow() - (uint64_t)params.revocationFreshness * 1000;
+    return RET_OK;
+}   //  augmentParamsFromJson
 
 int uapki_augment_cms (
         Context& context,
@@ -783,7 +921,6 @@ int uapki_augment_cms (
     int ret = RET_OK;
     LibraryConfig* config = context.config();
     JSON_Object* jo_signature = json_object_get_object(joParams, "signature");
-    JSON_Object* jo_options = json_object_get_object(joParams, "options");
     SmartBA sba_signature, sba_augmented;
     ContentHasher content_hasher;
     Doc::Augment::Params params;
@@ -794,28 +931,10 @@ int uapki_augment_cms (
     if (!sba_signature.set(json_object_get_base64(jo_signature, "bytes"))) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
-    DO(parse_content(jo_signature, content_hasher));
+    DO(contentFromJson(jo_signature, "content", content_hasher));
 
     params.signatureFormat = signatureFormatFromString(ParsonHelper::jsonObjectGetString(joParams, "signatureFormat"));
-    params.signerInfoIndex = ParsonHelper::jsonObjectGetInt32(joParams, "signerInfoIndex", -1);
-    if (params.signerInfoIndex < 0) {
-        params.signerInfoIndex = -1;
-    }
-
-    //  The validation as VERIFY (FULL); revocationFreshness: the cached and stored revocation data not issued
-    //  within these minutes is obtained again (0 - always new), for a signature without revocation data
-    params.verifyOptions.onlyCrl = ParsonHelper::jsonObjectGetBoolean(jo_options, "onlyCrl", config->getValidationByCrl());
-    params.verifyOptions.checkCriticalExtensions = ParsonHelper::jsonObjectGetBoolean(jo_options, "checkCriticalExtensions", false);
-    params.verifyOptions.caRemovesExpiredCerts = ParsonHelper::jsonObjectGetBoolean(jo_options, "caRemovesExpiredCerts", false);
-    {
-        const uint32_t freshness = ParsonHelper::jsonObjectGetUint32(
-            jo_options, "revocationFreshness", Doc::Augment::REVOCATION_FRESHNESS_MAX
-        );
-        if (freshness > Doc::Augment::REVOCATION_FRESHNESS_MAX) {
-            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-        }
-        params.verifyOptions.revocationMinThisUpdate = TimeUtil::mtimeNow() - (uint64_t)freshness * 60000;
-    }
+    DO(augmentParamsFromJson(*config, joParams, params));
 
     ret = Doc::Augment::augmentCms(
         config,

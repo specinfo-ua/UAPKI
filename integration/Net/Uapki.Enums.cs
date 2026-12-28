@@ -43,7 +43,12 @@ public partial class Uapki
         /// <summary>ETSI EN 319 122-1: the validation data in SignedData</summary>
         CAdES_B_LT,
         /// <summary>ETSI EN 319 122-1: CAdES-B-LT with archive-time-stamp-v3</summary>
-        CAdES_B_LTA
+        CAdES_B_LTA,
+        /// <summary>ETSI EN 319 132-1: a signature of an XML document (SignXades)</summary>
+        XAdES_B_B,
+        XAdES_B_T,
+        XAdES_B_LT,
+        XAdES_B_LTA
     }
 
     public enum KeyUsage
@@ -61,11 +66,56 @@ public partial class Uapki
         CREATE = 2
     }
 
+    //  The confirmation a key needs before each of its operations ("presence" of KEYS, SELECT_KEY and KEY_STATE).
+    //  Button: the button of the token has to be held while the key signs; ButtonEach: a new press for every
+    //  operation; Confirm: a confirmation is needed, the token does not tell how
+    public enum KeyPresence
+    {
+        None,
+        Confirm,
+        Button,
+        ButtonEach
+    }
+
     public enum KeyAlgo
     {
         Dstu4145,
         Ecdsa,
         Rsa,
+        //  ML-DSA (FIPS 204), SLH-DSA (FIPS 205): the parameter set is a part of the algorithm, the key has no parameter
+        MlDsa44,
+        MlDsa65,
+        MlDsa87,
+        SlhDsaSha2_128s,
+        SlhDsaSha2_128f,
+        SlhDsaSha2_192s,
+        SlhDsaSha2_192f,
+        SlhDsaSha2_256s,
+        SlhDsaSha2_256f,
+        SlhDsaShake_128s,
+        SlhDsaShake_128f,
+        SlhDsaShake_192s,
+        SlhDsaShake_192f,
+        SlhDsaShake_256s,
+        SlhDsaShake_256f,
+        //  The key of SM2 is on its own curve, KeyParameter.Sm2
+        Sm2,
+        //  EdDSA (RFC 8410), DSTU 9212 "Vershyna": signature keys, without a parameter
+        Ed25519,
+        Ed448,
+        Dstu9212_128_64,
+        Dstu9212_256_128,
+        Dstu9212_384_192,
+        Dstu9212_512_256,
+        //  X25519, X448 (RFC 8410): key agreement; ML-KEM (FIPS 203), DSTU 8961 "Skelya": key encapsulation
+        X25519,
+        X448,
+        MlKem512,
+        MlKem768,
+        MlKem1024,
+        Dstu8961_256_128,
+        Dstu8961_384_192,
+        Dstu8961_512_256,
         Unsupported = 100
     }
 
@@ -84,7 +134,11 @@ public partial class Uapki
         RSA2048,
         RSA3072,
         RSA4096,
-        Unsupported = 100
+        //  The curve of SM2
+        Sm2,
+        Unsupported = 100,
+        //  The key algorithm has no parameter (ML-DSA, SLH-DSA, EdDSA, DSTU 9212, ...)
+        None = 101
     }
 
     public enum SignAlgo
@@ -104,6 +158,39 @@ public partial class Uapki
         RsaPkcs_Sha384,
         RsaPkcs_Sha512,
         RsaPss,
+        MlDsa44,
+        MlDsa65,
+        MlDsa87,
+        SlhDsaSha2_128s,
+        SlhDsaSha2_128f,
+        SlhDsaSha2_192s,
+        SlhDsaSha2_192f,
+        SlhDsaSha2_256s,
+        SlhDsaSha2_256f,
+        SlhDsaShake_128s,
+        SlhDsaShake_128f,
+        SlhDsaShake_192s,
+        SlhDsaShake_192f,
+        SlhDsaShake_256s,
+        SlhDsaShake_256f,
+        Ecdsa_Sha3_224,
+        Ecdsa_Sha3_256,
+        Ecdsa_Sha3_384,
+        Ecdsa_Sha3_512,
+        RsaPkcs_Sha512_224,
+        RsaPkcs_Sha512_256,
+        RsaPkcs_Sha3_224,
+        RsaPkcs_Sha3_256,
+        RsaPkcs_Sha3_384,
+        RsaPkcs_Sha3_512,
+        RsaPkcs_Sm3,
+        Sm2_Sm3,
+        Ed25519,
+        Ed448,
+        Dstu9212_128_64,
+        Dstu9212_256_128,
+        Dstu9212_384_192,
+        Dstu9212_512_256,
         Unsupported = 100
     }
 
@@ -122,6 +209,12 @@ public partial class Uapki
         Sha3_256,
         Sha3_384,
         Sha3_512,
+        //  SHAKE as a hash of a fixed length (RFC 8702): 256 bits of SHAKE128, 512 bits of SHAKE256
+        Shake128,
+        Shake256,
+        Sha512_224,
+        Sha512_256,
+        Sm3,
         Unsupported = 100
     }
 }

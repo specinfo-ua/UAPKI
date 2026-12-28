@@ -30,10 +30,11 @@ package com.specinfosystems.uapki;
 /**
  * Доданий сертифікат (результат методу ADD_CERT)
  *
- * @param certId   ідентифікатор сертифіката
- * @param isUnique сертифікат раніше був відсутній у кеші
+ * @param errorCode 0 - додано; інакше сертифікат не додано і certId порожній
+ * @param certId    ідентифікатор сертифіката
+ * @param isUnique  сертифіката раніше не було
  */
-public record AddedCert(String certId, boolean isUnique) {
+public record AddedCert(int errorCode, String certId, boolean isUnique) {
 
     public AddedCert {
         certId = Util.str(certId);

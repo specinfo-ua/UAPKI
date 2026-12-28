@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -34,6 +34,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+//  The key wrap modes for a key of any length: AES - KW (NIST SP 800-38F, RFC 3394; a multiple of 8 bytes) and
+//  with padding KWP (RFC 5649), DSTU 7624 - the mode KW of the standard. They need no initialization vector and check
+//  the integrity of the wrapped key, the parameters of the algorithm are absent. The national wraps of the envelope
+//  (OID_DSTU7624_WRAP, OID_GOST28147_WRAP) are other algorithms, for a key of 256 bits only
+bool key_wrap_is_kw (const char* oid);
+//  baKek - of the length iso15946_kek_size(oid); wrap - wrap the key baIn, otherwise unwrap it
+int key_wrap_kw (const char* oid, const bool wrap, const ByteArray* baKek, const ByteArray* baIn, ByteArray** baOut);
 
 int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
         const char* oidDhKdf, const char* oidWrapAlgo,

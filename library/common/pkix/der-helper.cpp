@@ -26,6 +26,8 @@
  */
 
 #include "der-helper.h"
+#include "uapki-errors.h"
+#include "uapkic-errors.h"
 
 
 using namespace std;
@@ -51,7 +53,7 @@ bool read (
         n = 0;
         for (size_t i = 0; i < cnt; i++) n = (n << 8) | p[pos++];
     }
-    if (pos + n > len) return false;
+    if (n > len - pos) return false;
     lenHeader = pos;
     lenBody = n;
     return true;
@@ -62,17 +64,26 @@ vector<uint8_t> wrap (
         const vector<uint8_t>& body
 )
 {
+    vector<uint8_t> rv = header(tag, body.size());
+    rv.insert(rv.end(), body.begin(), body.end());
+    return rv;
+}
+
+vector<uint8_t> header (
+        const uint8_t tag,
+        const size_t lenBody
+)
+{
     vector<uint8_t> rv = { tag };
-    if (body.size() < 0x80) {
-        rv.push_back((uint8_t)body.size());
+    if (lenBody < 0x80) {
+        rv.push_back((uint8_t)lenBody);
     }
     else {
         vector<uint8_t> n;
-        for (size_t l = body.size(); l > 0; l >>= 8) n.insert(n.begin(), (uint8_t)(l & 0xFF));
+        for (size_t l = lenBody; l > 0; l >>= 8) n.insert(n.begin(), (uint8_t)(l & 0xFF));
         rv.push_back((uint8_t)(0x80 | n.size()));
         rv.insert(rv.end(), n.begin(), n.end());
     }
-    rv.insert(rv.end(), body.begin(), body.end());
     return rv;
 }
 
@@ -134,16 +145,65 @@ bool childrenBer (
         vector<vector<uint8_t>>& children
 )
 {
+    vector<Element> elements;
+    if (!childrenBer(p, len, elements)) return false;
+    for (const auto& it : elements) {
+        children.push_back(vector<uint8_t>(it.ptr, it.ptr + it.lenTotal));
+    }
+    return true;
+}
+
+bool childrenBer (
+        const uint8_t* p,
+        const size_t len,
+        vector<Element>& children
+)
+{
     size_t lh = 0, lb = 0, lt = 0;
     if (!read_ber(p, len, 0, lh, lb, lt)) return false;
     size_t pos = lh;
     while (pos < lh + lb) {
-        size_t clh = 0, clb = 0, clt = 0;
-        if (!read_ber(p + pos, lh + lb - pos, 1, clh, clb, clt)) return false;
-        children.push_back(vector<uint8_t>(p + pos, p + pos + clt));
-        pos += clt;
+        Element child;
+        child.ptr = p + pos;
+        if (!read_ber(child.ptr, lh + lb - pos, 1, child.lenHeader, child.lenBody, child.lenTotal)) return false;
+        children.push_back(child);
+        pos += child.lenTotal;
     }
-    return (pos == lh + lb);
+    return true;
+}
+
+static int portions_ber (
+        const uint8_t* p,
+        const size_t len,
+        const size_t depth,
+        const function<int(const uint8_t*, const size_t)>& portion
+)
+{
+    size_t lh = 0, lb = 0, lt = 0;
+    if (!read_ber(p, len, depth, lh, lb, lt)) return RET_UAPKI_INVALID_STRUCT;
+    if (!(p[0] & 0x20)) return portion(p + lh, lb);
+
+    //  The segments are OCTET STRING, each of them is primitive or constructed too
+    size_t pos = lh;
+    while (pos < lh + lb) {
+        size_t slh = 0, slb = 0, slt = 0;
+        if (
+            !read_ber(p + pos, lh + lb - pos, depth + 1, slh, slb, slt) ||
+            ((p[pos] & ~0x20) != 0x04)
+        ) return RET_UAPKI_INVALID_STRUCT;
+        const int ret = portions_ber(p + pos, slt, depth + 1, portion);
+        if (ret != RET_OK) return ret;
+        pos += slt;
+    }
+    return RET_OK;
+}
+
+int portionsBer (
+        const Element& octetString,
+        const function<int(const uint8_t*, const size_t)>& portion
+)
+{
+    return portions_ber(octetString.ptr, octetString.lenTotal, 0, portion);
 }
 
 

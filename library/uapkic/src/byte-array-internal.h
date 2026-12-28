@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -83,12 +83,9 @@ int ba_to_uint64_with_alloc(const ByteArray *ba, uint64_t **buf, size_t *buf_len
  * @return код помилки
  */
 int ba_to_uint32(const ByteArray *ba, uint32_t *buf, size_t buf_len);
-int ba_from_uint32(const uint32_t *buf, size_t buf_len, ByteArray *ba);
 ByteArray *ba_alloc_from_uint32(const uint32_t *buf, size_t buf_len);
 int ba_to_uint64(const ByteArray *ba, uint64_t *buf, size_t buf_len);
-int ba_from_uint64(const uint64_t *buf, size_t buf_len, ByteArray *ba);
 int ba_to_uint64(const ByteArray *ba, uint64_t *buf, size_t buf_len);
-int ba_trim_leading_zeros(ByteArray *ba);
 int ba_truncate(ByteArray *a, size_t bit_len);
 bool ba_is_zero(const ByteArray *a);
 

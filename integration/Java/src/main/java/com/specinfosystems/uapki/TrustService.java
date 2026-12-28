@@ -31,12 +31,14 @@ import java.util.List;
 
 /**
  * Послуга довірчого списку, сертифікатом якої є сертифікат: type - частина ідентифікатора типу після "/Svctype/"
- * ("CA/QC", "TSA/QTST", "Certstatus/OCSP/QC"...); statuses - перший поточний, далі попередні
+ * ("CA/QC", "TSA/QTST", "Certstatus/OCSP/QC"...); tspId - реєстраційний ідентифікатор надавача (ETSI TS 119 612, 5.4.2):
+ * "NTRUA-36865753"; statuses - перший поточний, далі попередні
  */
 public record TrustService(
         String listId,
         String type,
         String tspName,
+        String tspId,
         String serviceName,
         boolean forESignatures,
         boolean forESeals,

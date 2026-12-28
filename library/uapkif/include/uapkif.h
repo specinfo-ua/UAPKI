@@ -369,7 +369,7 @@ UAPKIF_EXPORT int uapkif_init(const char** version);
 /**
  * Повертає версію бібліотеки
  *
- * @return адреса константного рядка з версією бібліотеки, наприклад "3.0.0-dev"
+ * @return адреса константного рядка з версією бібліотеки, наприклад "3.0.0-rc.1"
  */
 UAPKIF_EXPORT const char* uapkif_version(void);
 

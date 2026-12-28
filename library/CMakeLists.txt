@@ -9,13 +9,25 @@ set(GLOBAL_PRODUCT_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
 set(GLOBAL_PRODUCT_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
 set(GLOBAL_PRODUCT_VERSION_TWEAK "${PROJECT_VERSION_TWEAK}")
 
-#  Suffix of version strings for uapki, uapkic, uapkif ("-dev" for development builds, empty for release)
-set(UAPKI_VERSION_SUFFIX "-dev")
+#  Suffix of version strings for uapki, uapkic, uapkif ("-dev" for development builds, "-rc.1" for a release candidate,
+#  empty for release)
+set(UAPKI_VERSION_SUFFIX "-rc.1")
 
 file(MAKE_DIRECTORY build)
 file(MAKE_DIRECTORY build/out)
 
 include(CheckCCompilerFlag)
+
+#  Tests only: AddressSanitizer and UndefinedBehaviorSanitizer in every library and program. Undefined behaviour
+#  stops the program, so a test run under it fails (see .github/workflows/native-test.yml)
+option(UAPKI_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (for tests)" OFF)
+if(UAPKI_SANITIZE)
+    set(UAPKI_SANITIZE_FLAGS "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${UAPKI_SANITIZE_FLAGS}")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${UAPKI_SANITIZE_FLAGS}")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address,undefined")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined")
+endif()
 
 string(REGEX MATCH "Clang" CMAKE_COMPILER_IS_CLANG "${CMAKE_C_COMPILER_ID}")
 string(REGEX MATCH "GNU" CMAKE_COMPILER_IS_GNU "${CMAKE_C_COMPILER_ID}")
@@ -195,8 +207,9 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   if(IS_DIRECTORY ${PROJECT_SOURCE_DIR}/cm-pkcs11)
     add_subdirectory (cm-pkcs11)
   endif()
-  if((IS_DIRECTORY ${PROJECT_SOURCE_DIR}/hostapp) AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Android"))
-    add_subdirectory (hostapp)
+  #  The archives of the library have the native messaging host too
+  if((IS_DIRECTORY ${PROJECT_SOURCE_DIR}/../apps/hostapp) AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Android"))
+    add_subdirectory (../apps/hostapp hostapp)
   endif()
   if(IS_DIRECTORY ${PROJECT_SOURCE_DIR}/test)
     add_subdirectory (test)
@@ -206,6 +219,6 @@ else()
   add_subdirectory (uapkif)
   add_subdirectory (uapki)
   add_subdirectory (cm-pkcs12)
-  #cm-pkcs11, hostapp and test are not applicable
+  #cm-pkcs11 and test are not applicable
   add_subdirectory (wasm)
 endif()

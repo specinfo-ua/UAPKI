@@ -35,6 +35,10 @@
 #include "uapki-ns.h"
 
 
+//  One request holds the mutex of the generator: the length is limited so that other threads do not wait long
+static const uint32_t MAX_LENGTH = 1024 * 1024;
+
+
 int uapki_random_bytes (UapkiNS::Context& context, JSON_Object* joParams, JSON_Object* joResult)
 {
     (void)context;
@@ -42,7 +46,7 @@ int uapki_random_bytes (UapkiNS::Context& context, JSON_Object* joParams, JSON_O
     UapkiNS::SmartBA sba_random;
     const uint32_t len = ParsonHelper::jsonObjectGetUint32(joParams, "length", 0);
 
-    if (len == 0) {
+    if ((len == 0) || (len > MAX_LENGTH)) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 

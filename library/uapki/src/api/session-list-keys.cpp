@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -96,6 +96,13 @@ int uapki_session_list_keys (Context& context, JSON_Object* joParams, JSON_Objec
         DO_JSON(json_object_copy_string(jo_dstkeyinfo, jo_srckeyinfo, "parameterId"));
         DO_JSON(json_object_copy_string(jo_dstkeyinfo, jo_srckeyinfo, "label"));
         DO_JSON(json_object_copy_string(jo_dstkeyinfo, jo_srckeyinfo, "application"));
+        if (json_object_get_string(jo_srckeyinfo, "presence")) {
+            //  The key is confirmed before each operation (the button of the token)
+            DO_JSON(json_object_set_string(jo_dstkeyinfo, "presence", json_object_get_string(jo_srckeyinfo, "presence")));
+        }
+        if (json_object_get_string(jo_srckeyinfo, "pivSlot")) {
+            DO_JSON(json_object_set_string(jo_dstkeyinfo, "pivSlot", json_object_get_string(jo_srckeyinfo, "pivSlot")));
+        }
         DO_JSON(json_object_set_value(jo_dstkeyinfo, "signAlgo", json_value_init_array()));
         DO_JSON(json_array_copy_all_items(json_object_get_array(jo_dstkeyinfo, "signAlgo"), json_object_get_array(jo_srckeyinfo, "signAlgo")));
         if (json_object_get_string_len(jo_srckeyinfo, "publicKey") > 0) {

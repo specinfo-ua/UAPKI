@@ -31,6 +31,8 @@ package com.specinfosystems.uapki;
  * Параметри методу INIT
  */
 public class Config {
+    private String configFile;
+    private Boolean skipSelfTest;
     private CmProvidersParams cmProviders;
     private CertCacheParams certCache;
     private CrlCacheParams crlCache;
@@ -44,6 +46,16 @@ public class Config {
     private Integer timeStampOrderTolerance;
     /** OCSP-відповідач, сертифікат якого видано не ключем ЦСК, визнається за довірчим списком (RFC 6960, 4.2.2.2, 1); null - true */
     private Boolean trustListOcspResponders;
+    /** Політика перевірок "FULL-ETSI" (verifyEtsi...), для яких її не задано; null - "UkraineDefault" */
+    private ValidationPolicy validationPolicy;
+
+    /** JSON-файл з параметрами методу INIT: тоді всі вони, крім skipSelfTest, беруться з файлу */
+    public String getConfigFile() { return configFile; }
+    public Config setConfigFile(String configFile) { this.configFile = configFile; return this; }
+
+    /** Не виконувати самотестування алгоритмів під час INIT (його виконає {@link Uapki#selfTest}) */
+    public Boolean getSkipSelfTest() { return skipSelfTest; }
+    public Config setSkipSelfTest(Boolean skipSelfTest) { this.skipSelfTest = skipSelfTest; return this; }
 
     public CmProvidersParams getCmProviders() { return cmProviders; }
     public Config setCmProviders(CmProvidersParams cmProviders) { this.cmProviders = cmProviders; return this; }
@@ -77,4 +89,7 @@ public class Config {
 
     public Boolean getTrustListOcspResponders() { return trustListOcspResponders; }
     public Config setTrustListOcspResponders(Boolean trustListOcspResponders) { this.trustListOcspResponders = trustListOcspResponders; return this; }
+
+    public ValidationPolicy getValidationPolicy() { return validationPolicy; }
+    public Config setValidationPolicy(ValidationPolicy validationPolicy) { this.validationPolicy = validationPolicy; return this; }
 }

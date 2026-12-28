@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -30,13 +30,12 @@
 
 #include <string.h>
 
-#include "gost28147.h"
+#include "gost28147-internal.h"
+#include "self-test-internal.h"
 #include "gost34311.h"
 #include "byte-array-internal.h"
 #include "byte-utils-internal.h"
 #include "macros-internal.h"
-
-void base_cycle32(Gost28147Ctx *ctx, uint32_t src[8], const uint32_t k[32]);
 
 /** Контекст вироблення геш-вектора. */
 
@@ -270,6 +269,10 @@ cleanup:
 
 Gost34311Ctx *gost34311_alloc(Gost28147SboxId sbox_id, const ByteArray *sync)
 {
+    if (self_test_require(SELF_TEST_ID_GOST34311) != RET_OK) {
+        return NULL;
+    }
+
     Gost34311Ctx *ctx = NULL;
     int ret = RET_OK;
     
@@ -282,33 +285,6 @@ Gost34311Ctx *gost34311_alloc(Gost28147SboxId sbox_id, const ByteArray *sync)
     else {
         memset(ctx->sync, 0, sizeof(ctx->sync));
     }
-
-    reset(ctx);
-
-cleanup:
-
-    if (ret != RET_OK) {
-        gost34311_free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
-Gost34311Ctx *gost34311_alloc_user_sbox(const ByteArray *sbox, const ByteArray *sync)
-{
-    Gost28147Ctx *gost28147_ctx = NULL;
-    Gost34311Ctx *ctx = NULL;
-    int ret = RET_OK;
-
-    CHECK_PARAM(sync != NULL);
-    CHECK_PARAM(sync->len == 32);
-
-    CALLOC_CHECKED(ctx, sizeof(Gost34311Ctx));
-    CHECK_NOT_NULL(gost28147_ctx = gost28147_alloc_user_sbox(sbox));
-
-    ctx->gost = gost28147_ctx;
-    DO(ba_to_uint8(sync, ctx->sync, sizeof(ctx->sync)));
 
     reset(ctx);
 
@@ -433,50 +409,4 @@ size_t gost34311_get_block_size(const Gost34311Ctx* ctx)
     return 32;
 }
 
-int gost34311_self_test(void)
-{
-    // ГОСТ 34.311-95. А.3.1, А.3.2
-    static const uint8_t M1[] = {
-        0x54, 0x68, 0x69, 0x73, 0x20, 0x69, 0x73, 0x20, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x2c,
-        0x20, 0x6c, 0x65, 0x6e, 0x67, 0x74, 0x68, 0x3d, 0x33, 0x32, 0x20, 0x62, 0x79, 0x74, 0x65, 0x73 };
-    static const uint8_t H1[] = {
-        0xb1, 0xc4, 0x66, 0xd3, 0x75, 0x19, 0xb8, 0x2e, 0x83, 0x19, 0x81, 0x9f, 0xf3, 0x25, 0x95, 0xe0,
-        0x47, 0xa2, 0x8c, 0xb6, 0xf8, 0x3e, 0xff, 0x1c, 0x69, 0x16, 0xa8, 0x15, 0xa6, 0x37, 0xff, 0xfa };
-    static const uint8_t M2[] = {
-        0x53, 0x75, 0x70, 0x70, 0x6f, 0x73, 0x65, 0x20, 0x74, 0x68, 0x65, 0x20, 0x6f, 0x72, 0x69, 0x67,
-        0x69, 0x6e, 0x61, 0x6c, 0x20, 0x6d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x20, 0x68, 0x61, 0x73,
-        0x20, 0x6c, 0x65, 0x6e, 0x67, 0x74, 0x68, 0x20, 0x3d, 0x20, 0x35, 0x30, 0x20, 0x62, 0x79, 0x74,
-        0x65, 0x73 };
-    static const uint8_t H2[] = {
-        0x47, 0x1a, 0xba, 0x57, 0xa6, 0x0a, 0x77, 0x0d, 0x3a, 0x76, 0x13, 0x06, 0x35, 0xc1, 0xfb, 0xea,
-        0x4e, 0xf1, 0x4d, 0xe5, 0x1f, 0x78, 0xb4, 0xae, 0x57, 0xdd, 0x89, 0x3b, 0x62, 0xf5, 0x52, 0x08 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) };
-
-    int ret = RET_OK;
-    Gost34311Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = gost34311_alloc(GOST28147_SBOX_ID_11, NULL));
-    DO(gost34311_update(ctx, &ba_M1));
-    DO(gost34311_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(gost34311_update(ctx, &ba_M2));
-    DO(gost34311_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    gost34311_free(ctx);
-    ba_free(H);
-    return ret;
-}
+#include "self-test/gost34311.inc"

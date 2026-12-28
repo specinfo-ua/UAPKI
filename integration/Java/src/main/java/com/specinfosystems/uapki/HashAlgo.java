@@ -44,6 +44,12 @@ public enum HashAlgo {
     SHA3_256("2.16.840.1.101.3.4.2.8"),
     SHA3_384("2.16.840.1.101.3.4.2.9"),
     SHA3_512("2.16.840.1.101.3.4.2.10"),
+    //  SHAKE as a hash of a fixed length (RFC 8702): 256 bits of SHAKE128, 512 bits of SHAKE256
+    SHAKE128("2.16.840.1.101.3.4.2.11"),
+    SHAKE256("2.16.840.1.101.3.4.2.12"),
+    SHA512_224("2.16.840.1.101.3.4.2.5"),
+    SHA512_256("2.16.840.1.101.3.4.2.6"),
+    SM3("1.2.156.10197.1.401"),
     UNSUPPORTED(null);
 
     private final String oid;
@@ -58,7 +64,7 @@ public enum HashAlgo {
      */
     public String oid() {
         if (oid == null)
-            throw new UapkiException("Непідтримуваний алгоритм гешування");
+            throw new UapkiException(0x100E, "UNSUPPORTED_ALG");
         return oid;
     }
 

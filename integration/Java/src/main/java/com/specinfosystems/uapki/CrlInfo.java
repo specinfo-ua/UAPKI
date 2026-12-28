@@ -35,6 +35,8 @@ import java.util.List;
 
 /**
  * Інформація про СВС (методи CRL_INFO, LIST_CRLS)
+ *
+ * @param distributionPoints адреси повного СВС
  */
 public record CrlInfo(
         String crlId,
@@ -46,33 +48,31 @@ public record CrlInfo(
         @SerializedName("crlNumber") String crlNumberRaw,
         @SerializedName("deltaCrlIndicator") String deltaCrlIndicatorRaw,
         List<RevokedCertInfo> revokedCerts,
+        List<String> distributionPoints,
         @SerializedName("freshestCRL") List<String> freshestCrl) {
 
     public CrlInfo {
         crlId = Util.str(crlId);
-        thisUpdateRaw = Util.str(thisUpdateRaw);
-        nextUpdateRaw = Util.str(nextUpdateRaw);
         authorityKeyId = Util.str(authorityKeyId);
-        crlNumberRaw = Util.str(crlNumberRaw);
     }
 
     public Instant thisUpdate() {
-        return Uapki.convertUtcTimeToInstant(thisUpdateRaw);
+        return Util.time(thisUpdateRaw);
     }
 
     public Instant nextUpdate() {
-        return Uapki.convertUtcTimeToInstant(nextUpdateRaw);
+        return Util.time(nextUpdateRaw);
     }
 
     /**
-     * @return номер СВС (з hex-рядка)
+     * @return номер СВС (з hex-рядка) або null
      */
     public BigInteger crlNumber() {
-        return new BigInteger(crlNumberRaw, 16);
+        return Util.number(crlNumberRaw);
     }
 
     public BigInteger deltaCrlIndicator() {
-        return deltaCrlIndicatorRaw == null ? null : new BigInteger(deltaCrlIndicatorRaw, 16);
+        return Util.number(deltaCrlIndicatorRaw);
     }
 
     /**

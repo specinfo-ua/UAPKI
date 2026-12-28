@@ -39,7 +39,7 @@
       "parameters": {
         "provider": "PKCS12" // Обов'язкове (ідентифікатор провайдера зі списку що повертає метод PROVIDERS)
       },
-      "skip": false
+      "expectedError": "UNSUPPORTED_CMAPI" // файлове сховище переліку носіїв не має
     },
     {
       "comment": "Отримання переліку носіїв ключів для заданого провайдера та їх властивостей",
@@ -48,7 +48,7 @@
         "provider": "PKCS12", // Опціональне, по замовчанню PKCS12
         "storage": "storage-id" // Для PKCS12-provider обов'язкове, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
       },
-      "skip": false
+      "expectedError": "UNSUPPORTED_CMAPI" // для файлового сховища - метод OPEN
     },
     {
       "comment": "Створення нового сховища ключів (OPENSSL сумісний варіант)",

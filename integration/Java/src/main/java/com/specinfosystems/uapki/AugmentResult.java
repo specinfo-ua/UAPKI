@@ -27,21 +27,37 @@
 
 package com.specinfosystems.uapki;
 
+import com.google.gson.annotations.SerializedName;
+
+import java.time.Instant;
 import java.util.List;
 
 /**
- * Результат методу AUGMENT_CMS: розширений підпис (null, якщо не розширено) і результат перевірки розширюваних
- * підписів (для CAdES-B-LT і CAdES-B-LTA); errorCode - код помилки бібліотеки (NOT_ALLOWED, якщо перевірка не дала
- * TOTAL-VALID)
+ * Результат методів AUGMENT_CMS і AUGMENT_XADES: розширений підпис (null, якщо не розширено) і результат перевірки
+ * розширюваних підписів (для форматів B-LT і B-LTA)
+ *
+ * @param signatureTimeStampRaw додана позначка часу від підпису
+ * @param archiveTimeStampRaw   додана архівна позначка часу
+ * @param warnings              зауваження, напр. СВС OCSP-відповідача не вкладено (обмеження розміру)
+ * @param errorCode             код помилки бібліотеки (NOT_ALLOWED, якщо перевірка не дала TOTAL-VALID)
  */
 public record AugmentResult(
         byte[] bytes,
         List<SignatureData> signatureInfos,
-        //  Зауваження, напр. СВС OCSP-відповідача не вкладено (обмеження розміру)
+        @SerializedName("signatureTimeStamp") String signatureTimeStampRaw,
+        @SerializedName("archiveTimeStamp") String archiveTimeStampRaw,
         List<String> warnings,
         int errorCode) {
 
+    public Instant signatureTimeStamp() {
+        return Util.time(signatureTimeStampRaw);
+    }
+
+    public Instant archiveTimeStamp() {
+        return Util.time(archiveTimeStampRaw);
+    }
+
     AugmentResult withErrorCode(int code) {
-        return new AugmentResult(bytes, signatureInfos, warnings, code);
+        return new AugmentResult(bytes, signatureInfos, signatureTimeStampRaw, archiveTimeStampRaw, warnings, code);
     }
 }

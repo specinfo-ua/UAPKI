@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -40,8 +40,6 @@ UAPKIC_EXPORT int make_pkcs7_padding(const ByteArray *data, uint8_t block_len, B
 UAPKIC_EXPORT int make_pkcs7_unpadding(const ByteArray *data_with_padding, ByteArray **data_without_padding);
 
 UAPKIC_EXPORT int make_iso_7816_4_padding(const ByteArray *data, uint8_t block_len, ByteArray **data_with_padding);
-
-UAPKIC_EXPORT int make_iso_7816_4_unpadding(const ByteArray *data_with_padding, ByteArray **data_without_padding);
 
 #ifdef __cplusplus
 }

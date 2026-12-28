@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -77,10 +77,42 @@ static HashAlg hash_from_oid_dhkdf (const char* oid, bool* withCofactor)
     return iso15946_hash_from_oid_dhkdf(oid, withCofactor);
 }
 
-static bool is_aes_wrap (const char* oidWrapAlgo)
+static bool is_aes_kwp (const char* oid)
 {
-    return oid_is_equal(OID_AES128_WRAP, oidWrapAlgo) || oid_is_equal(OID_AES192_WRAP, oidWrapAlgo)
-        || oid_is_equal(OID_AES256_WRAP, oidWrapAlgo);
+    return oid_is_equal(OID_AES128_WRAP_PAD, oid) || oid_is_equal(OID_AES192_WRAP_PAD, oid) || oid_is_equal(OID_AES256_WRAP_PAD, oid);
+}
+
+bool key_wrap_is_kw (const char* oid)
+{
+    return (iso15946_kek_size(oid) > 0) && !oid_is_equal(OID_DSTU7624_WRAP, oid) && !oid_is_equal(OID_GOST28147_WRAP, oid);
+}
+
+int key_wrap_kw (const char* oid, const bool wrap, const ByteArray* baKek, const ByteArray* baIn, ByteArray** baOut)
+{
+    int ret = RET_OK;
+    AesCtx* aes = NULL;
+    Dstu7624Ctx* dstu7624 = NULL;
+
+    if (!key_wrap_is_kw(oid)) {
+        SET_ERROR(RET_CM_UNSUPPORTED_CIPHER_ALG);
+    }
+
+    if (oid_is_parent(OID_DSTU7624_KW, oid)) {
+        //  The block is as long as the key: 128, 256 or 512 bits
+        CHECK_NOT_NULL(dstu7624 = dstu7624_alloc(DSTU7624_SBOX_1));
+        DO(dstu7624_init_kw(dstu7624, baKek, ba_get_len(baKek)));
+        DO(wrap ? dstu7624_encrypt(dstu7624, baIn, baOut) : dstu7624_decrypt(dstu7624, baIn, baOut));
+    }
+    else {
+        CHECK_NOT_NULL(aes = aes_alloc());
+        DO(is_aes_kwp(oid) ? aes_init_wrap_pad(aes, baKek) : aes_init_wrap(aes, baKek, NULL));
+        DO(wrap ? aes_encrypt(aes, baIn, baOut) : aes_decrypt(aes, baIn, baOut));
+    }
+
+cleanup:
+    aes_free(aes);
+    dstu7624_free(dstu7624);
+    return ret;
 }
 
 int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
@@ -97,7 +129,6 @@ int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
     ByteArray* ba_kek = NULL;
     ByteArray* ba_dke = NULL;
     ByteArray* ba_sbox = NULL;
-    AesCtx* aes = NULL;
 
     CHECK_PARAM(baPrivateKeyInfo != NULL);
     CHECK_PARAM(oidDhKdf != NULL);
@@ -115,9 +146,7 @@ int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
     }
 
     //  Check oid-key-wrap
-    if (!oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo)
-    &&  !oid_is_equal(OID_GOST28147_WRAP, oidWrapAlgo)
-    &&  !is_aes_wrap(oidWrapAlgo)) {
+    if (iso15946_kek_size(oidWrapAlgo) == 0) {
         SET_ERROR(RET_CM_UNSUPPORTED_CIPHER_ALG);
     }
 
@@ -141,21 +170,16 @@ int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
             DO(drbg_random(ba_salts[i]));
         }
 
-        DO(iso15946_generate_secretc(hash_algo, oidWrapAlgo, isStaticKey ? ba_salts[i] : NULL, ba_commonsecret, &ba_kek));
+        DO(iso15946_generate_secretc(oidDhKdf, oidWrapAlgo, isStaticKey ? ba_salts[i] : NULL, ba_commonsecret, &ba_kek));
         DEBUG_OUTCON( printf("key_wrap_dstu(), ba_kek: ");ba_print(stdout, ba_kek); )
-        ba_free(ba_commonsecret);
+        ba_free_private(ba_commonsecret);
         ba_commonsecret = NULL;
 
         if (oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo)) {
             DO(key_wrap_dstu7624(ba_kek, baSessionKeys[i], &ba_wrappedkeys[i]));
         }
-        else if (is_aes_wrap(oidWrapAlgo)) {
-            //  AES Key Wrap (RFC 3394) with the default initial value
-            CHECK_NOT_NULL(aes = aes_alloc());
-            DO(aes_init_wrap(aes, ba_kek, NULL));
-            DO(aes_encrypt(aes, baSessionKeys[i], &ba_wrappedkeys[i]));
-            aes_free(aes);
-            aes = NULL;
+        else if (key_wrap_is_kw(oidWrapAlgo)) {
+            DO(key_wrap_kw(oidWrapAlgo, true, ba_kek, baSessionKeys[i], &ba_wrappedkeys[i]));
         }
         else {
             DO(spki_get_dstu_dke(baSpkis[i], &ba_dke));
@@ -172,7 +196,7 @@ int key_wrap (const ByteArray* baPrivateKeyInfo, bool isStaticKey,
             ba_sbox = NULL;
         }
 
-        ba_free(ba_kek);
+        ba_free_private(ba_kek);
         ba_kek = NULL;
     }
 
@@ -190,11 +214,10 @@ cleanup:
     }
     free(ba_wrappedkeys);
     free(ba_salts);
-    ba_free(ba_commonsecret);
-    ba_free(ba_kek);
+    ba_free_private(ba_commonsecret);
+    ba_free_private(ba_kek);
     ba_free(ba_dke);
     ba_free(ba_sbox);
-    aes_free(aes);
     return ret;
 }
 
@@ -212,7 +235,6 @@ int key_unwrap (const ByteArray* baPrivateKeyInfo,
     ByteArray* ba_recip_spki = NULL;
     ByteArray* ba_dke = NULL;
     ByteArray* ba_sbox = NULL;
-    AesCtx* aes = NULL;
 
     CHECK_PARAM(baPrivateKeyInfo != NULL);
     CHECK_PARAM(oidDhKdf != NULL);
@@ -229,9 +251,7 @@ int key_unwrap (const ByteArray* baPrivateKeyInfo,
     }
 
     //  Check oid-key-wrap
-    if (!oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo)
-    &&  !oid_is_equal(OID_GOST28147_WRAP, oidWrapAlgo)
-    &&  !is_aes_wrap(oidWrapAlgo)) {
+    if (iso15946_kek_size(oidWrapAlgo) == 0) {
         SET_ERROR(RET_CM_UNSUPPORTED_CIPHER_ALG);
     }
 
@@ -248,21 +268,16 @@ int key_unwrap (const ByteArray* baPrivateKeyInfo,
         DO(private_key_ecdh(with_cofactor, baPrivateKeyInfo, baSpkis[i], &ba_commonsecret));
         DEBUG_OUTCON(printf("key_unwrap_dstu(), ba_commonsecret: "); ba_print(stdout, ba_commonsecret); )
 
-        DO(iso15946_generate_secretc(hash_algo, oidWrapAlgo, baSalts ? baSalts[i] : NULL, ba_commonsecret, &ba_kek));
+        DO(iso15946_generate_secretc(oidDhKdf, oidWrapAlgo, baSalts ? baSalts[i] : NULL, ba_commonsecret, &ba_kek));
         DEBUG_OUTCON(printf("key_unwrap_dstu(), ba_kek: "); ba_print(stdout, ba_kek); )
-        ba_free(ba_commonsecret);
+        ba_free_private(ba_commonsecret);
         ba_commonsecret = NULL;
 
         if (oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo)) {
             DO(key_unwrap_dstu7624(ba_kek, baWrappedKeys[i], &ba_sessionkeys[i]));
         }
-        else if (is_aes_wrap(oidWrapAlgo)) {
-            //  AES Key Wrap (RFC 3394) with the default initial value
-            CHECK_NOT_NULL(aes = aes_alloc());
-            DO(aes_init_wrap(aes, ba_kek, NULL));
-            DO(aes_decrypt(aes, baWrappedKeys[i], &ba_sessionkeys[i]));
-            aes_free(aes);
-            aes = NULL;
+        else if (key_wrap_is_kw(oidWrapAlgo)) {
+            DO(key_wrap_kw(oidWrapAlgo, false, ba_kek, baWrappedKeys[i], &ba_sessionkeys[i]));
         }
         else {
             DO(private_key_get_spki(baPrivateKeyInfo, &ba_recip_spki));
@@ -276,7 +291,7 @@ int key_unwrap (const ByteArray* baPrivateKeyInfo,
             DO(key_unwrap_gost28147(ba_sbox, ba_kek, baWrappedKeys[i], &ba_sessionkeys[i]));
         }
 
-        ba_free(ba_kek);
+        ba_free_private(ba_kek);
         ba_kek = NULL;
     }
 
@@ -286,16 +301,15 @@ int key_unwrap (const ByteArray* baPrivateKeyInfo,
 cleanup:
     if ((ret != RET_OK) && (ba_sessionkeys != NULL)) {
         for (size_t i = 0; i < count; i++) {
-            ba_free(ba_sessionkeys[i]);
+            ba_free_private(ba_sessionkeys[i]);
         }
     }
     free(ba_sessionkeys);
-    ba_free(ba_commonsecret);
-    ba_free(ba_kek);
+    ba_free_private(ba_commonsecret);
+    ba_free_private(ba_kek);
     ba_free(ba_recip_spki);
     ba_free(ba_dke);
     ba_free(ba_sbox);
-    aes_free(aes);
     return ret;
 }
 

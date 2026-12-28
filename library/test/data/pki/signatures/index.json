@@ -1,0 +1,166 @@
+[
+ {
+  "file": "signatures/ecdsa-p256-cades-bes.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-BES",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-cades-t.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-cades-b-lt.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-B-LT",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-cades-b-lta.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-B-LTA",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-xades-b-b.xml",
+  "key": "ecdsa-p256",
+  "signatureFormat": "XAdES-B-B",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-xades-b-t.xml",
+  "key": "ecdsa-p256",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-xades-b-lt.xml",
+  "key": "ecdsa-p256",
+  "signatureFormat": "XAdES-B-LT",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-xades-b-lta.xml",
+  "key": "ecdsa-p256",
+  "signatureFormat": "XAdES-B-LTA",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-bes.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-BES",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-t.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-b-lt.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-B-LT",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-b-lta.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-B-LTA",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-xades-b-b.xml",
+  "key": "dstu4145-m257",
+  "signatureFormat": "XAdES-B-B",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-xades-b-t.xml",
+  "key": "dstu4145-m257",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-xades-b-lt.xml",
+  "key": "dstu4145-m257",
+  "signatureFormat": "XAdES-B-LT",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/dstu4145-m257-xades-b-lta.xml",
+  "key": "dstu4145-m257",
+  "signatureFormat": "XAdES-B-LTA",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/ecdsa-p256-cades-bes-detached.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-BES",
+  "status": "TOTAL-VALID",
+  "content": "signatures/content.txt"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-bes-detached.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-BES",
+  "status": "TOTAL-VALID",
+  "content": "signatures/content.txt"
+ },
+ {
+  "file": "signatures/dstu4145-m257-cades-bes-attributes.p7s",
+  "key": "dstu4145-m257",
+  "signatureFormat": "CAdES-BES",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/signed-before-revocation-cades-t.p7s",
+  "key": "ecdsa-p256-revoked",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/signed-before-revocation-xades-b-t.xml",
+  "key": "ecdsa-p256-revoked",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/signed-after-revocation-cades-t.p7s",
+  "key": "ecdsa-p256-revoked",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-FAILED"
+ },
+ {
+  "file": "signatures/signed-after-revocation-xades-b-t.xml",
+  "key": "ecdsa-p256-revoked",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-FAILED"
+ },
+ {
+  "file": "signatures/time-stamp-of-revoked-tsa-cades-t.p7s",
+  "key": "ecdsa-p256",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/time-stamp-of-revoked-tsa-xades-b-t.xml",
+  "key": "ecdsa-p256",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/signed-before-expiration-cades-t.p7s",
+  "key": "expired",
+  "signatureFormat": "CAdES-T",
+  "status": "TOTAL-VALID"
+ },
+ {
+  "file": "signatures/signed-before-expiration-xades-b-t.xml",
+  "key": "expired",
+  "signatureFormat": "XAdES-B-T",
+  "status": "TOTAL-VALID"
+ }
+]

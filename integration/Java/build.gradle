@@ -37,10 +37,10 @@ tasks.withType(Javadoc).configureEach {
     options.addStringOption('Xdoclint:all,-missing', '-quiet')
 }
 
-//  The tests need the native libraries (not included in the jar):
-//    UAPKI_CM_PROVIDERS - directory with cm-pkcs12, UAPKI_TEST_DATA - library/test/data,
+//  The tests need the native library uapki (not included in the jar):
+//    UAPKI_TEST_DATA - library/test/data,
 //    the uapki library is found by JNA: -Djna.library.path (gradle test -Djna.library.path=...), PATH, LD_LIBRARY_PATH.
-//  Without UAPKI_CM_PROVIDERS/UAPKI_TEST_DATA the native tests are skipped.
+//  Without UAPKI_TEST_DATA the native tests are skipped.
 test {
     useJUnitPlatform()
     environment System.getenv()

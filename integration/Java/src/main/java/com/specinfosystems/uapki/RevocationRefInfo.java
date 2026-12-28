@@ -31,6 +31,8 @@ import java.util.List;
 
 /**
  * Посилання на дані про скасування (атрибут revocationRefs)
+ *
+ * @param otherRev посилання іншого виду
  */
-public record RevocationRefInfo(List<CrlId> crlIds, List<OcspId> ocspIds) {
+public record RevocationRefInfo(List<CrlId> crlIds, List<OcspId> ocspIds, AttributeInfo otherRev) {
 }

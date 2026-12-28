@@ -28,7 +28,7 @@
 package com.specinfosystems.uapki;
 
 /**
- * Параметри методу AUGMENT_CMS (параметр options); поле зі значенням null не передається
+ * Параметри методів AUGMENT_CMS і AUGMENT_XADES (параметр options); поле зі значенням null не передається
  */
 public class AugmentOptions {
     private Integer revocationFreshness;
@@ -36,7 +36,7 @@ public class AugmentOptions {
     private Boolean checkCriticalExtensions;
     private Boolean caRemovesExpiredCerts;
 
-    /** Свіжість даних про скасування, хвилини 0-120 (0 - завжди нові дані); за замовчуванням 120 */
+    /** Свіжість даних про скасування, секунди 0-86400 (0 - завжди нові дані); за замовчуванням 7200 */
     public Integer getRevocationFreshness() { return revocationFreshness; }
     public AugmentOptions setRevocationFreshness(Integer revocationFreshness) { this.revocationFreshness = revocationFreshness; return this; }
     /** Використовувати виключно СВС (за замовчуванням як "validationByCrl" при ініціалізації) */

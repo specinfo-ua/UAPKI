@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -150,30 +150,18 @@ cleanup:
 WordArray *wa_alloc_from_be(const uint8_t *in, size_t in_len)
 {
     WordArray *wa = NULL;
-    uint8_t *in_le = NULL;
+    size_t i;
     int ret = RET_OK;
 
     CHECK_PARAM(in != NULL);
     CHECK_PARAM(in_len != 0);
 
-    MALLOC_CHECKED(wa, sizeof(WordArray));
-    wa->len = (in_len + WORD_BYTE_LENGTH - 1) / WORD_BYTE_LENGTH;
-    MALLOC_CHECKED(wa->buf, wa->len * WORD_BYTE_LENGTH);
-    CHECK_NOT_NULL(in_le = uint8_swap_with_alloc(in, in_len));
-
-#ifdef ARCH64
-    DO(uint8_to_uint64(in_le, in_len, wa->buf, wa->len));
-#else
-    DO(uint8_to_uint32(in_le, in_len, wa->buf, wa->len));
-#endif
-
+    CHECK_NOT_NULL(wa = wa_alloc_with_zero(WA_LEN(in_len)));
+    for (i = 0; i < in_len; i++) {
+        wa->buf[i / WORD_BYTE_LENGTH] |= (word_t)in[in_len - 1 - i] << (8 * (i % WORD_BYTE_LENGTH));
+    }
 
 cleanup:
-    if (ret != RET_OK) {
-        wa_free(wa);
-        wa = NULL;
-    }
-    free(in_le);
 
     return wa;
 }
@@ -304,18 +292,43 @@ cleanup:
     return ans;
 }
 
-void wa_change_len(WordArray *wa, size_t len)
+ByteArray *wa_to_be(const WordArray *wa, size_t len)
 {
+    ByteArray *ba = NULL;
+    size_t i;
     int ret = RET_OK;
 
-    REALLOC_CHECKED(wa->buf, len * sizeof (word_t), wa->buf);
-    if (wa->len < len) {
-        memset(&wa->buf[wa->len], 0, (len - wa->len) * sizeof (word_t));
+    CHECK_NOT_NULL(ba = ba_alloc_by_len(len));
+    for (i = 0; i < len; i++) {
+        const size_t word = i / WORD_BYTE_LENGTH;
+
+        ba->buf[len - 1 - i] = (word < wa->len) ? (uint8_t)(wa->buf[word] >> (8 * (i % WORD_BYTE_LENGTH))) : 0;
+    }
+
+cleanup:
+
+    return ba;
+}
+
+int wa_change_len(WordArray *wa, size_t len)
+{
+    word_t *buf = NULL;
+    int ret = RET_OK;
+
+    if (len <= wa->len) {
+        secure_zero(&wa->buf[len], (wa->len - len) * sizeof(word_t));
+    }
+    else {
+        CALLOC_CHECKED(buf, len * sizeof(word_t));
+        memcpy(buf, wa->buf, wa->len * sizeof(word_t));
+        secure_free(wa->buf, wa->len * sizeof(word_t));
+        wa->buf = buf;
     }
     wa->len = len;
 
 cleanup:
-    return;
+
+    return ret;
 }
 
 void wa_free(WordArray *in)
@@ -393,13 +406,4 @@ int word_bit_len(word_t a)
                                     (a < 0x4000000 ? (a < 0x2000000 ? 25 : 26) : (a < 0x8000000 ? 27 : 28))
                                     : (a < 0x40000000 ? (a < 0x20000000 ? 29 : 30) : (a < 0x80000000 ? 31 : 32)))));
 #endif
-}
-
-int wa_cmp(const WordArray *a, const WordArray *b)
-{
-    if (a->len != b->len) {
-        return (int)(a->len - b->len);
-    }
-
-    return memcmp(a->buf, b->buf, a->len * sizeof(word_t));
 }

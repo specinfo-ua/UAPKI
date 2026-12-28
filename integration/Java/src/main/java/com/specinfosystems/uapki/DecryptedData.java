@@ -27,12 +27,20 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.List;
+
 /**
  * Результат розшифрування (метод DECRYPT)
+ *
+ * @param recipientKeyId    ключ, яким дані розшифровано
+ * @param originatorCertIds сертифікати відправника в зашифрованих даних
+ * @param expectedCerts     сертифікати, яких бракує
  */
-public record DecryptedData(DecryptedContent content, String originatorCertId) {
+public record DecryptedData(DecryptedContent content, EncryptedContent encryptedContent, List<RecipientKey> recipientKeys,
+                            String recipientKeyId, List<String> originatorCertIds, String originatorCertId,
+                            List<AttributeInfo> unprotectedAttrs, List<ExpectedCertInfo> expectedCerts) {
 
     public DecryptedData {
-        if (content == null) content = new DecryptedContent(null, null);
+        if (content == null) content = new DecryptedContent(null, null, null);
     }
 }

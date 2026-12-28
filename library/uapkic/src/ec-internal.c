@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -887,7 +887,7 @@ static const uint8_t *all_compress_mulp[14] = {
 };
 
 /** Поліноми, що утворюють поліноміальний базис. */
-const int *ALL_F_ONB[14] = {
+static const int *const ALL_F_ONB[14] = {
     F_M173_ONB, F_M179_ONB, F_M191_ONB, F_M233_ONB, F_M239_ONB, F_M251_ONB, F_M281_ONB,
     F_M293_ONB, F_M359_ONB, F_M419_ONB, F_M431_ONB, F_M443_ONB, F_M491_ONB, F_M509_ONB
 };
@@ -1185,7 +1185,7 @@ int ec2m_decompress_point_core(const EcParamsCtx *params, const ByteArray *x, in
     }
 
     if (wa_x->len != params->ec2m->len) {
-        wa_change_len(wa_x, params->ec2m->len);
+        DO(wa_change_len(wa_x, params->ec2m->len));
     }
 
     q_len = (params->m + 7) / 8;

@@ -29,6 +29,9 @@ package com.specinfosystems.uapki;
 
 /**
  * Опис доступу (authorityInfoAccess, subjectInfoAccess)
+ *
+ * @param accessMethod   метод доступу іншого виду (OID)
+ * @param accessLocation розташування для доступу іншого виду (DER)
  */
-public record CaInfoAccessDescriptor(String ocsp, String caIssuers, String timeStamping) {
+public record CaInfoAccessDescriptor(String ocsp, String caIssuers, String timeStamping, String accessMethod, byte[] accessLocation) {
 }

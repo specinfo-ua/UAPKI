@@ -25,49 +25,34 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-using System.Globalization;
-
 namespace UapkiNet;
 
+/// <summary>
+/// Помилка бібліотеки. Текст для користувача - справа застосунку: він знає код, ім'я і подробиці помилки
+/// </summary>
 [Serializable]
 public class UapkiException : Exception
 {
+    /// <summary>
+    /// Код помилки UAPKI або cm-*; 0x2001 - бібліотека повернула не те, що мала
+    /// </summary>
     public int ErrorCode { get; }
 
     /// <summary>
-    /// Опис коду помилки UAPKI/cm-* без префікса; null, якщо код невідомий.
-    /// Мова — culture або поточна мова інтерфейсу.
+    /// Ім'я помилки, наприклад "CERT_NOT_FOUND"; null - невідоме
     /// </summary>
-    public static string? Describe(int error, CultureInfo? culture = null) =>
-        UapkiResources.ResourceManager.GetString("Error_" + error.ToString("X4"), culture);
+    public string? ErrorName { get; }
 
-    private static string MessageFor(int error)
-    {
-        var description = Describe(error) ?? string.Format(UapkiResources.ErrorUnknownCode, error.ToString("X"));
-        return UapkiResources.ErrorPrefix + ". " + description;
-    }
+    /// <summary>
+    /// Що бібліотека повідомила про помилку, крім коду; null - нічого
+    /// </summary>
+    public Uapki.ErrorDetails? Details { get; }
 
-    public UapkiException(int error)
-        : base(MessageFor(error))
+    public UapkiException(int error, string? errorName = null, Uapki.ErrorDetails? details = null)
+        : base($"{errorName ?? "UAPKI_ERROR"} (0x{error:X4})")
     {
         ErrorCode = error;
-    }
-
-    public UapkiException(string error)
-        : base(error)
-    {
-        ErrorCode = 0;
-    }
-
-    public UapkiException(int error, Exception inner)
-        : base(MessageFor(error), inner)
-    {
-        ErrorCode = error;
-    }
-
-    public UapkiException(string error, Exception inner)
-        : base(error, inner)
-    {
-        ErrorCode = 0;
+        ErrorName = errorName;
+        Details = details;
     }
 }

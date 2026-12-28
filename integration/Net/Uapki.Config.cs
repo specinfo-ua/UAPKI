@@ -34,10 +34,14 @@ public partial class Uapki
 {
     public class PfxConfig
     {
-        public string BagCipher { get; set; } = string.Empty;
-        public string BagKdf { get; set; } = string.Empty;
-        public string MacAlgo { get; set; } = string.Empty;
-        public int? Iterations { get; set; }
+        //  The library takes either all of the values or none; these are its own defaults
+        /// <summary>AES-256-CBC</summary>
+        public string BagCipher { get; set; } = "2.16.840.1.101.3.4.1.42";
+        /// <summary>PBKDF2 with HMAC-SHA-512</summary>
+        public string BagKdf { get; set; } = "1.2.840.113549.2.11";
+        /// <summary>SHA-512</summary>
+        public string MacAlgo { get; set; } = "2.16.840.1.101.3.4.2.3";
+        public int Iterations { get; set; } = 10000;
     }
 
     public class Pkcs11ModuleConfig
@@ -49,8 +53,12 @@ public partial class Uapki
 
     public class CmProviderConfig
     {
+        /// <summary>PKCS12: how new files are encrypted</summary>
         public PfxConfig? CreatePfx { get; set; }
+        /// <summary>PKCS11: the modules to load</summary>
         public List<Pkcs11ModuleConfig>? Modules { get; set; }
+        /// <summary>PKCS11: add the extension subjectKeyIdentifier to the certificate requests of a token</summary>
+        public bool? SubjectKeyId { get; set; }
     }
 
     public class CmProviderParams
@@ -83,14 +91,17 @@ public partial class Uapki
         public string? Path { get; set; }
         /// <summary>The certificates (Base64) that sign trusted lists; they are not trusted in a certificate chain</summary>
         public List<string>? TrustListSignerCerts { get; set; }
+        /// <summary>The addresses (http:// or https://) the library itself downloads trusted lists from and keeps them up to
+        /// date; they need TrustListSignerCerts</summary>
+        public List<string>? TrustListUrls { get; set; }
     }
 
     public class OcspParams
     {
         public int? NonceLen { get; set; }
-        /// <summary>Minutes a response without nextUpdate is taken from the cache (default 30)</summary>
+        /// <summary>Seconds a response without nextUpdate is taken from the cache (default 1800)</summary>
         public uint? CacheTime { get; set; }
-        /// <summary>Maximum freshness (minutes) of a response without nextUpdate for VERIFY (default 120)</summary>
+        /// <summary>Maximum freshness (seconds) of a response without nextUpdate for VERIFY (default 7200)</summary>
         public uint? MaxFreshness { get; set; }
         /// <summary>The largest CRL (bytes) of an OCSP responder embedded into CAdES-B-LT/B-LTA (default 10240)</summary>
         public uint? ResponderCrlEmbedMaxSize { get; set; }
@@ -114,6 +125,10 @@ public partial class Uapki
 
     public class Config
     {
+        /// <summary>A JSON file with the parameters of INIT: all of them, except SkipSelfTest, are then taken from the file</summary>
+        public string? ConfigFile { get; set; }
+        /// <summary>Do not run the self-tests of the algorithms at INIT (the method SelfTest runs them later)</summary>
+        public bool? SkipSelfTest { get; set; }
         public CmProvidersParams? CmProviders { get; set; }
         public CertCacheParams? CertCache { get; set; }
         public CrlCacheParams? CrlCache { get; set; }
@@ -129,5 +144,7 @@ public partial class Uapki
         /// <summary>An OCSP responder not certified by the key of the CA is recognized by a trusted list
         /// (RFC 6960, 4.2.2.2, 1); null - true</summary>
         public bool? TrustListOcspResponders { get; set; }
+        /// <summary>The policy of the validations "FULL-ETSI" (VerifyEtsi...) that do not set one; null - "UkraineDefault"</summary>
+        public ValidationPolicy? ValidationPolicy { get; set; }
     }
 }

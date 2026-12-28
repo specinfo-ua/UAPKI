@@ -35,10 +35,17 @@ import java.util.List;
 public class CmProviderConfig {
     private PfxConfig createPfx;
     private List<Pkcs11ModuleConfig> modules;
+    private Boolean subjectKeyId;
 
+    /** PKCS12: як шифруються нові файли */
     public PfxConfig getCreatePfx() { return createPfx; }
     public CmProviderConfig setCreatePfx(PfxConfig createPfx) { this.createPfx = createPfx; return this; }
 
+    /** PKCS11: які модулі завантажити */
     public List<Pkcs11ModuleConfig> getModules() { return modules; }
     public CmProviderConfig setModules(List<Pkcs11ModuleConfig> modules) { this.modules = modules; return this; }
+
+    /** PKCS11: додавати до запиту на сертифікат розширення subjectKeyIdentifier */
+    public Boolean getSubjectKeyId() { return subjectKeyId; }
+    public CmProviderConfig setSubjectKeyId(Boolean subjectKeyId) { this.subjectKeyId = subjectKeyId; return this; }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -32,120 +32,40 @@
 #include <stdbool.h>
 
 #include "math-ec-point-internal.h"
-#include "math-ec-precomp-internal.h"
 #include "math-gf2m-internal.h"
 
-# ifdef  __cplusplus
+#ifdef  __cplusplus
 extern "C" {
-# endif
+#endif
 
-/** Контекст для роботи з групою точок еліптичної кривої. */
-typedef struct EC2m_st {
-    Gf2mCtx *gf2m;          /* Контекст поля GF(2^m). */
-    size_t a;               /* коефіцієнт еліптичної кривої a (0 або 1). */
-    WordArray *b;           /* коефіцієнт еліптичної кривої b. */
-    size_t len;
+/* Крива y^2 + x * y = x^3 + a * x^2 + b над GF(2^m) */
+typedef struct EcGf2mCtx_st {
+    Gf2mCtx *gf2m;
+    size_t a;               /* 0 або 1 */
+    WordArray *b;
+    size_t len;             /* Довжина координати в словах */
 } EcGf2mCtx;
 
+/* f - степені ненульових членів многочлена, f_len = 3 або 5 */
 EcGf2mCtx *ec2m_alloc(const int *f, size_t f_len, size_t a, const WordArray *b);
+void ec2m_free(EcGf2mCtx *ctx);
 
-/**
- * Ініціалізує контекст еліптичної кривої.
- *
- * @param ctx контекст еліптичної кривої
- * @param f ненульові степені многочлена
- * @param f_len розмір f
- * @param a коефіцієнт a еліптичної кривої
- * @param b коефіцієнт b еліптичної кривої
- */
-void ec2m_init(EcGf2mCtx *ctx, const int *f, size_t f_len, size_t a, const WordArray *b);
-
-/**
- * Перевіряє належність точки еліптичній кривій.
- *
- * @param ctx контекст еліптичної кривої
- * @param px x-координата точки еліптичної кривої
- * @param py y-координата точки еліптичної кривої
- *
- * @return true - точка лежить на кривій,
- *         false - точка не лежить на кривій
- */
 bool ec2m_is_on_curve(const EcGf2mCtx *ctx, const WordArray *px, const WordArray *py);
 
-/**
- * Множить точку еліптичної кривої на число.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param k ціле число
- * @param r результат скалярного множення (k * P)
+/*
+ * Точки у функціях нижче - у координатах Лопеса - Дахаба (x = X / Z, y = Y / Z^2).
+ * Точка на нескінченності: X = Y = 0.
  */
-void ec2m_mul(EcGf2mCtx *ctx, const ECPoint *p, const WordArray *k, ECPoint *r);
 
-int ec2m_dual_mul_opt(const EcGf2mCtx *ctx, const EcPrecomp *p_precomp, const WordArray *m,
-        const EcPrecomp *q_precomp, const WordArray *n, ECPoint *r);
+/* r = 2 * r */
+void ec2m_point_double(const EcGf2mCtx *ctx, ECPoint *r);
 
-/**
- * Обчислює суму двох добутків точок еліптичної кривої на числа.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param k число, на яке множиться P
- * @param q точка еліптичної кривої
- * @param n число, на яке множиться Q
- * @param r сума двох добутків точок еліптичної кривої на числа (k * P + n * Q)
- */
-void ec2m_dual_mul(const EcGf2mCtx *ctx, const ECPoint *p, const WordArray *k,
-        const ECPoint *q, const WordArray *n, ECPoint *r);
+/* r = r + (qx, qy) */
+void ec2m_point_add(const EcGf2mCtx *ctx, ECPoint *r, const WordArray *qx, const WordArray *qy);
 
-/**
- * Обчислює суму двох добутків точок еліптичної кривої на числа.
- *
- * @param ctx контекст еліптичної кривої
- * @param precomp_p попередні обчислення для точки P
- * @param k число, на яке множиться P
- * @param precomp_q попередні обчислення для точки Q
- * @param n число, на яке множиться Q
- * @param r сума двох добутків точок еліптичної кривої на числа (k * P + n * Q)
- */
-void ec2m_dual_mul_by_precomp(EcGf2mCtx *ctx, const EcPrecomp *precomp_p, const WordArray *k,
-        const EcPrecomp *precomp_q, const WordArray *n, ECPoint *r);
-
-void ec2m_point_to_affine(const EcGf2mCtx *ctx, ECPoint *p);
-
-/**
- * Створює копію контексту еліптичної кривої.
- *
- * @param ctx контекст еліптичної кривої
- * @return копія контексту
- */
-EcGf2mCtx *ec2m_copy_with_alloc(EcGf2mCtx *ctx);
-
-/**
- * Виконує попередні обчислення для віконного методу множення точки на число.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param width ширина вікна
- * @param precomp1 попередні обчислення розміром 2^(width - 2) * 2 * sizeof(p)
- *
- * @return код помилки
- */
-int ec2m_calc_win_precomp(EcGf2mCtx *ctx, const ECPoint *p, int width, EcPrecomp **precomp1);
-
-/**
- * Виконує попередні обчислення для методу гребеня.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param width ширина вікна
- * @param precomp1 попередні обчислення
- *
- * @return код помилки
- */
-int ec2m_calc_comb_precomp(EcGf2mCtx *ctx, const ECPoint *p, int width, EcPrecomp **precomp1);
-
-void ec2m_free(EcGf2mCtx *ctx);
+/* Приводить до Z = 1 від однієї до EC2M_MAX_POINTS точок з одним оберненням у полі */
+#define EC2M_MAX_POINTS 8
+void ec2m_points_to_affine(const EcGf2mCtx *ctx, ECPoint *const *points, size_t count);
 
 #ifdef  __cplusplus
 }

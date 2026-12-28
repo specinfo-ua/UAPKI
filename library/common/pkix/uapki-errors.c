@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -114,7 +114,7 @@ static const char* STR_CM_ERRORS[COUNT_CM_ERRORS] = {
     "UNSUPPORTED_CIPHER_ALG",       //  (CM_ERROR_NAME_CODE | 0x00000018)
     "UNSUPPORTED_ELLIPTIC_CURVE",   //  (CM_ERROR_NAME_CODE | 0x00000019)
     "UNSUPPORTED_RSA_LEN",          //  (CM_ERROR_NAME_CODE | 0x0000001A)
-    "UNSUPPORTED_KDF_ALG",          //  (CM_ERROR_NAME_CODE | 0x0000001B)
+    "UNSUPPORTED_KEY_DERIVATION_FUNC_ALG",  //  (CM_ERROR_NAME_CODE | 0x0000001B)
     "INVALID_HASH",                 //  (CM_ERROR_NAME_CODE | 0x0000001C)
     "INVALID_KEY",                  //  (CM_ERROR_NAME_CODE | 0x0000001D)
     "INVALID_ELLIPTIC_CURVE",       //  (CM_ERROR_NAME_CODE | 0x0000001E)
@@ -133,7 +133,7 @@ static const char* STR_CM_ERRORS[COUNT_CM_ERRORS] = {
     "TOKEN_NO_FREE_SESSIONS",       //  (CM_ERROR_NAME_CODE | 0x0000002B)
     "TOKEN_NO_FREE_SPACE",          //  (CM_ERROR_NAME_CODE | 0x0000002C)
     "TOKEN_ALREADY_LOGGED",         //  (CM_ERROR_NAME_CODE | 0x0000002D)
-    "ERROR_0x2E",                   //  (CM_ERROR_NAME_CODE | 0x0000002E)
+    "TOKEN_RESERVED",               //  (CM_ERROR_NAME_CODE | 0x0000002E)
     "STORAGE_NOT_FOUND",            //  (CM_ERROR_NAME_CODE | 0x0000002F)
     "FILE_OPEN_ERROR",              //  (CM_ERROR_NAME_CODE | 0x00000030)
     "FILE_READ_ERROR",              //  (CM_ERROR_NAME_CODE | 0x00000031)
@@ -166,7 +166,7 @@ static const char* STR_UAPKI_ERRORS[COUNT_UAPKI_ERRORS] = {
     "NOT_INITIALIZED",              //  (UAPKI_ERROR_NAME_CODE | 0x00000009)
     "ALREADY_INITIALIZED",          //  (UAPKI_ERROR_NAME_CODE | 0x0000000A)
     "NO_STORAGE",                   //  (UAPKI_ERROR_NAME_CODE | 0x0000000B)
-    "NO_KEY",                       //  (UAPKI_ERROR_NAME_CODE | 0x0000000C)
+    "KEY_NOT_SELECTED",             //  (UAPKI_ERROR_NAME_CODE | 0x0000000C)
     "INVALID_KEY_USAGE",            //  (UAPKI_ERROR_NAME_CODE | 0x0000000D)
     "UNSUPPORTED_ALG",              //  (UAPKI_ERROR_NAME_CODE | 0x0000000E)
     "INVALID_HASH_SIZE",            //  (UAPKI_ERROR_NAME_CODE | 0x0000000F)
@@ -181,11 +181,11 @@ static const char* STR_UAPKI_ERRORS[COUNT_UAPKI_ERRORS] = {
     "OFFLINE_MODE",                 //  (UAPKI_ERROR_NAME_CODE | 0x00000018)
     "STORAGE_NOT_OPEN",             //  (UAPKI_ERROR_NAME_CODE | 0x00000019)
     "PROVIDER_NOT_LOADED",          //  (UAPKI_ERROR_NAME_CODE | 0x0000001A)
-    "UNSUPPORTED_CM_API",           //  (UAPKI_ERROR_NAME_CODE | 0x0000001B)
+    "UNSUPPORTED_CMAPI",            //  (UAPKI_ERROR_NAME_CODE | 0x0000001B)
     "STORAGE_ALREADY_OPENED",       //  (UAPKI_ERROR_NAME_CODE | 0x0000001C)
     "INVALID_SESSION",              //  (UAPKI_ERROR_NAME_CODE | 0x0000001D)
     "INVALID_SHARED_MEMORY",        //  (UAPKI_ERROR_NAME_CODE | 0x0000001E)
-    "",
+    "BUFFER_TOO_SMALL",             //  (UAPKI_ERROR_NAME_CODE | 0x0000001F)
     "FILE_OPEN_ERROR",              //  (UAPKI_ERROR_NAME_CODE | 0x00000020)
     "FILE_READ_ERROR",              //  (UAPKI_ERROR_NAME_CODE | 0x00000021)
     "FILE_WRITE_ERROR",             //  (UAPKI_ERROR_NAME_CODE | 0x00000022)
@@ -282,7 +282,7 @@ static const char* STR_UAPKI_ERRORS[COUNT_UAPKI_ERRORS] = {
     "TRUST_LIST_SIGNER_NOT_TRUSTED",    //  (UAPKI_ERROR_NAME_CODE | 0x0000007A)
     "TRUST_LIST_OBSOLETE",              //  (UAPKI_ERROR_NAME_CODE | 0x0000007B)
     "CERT_TRUSTED_NOT_REMOVABLE",       //  (UAPKI_ERROR_NAME_CODE | 0x0000007C)
-    "",
+    "TRUST_LIST_NOT_FOUND",             //  (UAPKI_ERROR_NAME_CODE | 0x0000007D)
     "",
     ""
 };
@@ -294,7 +294,8 @@ extern "C" {
 
 const char* error_code_to_str (int errorCode)
 {
-    const char* rv_s = NULL;
+    //  A code that is in none of the tables has a name too: the name is written into JSON as it is
+    const char* rv_s = "UNKNOWN_ERROR";
     if ((errorCode >= 0) && (errorCode < COUNT_UAPKIC_ERRORS)) {
         rv_s = STR_UAPKIC_ERRORS[errorCode];
     }

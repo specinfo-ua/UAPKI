@@ -37,6 +37,9 @@
 #include "ocsp-helper.h"
 #include "parson.h"
 #include "signeddata-helper.h"
+#include <algorithm>
+#include <memory>
+#include <set>
 
 
 namespace UapkiNS {
@@ -71,6 +74,8 @@ struct ResultValidationByCrl {
                 crlFull;        //  the full CRL
     Cert::CerItem*
                 cerIssuer;
+    bool        isOtherKey;     //  the CRL is signed with another key of the issuer: used when nothing else tells the status
+    bool        isDeltaMissing; //  the delta CRL is not obtained, the status is by the full one
     Crl::RevokedCertItem
                 revokedCertItem;
     //  "Not revoked" by a CRL issued after the certificate expired is not proven (see revocationCoversCert)
@@ -85,6 +90,8 @@ struct ResultValidationByCrl {
         , crlItem(nullptr)
         , crlFull(nullptr)
         , cerIssuer(nullptr)
+        , isOtherKey(false)
+        , isDeltaMissing(false)
         , issuedAfterExpiration(false)
         , hasRevokedLater(false)
     {}
@@ -104,7 +111,7 @@ struct OcspResponseInfo {
                 statusSignature;
     Cert::CerItem*
                 cerResponder;
-    std::string signAlgo;       //  the signature algorithm of the response (OID)
+    HashAlg     signHashAlgo;   //  the hash algorithm of the signature of the response
     //  The responder is authorized by a trusted list (RFC 6960, 4.2.2.2, 1), not by the key of the CA
     bool        responderByTrustList;
     //  The signature of the response is right, but the responder is not authorized for the CA (RFC 6960, 4.2.2.2)
@@ -116,6 +123,7 @@ struct OcspResponseInfo {
         , msProducedAt(0)
         , statusSignature(SignatureVerifyStatus::UNDEFINED)
         , cerResponder(nullptr)
+        , signHashAlgo(HASH_ALG_UNDEFINED)
         , responderByTrustList(false)
         , responderNotAuthorized(false)
     {}
@@ -133,20 +141,24 @@ struct ResultValidationByOcsp : public OcspResponseInfo {
     DataSource  dataSource;
     //  "Good" by a response issued after the certificate expired is not proven (see revocationCoversCert)
     bool        issuedAfterExpiration;
+    //  "Good" said by the certificate about itself (see isSignedBySubject): not proven
+    bool        signedBySubject;
 
     ResultValidationByOcsp (void)
         : dataSource(DataSource::UNDEFINED)
         , issuedAfterExpiration(false)
+        , signedBySubject(false)
     {}
 
 };  //  end struct ResultValidationByOcsp
 
 class CertChainItem;
 
-//  The time-stamps of a TSA whose certificate is revoked (RFC 3161, 4): revoked for a reason that is not a compromise
+//  The key of a certificate that is, or was later, revoked. The time-stamps of a TSA (RFC 3161, 4): revoked for a reason that is not a compromise
 //  (affiliationChanged, superseded, cessationOfOperation...) - the ones made before the revocation stay valid, that
-//  is told by the status at their time; revoked for the compromise of a key, or with no reason given - none of
-//  them can be trusted, whenever the certificate was revoked
+//  is told by the status at their time; revoked for the compromise of a key, or with no reason given (the reason unspecified (0) is a
+//  given one) - none of them can be trusted, whenever the certificate was revoked
+//  The same for the signer of revocation data: who has its key can make an older OCSP response or CRL now
 enum class TsaKeyTrust {
     OK,
     COMPROMISED,
@@ -154,7 +166,8 @@ enum class TsaKeyTrust {
 };
 
 TsaKeyTrust tsaKeyTrust (
-    const CertChainItem& tsaItem
+    const CertChainItem& tsaItem,
+    uint64_t* msRevocationTime = nullptr
 );
 
 
@@ -163,19 +176,33 @@ class CertChainItem {
     Cert::CerItem*
                 m_CerSubject;
     DataSource  m_DataSource;
+    bool        m_IsStatusInSignature;  //  setStatusInSignature()
     std::string m_CommonName;
     Cert::CerItem*
                 m_CerIssuer;
+    Cert::VerifyStatus
+                m_VerifyStatus;     //  the signature of m_CerIssuer
     bool        m_Trusted;
     bool        m_Expired;
     Cert::ValidationType
                 m_ValidationType;
     ResultValidationByCrl
                 m_ResultValidationByCrl;
-    ResultValidationByOcsp
+    std::shared_ptr<ResultValidationByOcsp>
                 m_ResultValidationByOcsp;
+    uint64_t    m_KeyCompromiseTime;    //  setKeyCompromiseTime()
 
 public:
+    //  What is known about the revocation status
+    struct Status {
+        Cert::ValidationType
+                    validationType;
+        ResultValidationByCrl
+                    byCrl;
+        std::shared_ptr<ResultValidationByOcsp>
+                    byOcsp;
+    };  //  end struct Status
+
     CertChainItem (
         const CertEntity iCertEntity = CertEntity::UNDEFINED,
         Cert::CerItem* iCerSubject = nullptr
@@ -202,6 +229,10 @@ public:
     //  responder of a trusted list, a certificate given to INIT as trusted): no issuer and no revocation status are
     //  looked for (RFC 5280, 6.1); the entity stays what it is
     void setTrustAnchor (void);
+    //  Another certificate of the same key is revoked for the compromise of the key; 0 - there is none
+    void setKeyCompromiseTime (const uint64_t msRevoked) {
+        m_KeyCompromiseTime = msRevoked;
+    }
     void setValidationType (
         const Cert::ValidationType validationType
     );
@@ -219,6 +250,12 @@ public:
     Cert::CerItem* getIssuer (void) const {
         return m_CerIssuer;
     }
+    uint64_t getKeyCompromiseTime (void) const {
+        return m_KeyCompromiseTime;
+    }
+    bool isKeyCompromisedAt (const uint64_t msTime) const {
+        return (m_KeyCompromiseTime > 0) && (m_KeyCompromiseTime <= msTime);
+    }
     const ByteArray* getIssuerCertId (void) const {
         return (m_CerIssuer) ? m_CerIssuer->getCertId() : nullptr;
     }
@@ -229,10 +266,67 @@ public:
         return m_ResultValidationByCrl;
     }
     const ResultValidationByOcsp& getResultValidationByOcsp (void) const {
-        return m_ResultValidationByOcsp;
+        return *m_ResultValidationByOcsp;
     }
     ResultValidationByOcsp& getResultValidationByOcsp (void) {
-        return m_ResultValidationByOcsp;
+        return *m_ResultValidationByOcsp;
+    }
+    void setResultValidationByOcsp (
+        const std::shared_ptr<ResultValidationByOcsp>& result
+    );
+    void setResultValidationByCrl (
+        const ResultValidationByCrl& result
+    );
+    Status getStatus (void) const {
+        return { m_ValidationType, m_ResultValidationByCrl, m_ResultValidationByOcsp };
+    }
+    void setStatus (
+        const Status& status
+    ) {
+        m_ValidationType = status.validationType;
+        m_ResultValidationByCrl = status.byCrl;
+        m_ResultValidationByOcsp = status.byOcsp;
+    }
+    //  The status is told by data of this signer
+    bool isStatusBy (
+        const Cert::CerItem* cerSigner
+    ) const {
+        return ((m_ValidationType == Cert::ValidationType::CRL) && (m_ResultValidationByCrl.cerIssuer == cerSigner)) ||
+            ((m_ValidationType == Cert::ValidationType::OCSP) && (m_ResultValidationByOcsp->cerResponder == cerSigner));
+    }
+    //  The status by the revocation data used: UNDEFINED - no data or the data is not valid
+    CertStatus getCertStatus (void) const;
+    //  The status is "good" or "revoked": "unknown" of an OCSP responder is not a status, it does not know the
+    //  certificate (RFC 6960, 2.2)
+    bool isStatusDetermined (void) const {
+        return (getCertStatus() == CertStatus::GOOD) || (getCertStatus() == CertStatus::REVOKED);
+    }
+    //  The signature has data that tells the status, newer data is used instead of it
+    void setStatusInSignature (void) {
+        m_IsStatusInSignature = true;
+    }
+    bool isStatusInSignature (void) const {
+        return m_IsStatusInSignature;
+    }
+    //  The time of the final revocation known, whenever it is; 0 - there is none
+    uint64_t getRevocationTime (void) const;
+    //  The time the revocation data the status is taken from is in force until: its nextUpdate, an OCSP response without it -
+    //  for the freshness (seconds) from its thisUpdate; 0 - no data
+    uint64_t getStatusDataEnd (
+        const uint32_t freshness
+    ) const;
+    //  The revocation data the status is taken from meets the freshness for the time (CertValidator::isStatusDataFresh);
+    //  no data - nothing to judge
+    bool isStatusDataFresh (
+        const uint64_t msTime,
+        const uint32_t freshness
+    ) const;
+    //  A revocation is final, except a hold
+    bool isRevokedFinally (void) const {
+        if (getCertStatus() != CertStatus::REVOKED) return false;
+        const CrlReason reason = (m_ValidationType == Cert::ValidationType::CRL)
+            ? m_ResultValidationByCrl.revokedCertItem.crlReason : m_ResultValidationByOcsp->singleResponseInfo.revocationReason;
+        return (reason != CrlReason::CERTIFICATE_HOLD);
     }
     Cert::CerItem* getSubject (void) const {
         return m_CerSubject;
@@ -246,9 +340,7 @@ public:
     Cert::ValidationType getValidationType (void) const {
         return m_ValidationType;
     }
-    Cert::VerifyStatus getVerifyStatus (void) const {
-        return (m_CerSubject) ? m_CerSubject->getVerifyStatus() : Cert::VerifyStatus::UNDEFINED;
-    }
+    Cert::VerifyStatus getVerifyStatus (void) const;
     bool isExpired (void) const {
         return m_Expired;
     }
@@ -369,6 +461,16 @@ public:
 };  //  end class ExpectedCrlItem
 
 
+//  CertValidator::setRevocationMinThisUpdate(): nothing is taken from the caches, the revocation data is obtained from the
+//  network
+static const uint64_t REVOCATION_FROM_NETWORK = UINT64_MAX;
+//  Signing with options.revocationFreshness 0: how much earlier than the time-stamp an OCSP response may be issued to be
+//  asked for again. The time of a time-stamping service and of the other services of a provider is that of UTC to within
+//  a second (the Law of Ukraine 2155-VIII, article 26, part 2; the Requirements approved by the resolution of the Cabinet
+//  of Ministers of Ukraine No. 764 of 28.06.2024, point 45): two of them differ by two seconds at most
+static const uint64_t CLOCKS_DIFFERENCE_MS = 2000;
+
+
 class CertValidator {
     LibraryConfig*
                 m_LibConfig;
@@ -380,8 +482,24 @@ class CertValidator {
                 m_ValidationType;
     bool        m_CheckTrustedRoot;
     bool        m_CaRemovesExpiredCerts;
+    bool        m_DeltaCrlRequired;
     uint64_t    m_RevocationMinThisUpdate;
     uint64_t    m_StrictFreshnessTime;
+    std::vector<const Cert::CerItem*>
+                m_ExcludedIssuers;
+    struct ExcludedSigner {
+        const Cert::CerItem*
+                    cerSigner;
+        bool        isKeyExcluded;
+    };
+    std::vector<ExcludedSigner>
+                m_ExcludedSigners;
+    bool        m_IsStatusKnown;        //  setStatusKnown()
+    bool        m_OnlyKnownData;        //  setOnlyKnownData()
+    //  The requests that failed: a server that does not respond is asked once in a verification, whatever the number of the
+    //  time-stamps; nullptr - every time (rememberFailedRequests)
+    std::shared_ptr<std::set<std::string>>
+                m_FailedRequests;
 
     std::vector<CertChainItem*>
                 m_CertChain;
@@ -420,6 +538,13 @@ public:
         const bool caRemovesExpiredCerts
     );
 
+    //  The status without the delta CRL the certificate names is not told (signing, VERIFY_CERT); VERIFY - by the full CRL with a remark
+    void setDeltaCrlRequired (
+        const bool deltaCrlRequired
+    ) {
+        m_DeltaCrlRequired = deltaCrlRequired;
+    }
+
     bool getCheckTrustedRoot (void) const {
         return m_CheckTrustedRoot;
     }
@@ -427,7 +552,7 @@ public:
         return m_CaRemovesExpiredCerts;
     }
     //  The revocation data from the cache (OCSP) or the CRL store issued before this time is obtained again
-    //  (AUGMENT_CMS: revocationFreshness); 0 - no requirement
+    //  (AUGMENT_CMS: revocationFreshness); 0 - no requirement, REVOCATION_FROM_NETWORK - nothing is taken from the caches
     void setRevocationMinThisUpdate (
         const uint64_t revocationMinThisUpdate
     ) {
@@ -445,6 +570,72 @@ public:
     uint64_t getRevocationMinThisUpdate (void) const {
         return m_RevocationMinThisUpdate;
     }
+    void rememberFailedRequests (void) {
+        m_FailedRequests = std::make_shared<std::set<std::string>>();
+    }
+    bool isFailedRequest (
+        const std::string& request
+    ) const {
+        return m_FailedRequests && (m_FailedRequests->count(request) > 0);
+    }
+    void setFailedRequest (
+        const std::string& request
+    ) {
+        if (m_FailedRequests) m_FailedRequests->insert(request);
+    }
+    void shareFailedRequests (
+        const CertValidator& other
+    ) {
+        m_FailedRequests = other.m_FailedRequests;
+    }
+    //  A CA certificate that is not to be in the path: revoked, another path is looked for (buildCertChain)
+    void excludeIssuer (
+        const Cert::CerItem* cerIssuer
+    ) {
+        m_ExcludedIssuers.push_back(cerIssuer);
+    }
+    bool isExcludedIssuer (
+        const Cert::CerItem* cerIssuer
+    ) const {
+        return (std::find(m_ExcludedIssuers.begin(), m_ExcludedIssuers.end(), cerIssuer) != m_ExcludedIssuers.end());
+    }
+    //  A signer of revocation data that is not to be used: its certificate, or its key when it may be compromised
+    void excludeSigner (
+        const Cert::CerItem* cerSigner,
+        const bool isKeyExcluded
+    ) {
+        m_ExcludedSigners.push_back({ cerSigner, isKeyExcluded });
+    }
+    bool isExcludedSigner (
+        const Cert::CerItem* cerSigner
+    ) const {
+        return std::any_of(m_ExcludedSigners.begin(), m_ExcludedSigners.end(), [cerSigner](const ExcludedSigner& it) {
+            return (it.cerSigner == cerSigner) || (it.isKeyExcluded && cerSigner && (ba_cmp(it.cerSigner->getSpki(), cerSigner->getSpki()) == 0));
+        });
+    }
+    //  The status is already told by older data: a server that has not responded lately is not waited for again
+    void setStatusKnown (
+        const bool isStatusKnown
+    ) {
+        m_IsStatusKnown = isStatusKnown;
+    }
+    //  Nothing is requested from the network: the status is told only by the data already known - of the document and of
+    //  the caches (VERIFY: a path without a trust anchor)
+    void setOnlyKnownData (
+        const bool onlyKnownData
+    ) {
+        m_OnlyKnownData = onlyKnownData;
+    }
+    bool isOnlyKnownData (void) const {
+        return m_OnlyKnownData;
+    }
+    //  The issuers of cerItem up to the trust anchor: valid at the time, may sign certificates, the constraints are met
+    bool isValidPath (
+        const Cert::CerItem* cerItem,
+        const std::vector<Cert::CerItem*>& issuers,
+        const uint64_t msTrustTime,
+        const uint64_t msValidTime
+    ) const;
     LibraryConfig* getLibConfig (void) const {
         return m_LibConfig;
     }
@@ -464,6 +655,9 @@ public:
     const std::vector<ExpectedCertItem*>& getExpectedCerts (void) const {
         return m_ExpectedCerts;
     }
+    void removeExpectedCrls (
+        const std::function<bool(const ExpectedCrlItem&)>& isNotNeeded
+    );
     const std::vector<ExpectedCrlItem*>& getExpectedCrls (void) const {
         return m_ExpectedCrls;
     }
@@ -474,6 +668,15 @@ public:
         while (m_ExpectedCrls.size() > count) {
             delete m_ExpectedCrls.back();
             m_ExpectedCrls.pop_back();
+        }
+    }
+    //  The same for the expected certificates
+    void truncateExpectedCerts (
+        const size_t count
+    ) {
+        while (m_ExpectedCerts.size() > count) {
+            delete m_ExpectedCerts.back();
+            m_ExpectedCerts.pop_back();
         }
     }
     const std::vector<CertChainItem*>& getObtainedCerts (void) const {
@@ -495,6 +698,16 @@ public:
     int checkResponderStatus (
         Cert::CerItem* cerResponder
     );
+    //  Signing with options.revocationFreshness (seconds), after getStatus(): the revocation data of the chain that does
+    //  not meet the freshness for the time (isStatusDataFresh; 0 - all of it) is obtained again from the network, once
+    //  (with 0 an OCSP response issued no more than CLOCKS_DIFFERENCE_MS before the time - up to twice more, a second apart).
+    //  The certificate of an OCSP responder without id-pkix-ocsp-nocheck: its status is determined as VERIFY does it (by
+    //  OCSP if the certificate names a responder, else by CRL), by data that meets the freshness as well. What is
+    //  obtained does not meet the freshness - RET_UAPKI_CERT_STATUS_UNKNOWN
+    int obtainFreshStatus (
+        const uint64_t msTime,
+        const uint32_t freshness
+    );
     //  After getStatus() of a TSA that is its own trust anchor (a trusted list): the OCSP response about its certificate
     //  for the validation data of the signature. The trust does not depend on it: a response that is not obtained or
     //  proves nothing is not an error (isObtained = false), only the status "revoked" is
@@ -507,13 +720,14 @@ public:
     //  a self-signed root are added to chainItems (an item already there is reused), each link is
     //  verified, the root is marked. A missing issuer is expected: RET_UAPKI_CERT_ISSUER_NOT_FOUND.
     //  msTrustTime - the time the trust is decided at (0 - now): the chain ends at the first certificate trusted
-    //  then, see Cert::CerItem::isTrustedAt()
+    //  then, see Cert::CerItem::isTrustedAt(). msValidTime - the time the certificates of the path are to be valid at (0 - the same)
     int buildCertChain (
         const CertEntity certEntity,
         Cert::CerItem* cerItem,
         std::vector<CertChainItem*>& chainItems,
         CertChainItem** subjectItem = nullptr,
-        const uint64_t msTrustTime = 0
+        const uint64_t msTrustTime = 0,
+        const uint64_t msValidTime = 0
     );
     int addChainItem (
         std::vector<CertChainItem*>& chainItems,
@@ -550,7 +764,8 @@ public:
         const uint64_t validateTime,
         const bool needUpdateCert,
         ResultValidationByCrl& resultValidation,
-        JSON_Object* joResult = nullptr
+        JSON_Object* joResult = nullptr,
+        const bool onlyKnown = false
     );
     int validateByOcsp (
         Cert::CerItem* cerSubject,
@@ -600,21 +815,86 @@ public:
         const char* keyName
     );
 
+    //  What CRL is looked for
+    struct CrlQuery {
+        const Cert::CerItem*
+                    cerSubject;
+        uint64_t    validateTime;
+        const Crl::CrlItem*
+                    crlFull;        //  nullptr - a full CRL, else - a delta CRL that updates this one
+        const ByteArray*
+                    baMinNumber;    //  The least number of the CRL, nullptr - any
+        bool        onlyKnown;      //  Nothing is downloaded
+        bool        onlyNewest;     //  The newest CRL known is out of date - an older one that is still in force is not taken
+        bool        hasFallback;    //  The status is told without the download too: an address that has not responded lately is not waited for
+        uint64_t    msQueued;       //  The time the request began to wait for its turn to download
+    };  //  end struct CrlQuery
+
+    //  One of the CRLs known that is usable at the time. An error - crlItem is the one whose signature is not verified, if any
+    int findKnownCrl (
+        const CrlQuery& query,
+        const bool isOwn,
+        Crl::CrlItem** crlItem,
+        Cert::CerItem** cerCrlSigner
+    );
+    int downloadCrl (
+        const CrlQuery& query,
+        const std::vector<std::string>& uris,
+        Crl::CrlItem** crlItem,
+        Cert::CerItem** cerCrlSigner
+    );
+    //  A CRL of the key that signed the certificate: known, else downloaded; else a known one of another key of the issuer
     int getCrl (
-        Crl::CrlStore& crlStore,
-        Cert::CerStore& cerStore,
-        const Cert::CerItem* cerSubject,
-        const uint64_t validateTime,
-        const ByteArray** baCrlNumber,
+        const CrlQuery& query,
         Crl::CrlItem** crlItem,
         Cert::CerItem** cerCrlSigner,
+        bool& isOtherKey,
         JSON_Object* joResult = nullptr
+    );
+    //  The full CRL and, if the certificate has the address of a delta CRL, the delta CRL: crlFull, crlItem, cerIssuer
+    int getCrls (
+        const Cert::CerItem* cerSubject,
+        const uint64_t validateTime,
+        const bool onlyKnown,
+        ResultValidationByCrl& resultValidation,
+        JSON_Object* joResult
+    );
+    //  What this CRL tells about the certificate; false - nothing: it is not signed for its issuer, was issued after it expired
+    bool statusByCrl (
+        const Cert::CerItem* cerSubject,
+        Crl::CrlItem& crlItem,
+        ResultValidationByCrl& resultValidation
+    );
+    bool isRevokedByKnownCrl (
+        const Cert::CerItem* cerSubject
+    );
+    //  The status of a certificate before signing: by OCSP (a response the certificate signs itself tells nothing), else
+    //  by CRL. Only the status "good" is RET_OK
+    int validateStatus (
+        CertChainItem& chainItem,
+        const uint64_t validateTime,
+        const bool byOcsp
+    );
+    //  obtainFreshStatus(): the status of one certificate. The data it has that does not meet the freshness (0 - any) is
+    //  replaced with data obtained from the network
+    int obtainFreshData (
+        CertChainItem& chainItem,
+        const bool byOcsp,
+        const uint64_t msTime,
+        const uint32_t freshness
+    );
+    //  A revocation is final, except a hold (RFC 5280, 3.3: an entry stays in the CRLs until the certificate expires, and 6.3.3:
+    //  the CRLs are checked until one tells it): the newest of the CRLs known that tells it, also an expired one
+    bool findRevocation (
+        const Cert::CerItem* cerSubject,
+        ResultValidationByCrl& resultValidation,
+        std::vector<const Crl::RevokedCertItem*>& revokedItems
     );
     //  One check of an OCSP response for all callers (sign, VERIFY_CERT, VERIFY online and embedded):
     //  the SingleResponse about baSerialNumber of cerIssuer, the responder signature and its authority.
     //  The certificates of the response are added to the store (and to addedCerts)
-    //  The one way a CRL gets into the cache (ADD_CRL, a download): signed by its issuer
-    //  (verifyCrlIssuer), and if it is for cerSubject - by the key that signed cerSubject
+    //  The one way a CRL gets into the cache (ADD_CRL, a download) and into the store of a document: signed by its issuer
+    //  (crlSigners), and if it is for cerSubject - by the key that signed cerSubject
     int addCrlToStore (
         Crl::CrlStore& crlStore,
         Cert::CerStore& cerStore,
@@ -624,11 +904,12 @@ public:
         bool& isUnique,
         Crl::CrlItem** crlItem
     );
-    //  The CRL is signed by the certificate of its issuer (name, key id) having cRLSign
-    int verifyCrlIssuer (
+    //  The certificates of the CRL issuer (name, key id) having cRLSign whose key verifies the CRL, the better ones first
+    int crlSigners (
         Crl::CrlItem& crlItem,
         Cert::CerStore& cerStore,
-        Cert::CerItem** cerCrlSigner
+        std::vector<Cert::CerItem*>& cerSigners,
+        const uint64_t documentId = 0
     );
     //  The CRL is signed by the issuer of cerSubject (same name and key) having cRLSign
     int verifyCrlSigner (
@@ -640,6 +921,7 @@ public:
     int processResponseData (
         Ocsp::OcspHelper& ocspHelper,
         const ByteArray* baSerialNumber,
+        const bool isNegative,
         Cert::CerItem* cerIssuer,
         ResultValidationByOcsp& resultValidation,
         std::vector<Cert::CerItem*>* addedCerts = nullptr,
@@ -696,16 +978,65 @@ bool checkCertUsage (
     const Cert::CerItem* cerItem
 );
 
+//  The certificate has a path to a trust anchor, every link verified. Whether it has does not depend on the time: a certificate
+//  that may be a trust anchor (of INIT or of a trusted list, whatever its service is now) ends the path. A search of the path
+//  that was stopped by its limit gives no path
+bool hasTrustAnchor (
+    Cert::CerStore& cerStore,
+    const Cert::CerItem* cerItem
+);
+
+//  No revocation status is looked for: the certificate has none (CerItem::isNoRevocationCheck()) or it is of an OCSP
+//  responder with id-pkix-ocsp-nocheck. That extension is only for OCSP responders (RFC 6960, 4.2.2.2.1): in any
+//  other certificate, or in another role of it, it is forbidden (checkChainConstraints) and does not hide a revocation.
+//  certEntity UNDEFINED - the certificate itself, without a role (VERIFY_CERT)
+bool isStatusNotChecked (
+    const CertEntity certEntity,
+    const Cert::CerItem* cerItem
+);
+
+//  The response "good" is signed by the key it tells about, and it is not the key of the issuer: who has a stolen key with
+//  id-kp-OCSPSigning would tell that it is not revoked. Such a response proves nothing (RFC 6960, 3.2, 4: the signer must
+//  be authorized, and that is what is being asked)
+bool isSignedBySubject (
+    const ResultValidationByOcsp& resultValidation,
+    const Cert::CerItem* cerSubject,
+    const Cert::CerItem* cerIssuer
+);
+
+//  The freshness of status data for a time as the field revocationFreshness of a validation policy tells it (VERIFY,
+//  FULL-ETSI; seconds): 0 - the data is issued not before the time (ETSI EN 319 102-1, 5.2.5.4, NOTE 2); else data with
+//  nextUpdate is in force at the time, an OCSP response without it is issued later than the seconds before the time
+//  (LibraryConfig::OcspParams::isFresh)
+bool isStatusDataFresh (
+    const uint64_t msThisUpdate,
+    const uint64_t msNextUpdate,
+    const uint64_t msTime,
+    const uint32_t freshness
+);
+
+//  The time the freshness of options.revocationFreshness of signing is counted for: of the signature time-stamp obtained
+//  in the call. 0: the status data is to be issued not earlier than that time, and thisUpdate has whole seconds (RFC 5280,
+//  4.1.2.5.2; RFC 6960, 4.2.2.1) - for a time with a fraction of a second the time is the beginning of the next second,
+//  and it is waited for (less than a second); a time of whole seconds is not waited for
+uint64_t freshnessTime (
+    const uint64_t msSignatureTimeStamp,
+    const uint32_t freshness
+);
+
 //  The constraints a certificate of a built chain breaks (the first one)
 enum class ChainConstraint : uint32_t {
     NONE                        = 0,
     ISSUER_NOT_CA               = 1,    //  RFC 5280, 6.1.4 (k): basicConstraints cA of an issuer
     PATH_LENGTH                 = 2,    //  RFC 5280, 6.1.4 (l), (m): pathLenConstraint
     SIGNER_KEY_USAGE            = 3,    //  RFC 5280, 4.2.1.3: digitalSignature or nonRepudiation
-    TSP_KEY_PURPOSE             = 4,    //  RFC 3161, 2.3: id-kp-timeStamping
+    TSP_KEY_PURPOSE             = 4,    //  RFC 3161, 2.3: id-kp-timeStamping; RFC 5280, 4.2.1.12: the key usage consistent with it
     UNKNOWN_CRITICAL_EXTENSION  = 5,    //  RFC 5280, 4.2 (the check is optional)
-    FORBIDDEN_EXTENSION         = 6     //  as EU DSS: ocsp-nocheck in a signing or TSA certificate (RFC 6960, 4.2.2.2.1),
-                                        //  ocsp-nocheck or noRevAvail in a CA certificate (RFC 9608, 2)
+    FORBIDDEN_EXTENSION         = 6,    //  ocsp-nocheck in a certificate that is not of an OCSP responder (RFC 6960, 4.2.2.2.1),
+                                        //  noRevAvail in a CA certificate or in one that names a source of its
+                                        //  revocation status (RFC 9608, 2 and 4), as EU DSS
+    NAME_CONSTRAINTS            = 7,    //  RFC 5280, 4.2.1.10: nameConstraints of a CA above
+    POLICY_CONSTRAINTS          = 8     //  RFC 5280, 4.2.1.11: a CA above requires a valid policy, there is none
 };  //  end enum ChainConstraint
 
 //  One check for SIGN, VERIFY_CERT and VERIFY: the certificate of chainItem and its issuers in chain
@@ -724,7 +1055,9 @@ const char* chainConstraintToStr (
 //  NOTE 4; 5.6.2.1, NOTE 3). By default the CAs keep the status (caRemovesExpiredCerts false: the data covers the
 //  certificate). If the data says since when the expired certificates are kept - expiredCertsOnCRL (ITU-T X.509)
 //  of a CRL, archiveCutoff (RFC 6960, 4.4.4) of an OCSP response - it is processed as for a CA that removes them,
-//  as EU DSS: the data covers the certificate if it expired not before min(thisUpdate, that date).
+//  as EU DSS: the data covers the certificate if it expired not before min(thisUpdate, that date). A trusted list may
+//  tell the same date of the service that issued the data (msListedSince, 0 - it does not): what the data says prevails
+//  (ETSI TS 119 612, 5.5.9.1).
 //  certHash (Common PKI, 1.3.36.8.3.13) of an OCSP response is not checked: the Ukrainian QTSPs (KNEDP) do not
 //  produce it. If they do, it is to be added (a matching certHash covers the certificate, as EU DSS); until then
 //  the status is trusted without it
@@ -732,7 +1065,15 @@ bool revocationCoversCert (
     const Cert::CerItem* cerSubject,
     const uint64_t msThisUpdate,
     const uint64_t msExpiredCertsSince,
-    const bool caRemovesExpiredCerts
+    const bool caRemovesExpiredCerts,
+    const uint64_t msListedSince
+);
+
+//  msListedSince of an OCSP response: a responder that is not listed itself is a part of the service of the CA (5.5.1.1)
+uint64_t expiredCertsSinceByList (
+    const Cert::CerItem* cerResponder,
+    const Cert::CerItem* cerIssuer,
+    const uint64_t msThisUpdate
 );
 
 const char* certEntityToStr (

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -185,20 +185,23 @@ static CM_ERROR cm_key_get_public_key (
     return cm_err;
 }   //  cm_key_get_public_key
 
-static CM_ERROR cm_key_sign (
+static CM_ERROR cm_key_sign_buffers (
         CM_SESSION_API* session,
         const CM_UTF8_CHAR* signAlgo,
         const CM_BYTEARRAY* baSignAlgoParams,
+        const CM_SIGN_TYPE type,
         const uint32_t count,
-        const CM_BYTEARRAY** abaHashes,
+        const CM_BYTEARRAY** abaData,
         CM_BYTEARRAY*** abaSignatures
 )
 {
-    DEBUG_OUTPUT("cm_key_sign()");
+    DEBUG_OUTPUT("cm_key_sign_buffers()");
     if (!session) return RET_CM_NO_SESSION;
-    if (!signAlgo || (count == 0) || !abaHashes || !abaSignatures) return RET_CM_INVALID_PARAMETER;
+    if (
+        !signAlgo || ((type != SIGN_TYPE_DATA) && (type != SIGN_TYPE_HASH)) ||
+        (count == 0) || !abaData || !abaSignatures
+    ) return RET_CM_INVALID_PARAMETER;
 
-    const string s_signalgo = string((const char*)signAlgo);
     CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
     if (!ss_ctx) return RET_CM_NO_SESSION;
 
@@ -209,37 +212,122 @@ static CM_ERROR cm_key_sign (
     CryptokiStorage::KeyInfo& selected_key = storage.selectedKey();
     if (!selected_key.isPresent()) return RET_CM_KEY_NOT_SELECTED;
 
-    //  The hash of RSASSA-PSS is in the parameters of the signature algorithm
-    const size_t expected_hsize = hash_get_size(CryptokiStorage::hashAlgBySignAlgo(selected_key, s_signalgo, baSignAlgoParams));
-    if (expected_hsize == 0) return RET_CM_UNSUPPORTED_ALG;
-    for (uint32_t i = 0; i < count; i++) {
-        if (ba_get_len((const ByteArray*)abaHashes[i]) != expected_hsize) return RET_CM_INVALID_HASH;
-    }
+    return storage.sign(
+        selected_key,
+        string((const char*)signAlgo),
+        baSignAlgoParams,
+        type,
+        count,
+        abaData,
+        abaSignatures
+    );
+}   //  cm_key_sign_buffers
 
-    CM_BYTEARRAY** aba_signatures = (CM_BYTEARRAY**)calloc(count, sizeof(CM_BYTEARRAY*));
-    if (!aba_signatures) return RET_CM_GENERAL_ERROR;
-
-    for (uint32_t i = 0; i < count; i++) {
-        const CM_ERROR cm_err = storage.signHash(
-            selected_key,
-            s_signalgo,
-            baSignAlgoParams,
-            abaHashes[i],
-            &aba_signatures[i]
-        );
-        if (cm_err != RET_OK) {
-            for (size_t j = 0; j < i; j++) {
-                ba_free((ByteArray*)aba_signatures[j]);
-                aba_signatures[j] = nullptr;
-            }
-            ::free(aba_signatures);
-            return cm_err;
-        }
-    }
-
-    *abaSignatures = aba_signatures;
-    return RET_OK;
+static CM_ERROR cm_key_sign (
+        CM_SESSION_API* session,
+        const CM_UTF8_CHAR* signAlgo,
+        const CM_BYTEARRAY* baSignAlgoParams,
+        const uint32_t count,
+        const CM_BYTEARRAY** abaHashes,
+        CM_BYTEARRAY*** abaSignatures
+)
+{
+    DEBUG_OUTPUT("cm_key_sign()");
+    return cm_key_sign_buffers(session, signAlgo, baSignAlgoParams, SIGN_TYPE_HASH, count, abaHashes, abaSignatures);
 }   //  cm_key_sign
+
+//  The signature of data given in parts: the data are collected and signed when they end
+static CM_ERROR cm_key_sign_init (
+        CM_SESSION_API* session,
+        const CM_UTF8_CHAR* signAlgo,
+        const CM_BYTEARRAY* baSignAlgoParams
+)
+{
+    DEBUG_OUTPUT("cm_key_sign_init()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!signAlgo) return RET_CM_INVALID_PARAMETER;
+
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    CryptokiStorage& storage = ss_ctx->getStorage();
+    if (!storage.isOpened()) return RET_CM_STORAGE_NOT_OPEN;
+    if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
+
+    CryptokiStorage::KeyInfo& selected_key = storage.selectedKey();
+    if (!selected_key.isPresent()) return RET_CM_KEY_NOT_SELECTED;
+
+    ss_ctx->resetLongSign();
+
+    bool is_found = false;
+    for (const auto& it : selected_key.signAlgo) {
+        is_found = is_found || (it == string((const char*)signAlgo));
+    }
+    if (!is_found) return RET_CM_UNSUPPORTED_ALG;
+
+    ss_ctx->signAlgo().algorithm = string((const char*)signAlgo);
+    if (baSignAlgoParams) {
+        ss_ctx->signAlgo().baParameters = ba_copy_with_alloc((const ByteArray*)baSignAlgoParams, 0, 0);
+        if (!ss_ctx->signAlgo().baParameters) return RET_CM_GENERAL_ERROR;
+    }
+    return RET_OK;
+}   //  cm_key_sign_init
+
+static CM_ERROR cm_key_sign_update (
+        CM_SESSION_API* session,
+        const CM_BYTEARRAY* baData
+)
+{
+    DEBUG_OUTPUT("cm_key_sign_update()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baData) return RET_CM_INVALID_PARAMETER;
+
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+    if (!ss_ctx->signAlgo().isPresent()) return RET_CM_KEY_NOT_SELECTED;
+
+    ss_ctx->signData().insert(ss_ctx->signData().end(), baData->buf, baData->buf + baData->len);
+    return RET_OK;
+}   //  cm_key_sign_update
+
+static CM_ERROR cm_key_sign_final (
+        CM_SESSION_API* session,
+        CM_BYTEARRAY** baSignature
+)
+{
+    DEBUG_OUTPUT("cm_key_sign_final()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baSignature) return RET_CM_INVALID_PARAMETER;
+
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    CryptokiStorage& storage = ss_ctx->getStorage();
+    if (!storage.isOpened()) return RET_CM_STORAGE_NOT_OPEN;
+    if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
+
+    CryptokiStorage::KeyInfo& selected_key = storage.selectedKey();
+    if (!selected_key.isPresent() || !ss_ctx->signAlgo().isPresent()) return RET_CM_KEY_NOT_SELECTED;
+
+    const CM_BYTEARRAY data = { ss_ctx->signData().data(), ss_ctx->signData().size() };
+    const CM_BYTEARRAY* ref_data = &data;
+    CM_BYTEARRAY** aba_signatures = nullptr;
+    const CM_ERROR cm_err = storage.sign(
+        selected_key,
+        ss_ctx->signAlgo().algorithm,
+        (const CM_BYTEARRAY*)ss_ctx->signAlgo().baParameters,
+        SIGN_TYPE_DATA,
+        1,
+        &ref_data,
+        &aba_signatures
+    );
+    if (cm_err == RET_OK) {
+        *baSignature = aba_signatures[0];
+        ::free(aba_signatures);
+    }
+    ss_ctx->resetLongSign();
+    return cm_err;
+}   //  cm_key_sign_final
 
 static CM_ERROR cm_key_get_csr (
         CM_SESSION_API* session,
@@ -282,6 +370,8 @@ static CM_ERROR cm_key_get_csr (
     ExtnRequestHelper extnreq_helper;
     CertReqBuilder certreq_builder;
     const char* eku_device = nullptr;
+    const CM_BYTEARRAY* rba_tbs = nullptr;
+    CM_BYTEARRAY** aba_signatures = nullptr;
 
     DO(extnreq_helper.parse((const ByteArray*)baExtensionRequest));
     DO(extnreq_helper.addQcStatementsDefault());
@@ -323,14 +413,19 @@ static CM_ERROR cm_key_get_csr (
         rba_signalgoparams = sba_null.get();
     }
 
-    cm_err = storage.signData(
+    rba_tbs = (const CM_BYTEARRAY*)certreq_builder.getTbsEncoded();
+    cm_err = storage.sign(
         selected_key,
         s_signalgo,
         (const CM_BYTEARRAY*)rba_signalgoparams,
-        (const CM_BYTEARRAY*)certreq_builder.getTbsEncoded(),
-        (CM_BYTEARRAY**)&sba_signvalue
+        SIGN_TYPE_DATA,
+        1,
+        &rba_tbs,
+        &aba_signatures
     );
     if (cm_err != RET_OK) return cm_err;
+    (void)sba_signvalue.set((ByteArray*)aba_signatures[0]);
+    ::free(aba_signatures);
 
     DO(certreq_builder.encodeCertRequest(
         s_signalgo,
@@ -451,17 +546,92 @@ static CM_ERROR cm_key_decrypt (
     return storage.decrypt(selected_key, baAlgorithmIdentifier, baSource, baDest);
 }   //  cm_key_decrypt
 
+static CM_ERROR cm_key_kem_unwrap_key (
+        CM_SESSION_API* session,
+        const CM_BYTEARRAY* baKem,
+        const CM_BYTEARRAY* baKemCt,
+        const CM_BYTEARRAY* baKdf,
+        const CM_BYTEARRAY* baWrap,
+        const uint32_t kekLength,
+        const CM_BYTEARRAY* baUkm,
+        const CM_BYTEARRAY* baWrappedKey,
+        CM_BYTEARRAY** baSessionKey
+)
+{
+    DEBUG_OUTPUT("cm_key_kem_unwrap_key()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baKem || !baKemCt || !baKdf || !baWrap || !baWrappedKey || !baSessionKey) return RET_CM_INVALID_PARAMETER;
+
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    CryptokiStorage& storage = ss_ctx->getStorage();
+    if (!storage.isOpened()) return RET_CM_STORAGE_NOT_OPEN;
+    if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
+
+    CryptokiStorage::KeyInfo& selected_key = storage.selectedKey();
+    if (!selected_key.isPresent()) return RET_CM_KEY_NOT_SELECTED;
+
+    return storage.kemUnwrapKey(selected_key, baKem, baKemCt, baKdf, baWrap, kekLength, baUkm, baWrappedKey, baSessionKey);
+}   //  cm_key_kem_unwrap_key
+
+
+//  What the selected key needs right now: the confirmation it asks for and, for a key of a token with a button,
+//  the button as it is. The token is asked each time: the answer changes while the user reaches for the button
+static CM_ERROR cm_key_get_state (
+        CM_SESSION_API* session,
+        CM_JSON_PCHAR* keyState
+)
+{
+    DEBUG_OUTPUT("cm_key_get_state()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!keyState) return RET_CM_INVALID_PARAMETER;
+
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    CryptokiStorage& storage = ss_ctx->getStorage();
+    if (!storage.isOpened()) return RET_CM_STORAGE_NOT_OPEN;
+    if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
+
+    CryptokiStorage::KeyInfo& selected_key = storage.selectedKey();
+    if (!selected_key.isPresent()) return RET_CM_KEY_NOT_SELECTED;
+
+    ParsonHelper json;
+    JSON_Object* jo_state = json.create();
+    if (!jo_state) return RET_CM_GENERAL_ERROR;
+
+    bool ready = true;
+    if (selected_key.presence != CryptokiStorage::Presence::NONE) {
+        if (json_object_set_string(jo_state, "presence", CmCryptoki::presenceToStr(selected_key.presence)) != JSONSuccess) return RET_CM_JSON_FAILURE;
+    }
+    if (
+        (selected_key.presence == CryptokiStorage::Presence::BUTTON) ||
+        (selected_key.presence == CryptokiStorage::Presence::BUTTON_EACH)
+    ) {
+        bool pressed = false;
+        const CM_ERROR cm_err = storage.getButtonState(selected_key, pressed, ready);
+        if (cm_err != RET_OK) return cm_err;
+        if (json_object_set_boolean(jo_state, "buttonPressed", pressed) != JSONSuccess) return RET_CM_JSON_FAILURE;
+    }
+    if (json_object_set_boolean(jo_state, "ready", ready) != JSONSuccess) return RET_CM_JSON_FAILURE;
+
+    if (!json.serialize((char**)keyState)) return RET_CM_GENERAL_ERROR;
+    return RET_OK;
+}   //  cm_key_get_state
+
 
 void CmCryptoki::SessionContext::assignKeyApi (void)
 {
+    m_KeyApi.version = CM_API_VERSION;
     m_KeyApi.getInfo = cm_key_get_info;
     m_KeyApi.getPublicKey = cm_key_get_public_key;
     m_KeyApi.initKeyUsage = nullptr;
     m_KeyApi.setOtp = nullptr;
     m_KeyApi.sign = cm_key_sign;
-    m_KeyApi.signInit = nullptr;
-    m_KeyApi.signUpdate = nullptr;
-    m_KeyApi.signFinal = nullptr;
+    m_KeyApi.signInit = cm_key_sign_init;
+    m_KeyApi.signUpdate = cm_key_sign_update;
+    m_KeyApi.signFinal = cm_key_sign_final;
     m_KeyApi.getCertificates = nullptr;
     m_KeyApi.addCertificate = nullptr;
     m_KeyApi.getCsr = cm_key_get_csr;
@@ -472,4 +642,7 @@ void CmCryptoki::SessionContext::assignKeyApi (void)
     m_KeyApi.encrypt = nullptr;
     m_KeyApi.setInfo = nullptr;
     m_KeyApi.exportKey = nullptr;
+    m_KeyApi.getState = cm_key_get_state;
+    m_KeyApi.signBuffers = cm_key_sign_buffers;
+    m_KeyApi.kemUnwrapKey = cm_key_kem_unwrap_key;
 }

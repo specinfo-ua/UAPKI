@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -143,62 +143,6 @@ int ba_to_uint64(const ByteArray *ba, uint64_t *buf, size_t buf_len)
     CHECK_PARAM(buf_len == (ba->len + UINT64_LEN - 1) / UINT64_LEN);
 
     DO(uint8_to_uint64(ba->buf, ba->len, buf, buf_len));
-
-cleanup:
-
-    return ret;
-}
-
-int ba_from_uint64(const uint64_t *buf, size_t buf_len, ByteArray *ba)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(buf != NULL);
-    CHECK_PARAM(buf_len != 0);
-    CHECK_PARAM(ba != NULL);
-
-    ba->len = buf_len * UINT64_LEN;
-    REALLOC_CHECKED(ba->buf, ba->len, ba->buf);
-    DO(uint64_to_uint8(buf, buf_len, ba->buf, ba->len));
-
-cleanup:
-
-    return ret;
-}
-
-int ba_from_uint32(const uint32_t *buf, size_t buf_len, ByteArray *ba)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(buf != NULL);
-    CHECK_PARAM(buf_len != 0);
-    CHECK_PARAM(ba != NULL);
-
-    ba->len = buf_len * UINT32_LEN;
-    REALLOC_CHECKED(ba->buf, ba->len, ba->buf);
-    DO(uint32_to_uint8(buf, buf_len, ba->buf, ba->len));
-
-cleanup:
-
-    return ret;
-}
-
-int ba_trim_leading_zeros(ByteArray *ba)
-{
-    size_t i;
-    int ret = RET_OK;
-
-    CHECK_PARAM(ba);
-    CHECK_PARAM(ba->buf);
-
-    i = ba->len - 1;
-    while (ba->buf[i] == 0 && i != 0) {
-        i--;
-    }
-    i++;
-
-    REALLOC_CHECKED(ba->buf, i, ba->buf);
-    ba->len = i;
 
 cleanup:
 

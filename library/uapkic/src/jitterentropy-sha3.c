@@ -26,48 +26,23 @@
 #include "jitterentropy-sha3.h"
 #include "jitterentropy.h"
 
-#include <string.h>
-
 #include "byte-array-internal.h"
-#include "sha3.h"
 
 void jent_sha3_256_init(struct jent_sha_ctx *ctx)
 {
-	/* A context on the stack is not initialized: nothing is read from it */
-	ctx->impl = NULL;
+	(void)sha3_init(&ctx->impl, SHA3_VARIANT_256);
 }
 
 void jent_sha3_update(struct jent_sha_ctx *ctx, const uint8_t *in, size_t inlen)
 {
-	ByteArray data;
+	const ByteArray data = { (uint8_t *)in, inlen };
 
-	if (!ctx->impl)
-		ctx->impl = sha3_alloc(SHA3_VARIANT_256);
-	if (!ctx->impl || !in || !inlen)
-		return;
-
-	data.buf = (uint8_t *)in;
-	data.len = inlen;
-	(void)sha3_update((Sha3Ctx *)ctx->impl, &data);
+	(void)sha3_update(&ctx->impl, &data);
 }
 
 void jent_sha3_final(struct jent_sha_ctx *ctx, uint8_t *digest)
 {
-	ByteArray *hash = NULL;
-
-	if (!ctx->impl)
-		ctx->impl = sha3_alloc(SHA3_VARIANT_256);
-	if (ctx->impl && (sha3_final((Sha3Ctx *)ctx->impl, &hash) == 0) && hash &&
-	    (hash->len == JENT_SHA3_256_SIZE_DIGEST)) {
-		memcpy(digest, hash->buf, JENT_SHA3_256_SIZE_DIGEST);
-	} else {
-		/* No digest: the caller gets no data of the previous one */
-		memset(digest, 0, JENT_SHA3_256_SIZE_DIGEST);
-	}
-	ba_free_private(hash);
-	/* The context is left ready for the next message */
-	sha3_free((Sha3Ctx *)ctx->impl);
-	ctx->impl = NULL;
+	sha3_final_to(&ctx->impl, digest);
 }
 
 int jent_sha3_alloc(void **hash_state)
@@ -85,13 +60,8 @@ int jent_sha3_alloc(void **hash_state)
 
 void jent_sha3_dealloc(void *hash_state)
 {
-	struct jent_sha_ctx *ctx = (struct jent_sha_ctx *)hash_state;
-
-	if (!ctx)
-		return;
-	sha3_free((Sha3Ctx *)ctx->impl);
-	ctx->impl = NULL;
-	jent_zfree(ctx, JENT_SHA_MAX_CTX_SIZE);
+	if (hash_state)
+		jent_zfree(hash_state, JENT_SHA_MAX_CTX_SIZE);
 }
 
 int jent_sha3_tester(void)

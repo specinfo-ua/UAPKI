@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.17)
 
+#  The provider is a part of the library uapki (see uapki/CMakeLists.txt): its own library is not built
+if(UAPKI_BUILTIN_PROVIDERS)
+    message(STATUS "cm-pkcs11: built into uapki")
+    return()
+endif()
+
 project(cm-pkcs11 VERSION 1.1.0 LANGUAGES C CXX)
 
 message(STATUS "Project: ${PROJECT_NAME} (version: ${PROJECT_VERSION})")
@@ -76,14 +82,19 @@ aux_source_directory(${PATH_PRJ}/src/storage TOKEN_STORAGE_SOURCES)
 aux_source_directory(${PATH_COMMON_CRYPTOKI} TOKEN_CRYPTOKI_SOURCES)
 aux_source_directory(${PATH_COMMON_JSON} COMMON_JSON_SOURCES)
 set(COMMON_PKIX_SOURCES
+    ${PATH_COMMON_PKIX}/aid.c
+    ${PATH_COMMON_PKIX}/key-wrap.c
+    ${PATH_COMMON_PKIX}/private-key.c
     ${PATH_COMMON_PKIX}/ba-utils.c
     ${PATH_COMMON_PKIX}/certreq-builder.cpp
     ${PATH_COMMON_PKIX}/dstu-ns.cpp
     ${PATH_COMMON_PKIX}/dstu4145-params.c
     ${PATH_COMMON_PKIX}/ecdsa-params.c
     ${PATH_COMMON_PKIX}/extnreq-helper.cpp
+    ${PATH_COMMON_PKIX}/hkdf.c
     ${PATH_COMMON_PKIX}/iconv-utils.c
     ${PATH_COMMON_PKIX}/iso15946.c
+    ${PATH_COMMON_PKIX}/key-encap.c
     ${PATH_COMMON_PKIX}/key-trans.c
     ${PATH_COMMON_PKIX}/oids.c
     ${PATH_COMMON_PKIX}/oid-utils.c

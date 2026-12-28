@@ -41,6 +41,9 @@ public record TimeStampInfo(
         @SerializedName("hashedMessage") String hashedMessageRaw,
         String statusDigest,
         String statusSignature,
+        //  Стан сертифіката служби на час позначки: "VALID" - позначка враховується, "INVALID", "INDETERMINATE" - ні;
+        //  null - не перевірявся (тип перевірки STRUCT або сама позначка не чинна)
+        String statusCertificate,
         String signerCertId) {
 
     public TimeStampInfo {

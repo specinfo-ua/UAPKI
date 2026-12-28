@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -29,6 +29,7 @@
 #ifndef UAPKIC_AES_H
 #define UAPKIC_AES_H
 
+#include <stdbool.h>
 #include "byte-array.h"
 
 
@@ -160,6 +161,17 @@ UAPKIC_EXPORT int aes_init_wrap(AesCtx* ctx, const ByteArray* key, const ByteArr
 UAPKIC_EXPORT int aes_init_wrap_pad(AesCtx* ctx, const ByteArray* key);
 
 /**
+ * Ініціалізація контексту AES для загортання ключа на функції розшифрування блока
+ * (SP 800-38F, 5.1: KW і KWP з AES inverse cipher function).
+ *
+ * @param ctx контекст AES
+ * @param key ключ шифрування ключа
+ * @param pad режим KWP (інакше KW)
+ * @return код помилки
+ */
+UAPKIC_EXPORT int aes_init_wrap_inverse(AesCtx* ctx, const ByteArray* key, bool pad);
+
+/**
  * Ініціалізує контекст для вироблення імітовставки у режимі CMAC (NIST SP 800-38B, RFC 4493).
  * Дані подаються функцією aes_update_mac, імітовставка виробляється функцією aes_final_mac.
  *
@@ -255,13 +267,6 @@ UAPKIC_EXPORT int aes_decrypt_mac(AesCtx* ctx, const ByteArray* auth_data,
  * @param ctx контекст AES
  */
 UAPKIC_EXPORT void aes_free(AesCtx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму AES.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int aes_self_test(void);
 
 #ifdef  __cplusplus
 }

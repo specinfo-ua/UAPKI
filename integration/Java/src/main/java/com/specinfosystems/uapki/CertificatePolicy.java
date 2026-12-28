@@ -27,10 +27,12 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.List;
+
 /**
  * Політика сертифіката
  */
-public record CertificatePolicy(String policyIdentifier) {
+public record CertificatePolicy(String policyIdentifier, List<PolicyQualifier> policyQualifiers) {
 
     public CertificatePolicy {
         policyIdentifier = Util.str(policyIdentifier);

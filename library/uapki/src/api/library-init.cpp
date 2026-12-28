@@ -28,10 +28,13 @@
 #define FILE_MARKER "uapki/api/library-init.cpp"
 
 #include "api-json-internal.h"
+#include <ctype.h>
+#include "doc-json.h"
 #include "http-helper.h"
 #include "ocsp-helper.h"
 #include "parson-helper.h"
 #include "time-util.h"
+#include "trust-list-update.h"
 #include "tsp-helper.h"
 #include "uapki-ns-util.h"
 
@@ -164,6 +167,25 @@ cleanup:
     return ret;
 }   //  setup_crl_cache
 
+//  An address of a trusted list: of http or https, the scheme and "://" (RFC 9110, 4.2.1, 4.2.2; RFC 3986, 3.1: the scheme
+//  is in letters of any case), without spaces and control characters
+static bool is_http_url (const string& url)
+{
+    const size_t scheme_end = url.find("://");
+    if (scheme_end == string::npos) return false;
+
+    string scheme = url.substr(0, scheme_end);
+    for (auto& it : scheme) {
+        it = (char)tolower((unsigned char)it);
+    }
+    if ((scheme != "http") && (scheme != "https")) return false;
+
+    for (const char it : url) {
+        if (((unsigned char)it <= 0x20) || (it == 0x7F)) return false;
+    }
+    return true;
+}   //  is_http_url
+
 static int setup_ocsp (LibraryConfig& libConfig, JSON_Object* joParams)
 {
     LibraryConfig::OcspParams ocsp_params;
@@ -173,7 +195,7 @@ static int setup_ocsp (LibraryConfig& libConfig, JSON_Object* joParams)
     if ((ocsp_params.nonceLen < UapkiNS::Ocsp::NONCE_MINLEN) || (ocsp_params.nonceLen > UapkiNS::Ocsp::NONCE_MAXLEN)) {
         ocsp_params.nonceLen = 0;
     }
-    //  =cacheTime=, =maxFreshness= (minutes)
+    //  =cacheTime=, =maxFreshness= (seconds)
     ocsp_params.cacheTime = ParsonHelper::jsonObjectGetUint32(joParams, "cacheTime", LibraryConfig::OcspParams::CACHE_TIME_DEFAULT);
     ocsp_params.maxFreshness = ParsonHelper::jsonObjectGetUint32(joParams, "maxFreshness", LibraryConfig::OcspParams::MAX_FRESHNESS_DEFAULT);
     //  =responderCrlEmbedMaxSize= (bytes)
@@ -305,8 +327,28 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
                 if (it.cerItem) it.cerItem->setTrustListSigner();
             }
         }
+
+        //  =trustListUrls=: the addresses the trusted lists are downloaded from; a list is accepted by its signer only
+        vector<string> urls;
+        const JSON_Value* jv_urls = json_object_dotget_value(jo_refparams, "trustListCache.trustListUrls");
+        JSON_Array* ja_urls = json_value_get_array(jv_urls);
+        if (jv_urls && !ja_urls && (json_value_get_type(jv_urls) != JSONNull)) {
+            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+        }
+        for (size_t i = 0; i < json_array_get_count(ja_urls); i++) {
+            const char* s_url = json_array_get_string(ja_urls, i);
+            if (!s_url || !is_http_url(s_url)) {
+                SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+            }
+            urls.push_back(s_url);
+        }
+        if (!urls.empty() && signer_certs.empty()) {
+            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+        }
+        DO(uapki_load_trust_lists(session.cerStore(), cnt_trustlists, cnt_refusedlists));
+        //  After the lists of the directory: when an address was asked last counts while its list is accepted
+        session.cerStore()->setTrustListUrls(urls);
     }
-    DO(uapki_load_trust_lists(session.cerStore(), cnt_trustlists, cnt_refusedlists));
 
     DO(setup_crl_cache(session, json_object_get_object(jo_refparams, "crlCache")));
 
@@ -317,8 +359,8 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
 
     DO(setup_tsp(*lib_config, json_object_get_object(jo_refparams, "tsp")));
 
-    {   //  Setup CURL
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    {   //  Setup HTTP
+#ifndef __EMSCRIPTEN__
         JSON_Object* jo_proxy = json_object_get_object(jo_refparams, "proxy");
         lib_config->setProxy(
             json_object_get_string(jo_proxy, "url"),
@@ -334,9 +376,16 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
     //  =trustListOcspResponders=: an OCSP responder not certified by the key of the CA is recognized by a trusted list
     lib_config->setTrustListOcspResponders(ParsonHelper::jsonObjectGetBoolean(jo_refparams, "trustListOcspResponders", true));
 
+    {   //  =validationPolicy=: FULL-ETSI, for the requests that do not name a policy
+        const shared_ptr<Doc::Verify::ValidationPolicy> policy = make_shared<Doc::Verify::ValidationPolicy>();
+        DO(validationPolicyFromJson(jo_refparams, *policy));
+        lib_config->setValidationPolicy(policy);
+    }
+
     {   //  The parameters are remembered for a repeated INIT: the ones in effect (of the configuration file when
         //  it is given, with its name), without the proxy credentials
-        JSON_Value* jv_params = json_value_deep_copy(json_object_get_wrapping_value(jo_refparams));
+        //  (a request without the field "parameters" has no object to copy)
+        JSON_Value* jv_params = jo_refparams ? json_value_deep_copy(json_object_get_wrapping_value(jo_refparams)) : nullptr;
         JSON_Object* jo_copy = json_value_get_object(jv_params);
         //  an INIT without parameters
         lib_config->setInitParams("{}");
@@ -353,6 +402,9 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
         }
         json_value_free(jv_params);
     }
+
+    //  The trusted lists whose time has come are asked for; a server that fails does not fail INIT
+    updateTrustLists(*session.cerStore(), lib_config->getHttp());
 
     lib_config->setInitialized(true);
 
@@ -374,6 +426,7 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
         }
         DO_JSON(json_object_dotset_number(joResult, "trustListCache.countListsNextUpdatePassed", (double)cnt_passed));
     }
+    DO(uapki_trust_list_updates_to_json(lib_cerstore, joResult, "trustListCache.updates"));
 
     DO_JSON(json_object_set_value(joResult, "crlCache", json_value_init_object()));
     jo_category = json_object_get_object(joResult, "crlCache");
@@ -432,6 +485,7 @@ int uapki_init (Context& context, JSON_Object* joParams, JSON_Object* joResult)
     DO_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "validationByCrl", lib_config->getValidationByCrl()));
     DO_JSON(ParsonHelper::jsonObjectSetUint32(joResult, "timeStampOrderTolerance", lib_config->getTimeStampOrderTolerance()));
     DO_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "trustListOcspResponders", lib_config->getTrustListOcspResponders()));
+    DO_JSON(json_object_set_string(joResult, "validationPolicy", lib_config->getValidationPolicy()->name.c_str()));
 
 cleanup:
     if (ret != RET_OK) {

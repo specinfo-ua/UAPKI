@@ -31,6 +31,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <functional>
 #include <vector>
 
 
@@ -62,6 +63,36 @@ namespace Der {
         const uint8_t* p,
         const size_t len,
         std::vector<std::vector<uint8_t>>& children
+    );
+
+    //  A TLV where it lies: its octets are not copied. The body of an indefinite length (BER) is without the
+    //  end-of-contents octets, lenTotal is with them
+    struct Element {
+        const uint8_t*  ptr;
+        size_t          lenHeader;
+        size_t          lenBody;
+        size_t          lenTotal;
+
+        Element (void)
+            : ptr(nullptr), lenHeader(0), lenBody(0), lenTotal(0) {}
+    };  //  end struct Element
+
+    //  The children of the TLV at p, BER, where they lie
+    bool childrenBer (
+        const uint8_t* p,
+        const size_t len,
+        std::vector<Element>& children
+    );
+    //  The octets of a string, primitive or constructed of segments (BER; X.690, 8.7): each portion is given to
+    //  the function where it lies, an error of the function ends the work and is returned
+    int portionsBer (
+        const Element& octetString,
+        const std::function<int(const uint8_t*, const size_t)>& portion
+    );
+    //  The tag and the length of a TLV with the body of lenBody bytes
+    std::vector<uint8_t> header (
+        const uint8_t tag,
+        const size_t lenBody
     );
 
 }   //  end namespace Der

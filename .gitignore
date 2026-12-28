@@ -66,3 +66,4 @@ dkms.conf
 
 # Visual Studio helper cache files
 /.vs/
+.DS_Store

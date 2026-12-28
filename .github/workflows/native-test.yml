@@ -1,5 +1,18 @@
 name: Native build & test
 
+#  Everything that checks the library runs here, on every push:
+#    test        - Linux: Wycheproof vectors, ACVP vectors of the NIST algorithms, the examples and edge cases of the
+#                  national standards, the cross-check with OpenSSL and of XAdES with EU DSS, the HTTP client of the
+#                  library, the JSON scenarios and the multi-session test;
+#    sanitizers  - the cross-check, the HTTP client and the scenarios under AddressSanitizer and
+#                  UndefinedBehaviorSanitizer;
+#    threads     - the HTTP client, the scenarios and the multi-session test under ThreadSanitizer;
+#    macos       - macOS (arm64): the build, Wycheproof, the cross-check with a recent OpenSSL (ML-DSA) and the HTTP
+#                  client;
+#    windows     - Windows (x64, MSVC): the build, Wycheproof, the cross-check and the vectors of the HTTP client.
+#  The services the checks need (OCSP, TSP, CRL, trusted lists, HTTP and TLS servers) run on 127.0.0.1: no external
+#  server is contacted. Tokens (cm-pkcs11 with a device) are not covered: they need hardware.
+
 on:
   push:
     #  every branch: tests must run after each commit pushed
@@ -12,6 +25,10 @@ on:
       - '.github/workflows/native-test.yml'
   workflow_dispatch:
 
+env:
+  #  usnistgov/ACVP-Server
+  ACVP_COMMIT: 3adf0837732eab0f801b387692b2db2166687208
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,7 +38,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ make libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ make
 
       - name: Configure
         run: cmake -S library -B build-native
@@ -29,36 +46,288 @@ jobs:
       - name: Build
         run: cmake --build build-native -j"$(nproc)"
 
-      #  Deterministic offline scenarios only: no TSP/OCSP/CRL endpoints are
-      #  contacted, so the run does not depend on external services.
-      #  (reinit.json joins the list once PR #16 - drbg_self_test fix - lands.)
-      - name: Run test scenarios
-        working-directory: library/test/data
-        env:
-          #  unversioned lib*.so symlinks live in the per-target build dirs
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build-native/uapki:${{ github.workspace }}/build-native/uapkic:${{ github.workspace }}/build-native/uapkif:${{ github.workspace }}/build-native/cm-pkcs12
+      #  The vectors are pinned to a commit so that a new vector does not fail an unrelated change
+      - name: Fetch Wycheproof vectors
         run: |
-          failed=0
-          certs_copy_dir="/tmp/test-sessions-certs"
-          rm -rf "$certs_copy_dir"
-          mkdir -p "$certs_copy_dir"
-          cp certs/*.cer "$certs_copy_dir/"
-          for scenario in digest.json open-jks.json; do
-            echo "=== $scenario ==="
-            if "$GITHUB_WORKSPACE/build-native/out/test" uapki "$scenario" > "/tmp/$scenario.log" 2>&1; then
-              tail -1 "/tmp/$scenario.log"
-            else
-              failed=1
-              echo "FAILED ($scenario):"
-              cat "/tmp/$scenario.log"
-            fi
+          git init -q wycheproof
+          git -C wycheproof fetch -q --depth 1 https://github.com/C2SP/wycheproof.git cb2308fa39a7451e03405ef4796d62dc9924d82d
+          git -C wycheproof checkout -q FETCH_HEAD
+
+      #  Edge cases and deliberately wrong inputs (see library/test/wycheproof/README.md)
+      - name: Wycheproof vectors
+        run: |
+          python3 library/test/wycheproof/wycheproof-sign.py --lib build-native/uapki/libuapki.so --vectors wycheproof/testvectors_v1
+          python3 library/test/wycheproof/wycheproof-prim.py --lib build-native/uapkic/libuapkic.so --vectors wycheproof/testvectors_v1
+
+      #  The vectors of the standards themselves and the edge cases of their texts (see library/uapkic/test/README.md).
+      #  dstu8961-edge is not here: it has one known deviation that waits for a decision
+      - name: ACVP vectors (ML-DSA, SLH-DSA, ML-KEM, HMAC_DRBG), the examples and edge cases of the national standards
+        working-directory: library/uapkic/test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build-native/uapkic
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/acvp /tmp/kat
+          base="https://raw.githubusercontent.com/usnistgov/ACVP-Server/$ACVP_COMMIT/gen-val/json-files"
+          curl -sfL -o /tmp/acvp/ML-DSA-keyGen.json     "$base/ML-DSA-keyGen-FIPS204/internalProjection.json"
+          curl -sfL -o /tmp/acvp/ML-DSA-sigGen.json     "$base/ML-DSA-sigGen-FIPS204/internalProjection.json"
+          curl -sfL -o /tmp/acvp/ML-DSA-sigVer.json     "$base/ML-DSA-sigVer-FIPS204/internalProjection.json"
+          curl -sfL -o /tmp/acvp/SLH-DSA-keyGen.json    "$base/SLH-DSA-keyGen-FIPS205/internalProjection.json"
+          curl -sfL -o /tmp/acvp/SLH-DSA-sigGen.json    "$base/SLH-DSA-sigGen-FIPS205/internalProjection.json"
+          curl -sfL -o /tmp/acvp/SLH-DSA-sigVer.json    "$base/SLH-DSA-sigVer-FIPS205/internalProjection.json"
+          curl -sfL -o /tmp/acvp/ML-KEM-keyGen.json     "$base/ML-KEM-keyGen-FIPS203/internalProjection.json"
+          curl -sfL -o /tmp/acvp/ML-KEM-encapDecap.json "$base/ML-KEM-encapDecap-FIPS203/internalProjection.json"
+          curl -sfL -o /tmp/acvp/hmacDRBG-1.0.json      "$base/hmacDRBG-1.0/internalProjection.json"
+          python3 acvp-mldsa.py /tmp/acvp > /tmp/kat/mldsa.txt
+          python3 acvp-slhdsa.py /tmp/acvp > /tmp/kat/slhdsa.txt
+          python3 acvp-mlkem.py /tmp/acvp > /tmp/kat/mlkem.txt
+          python3 acvp-drbg.py /tmp/acvp > /tmp/kat/drbg.txt
+          for kat in mldsa-kat slhdsa-kat mlkem-kat dstu9212-kat dstu8961-kat dstu7624-kat gost-kat dstu4145-edge dstu9212-edge dstu7564-edge dstu8845-edge self-test-check readonly-input; do
+            cc -std=gnu99 -O2 -I../include -I../src "$kat.c" -L"$GITHUB_WORKSPACE/build-native/uapkic" -luapkic -o "/tmp/kat/$kat"
           done
-          echo "=== test-sessions ==="
-          if "$GITHUB_WORKSPACE/build-native/out/test-sessions" uapki --sessions 4 --signs 5 --provider-dir "$GITHUB_WORKSPACE/build-native/cm-pkcs12/" --cert "$certs_copy_dir/diia-test-sign-7775603.cer" > /tmp/test-sessions.log 2>&1; then
-            grep -E '^\[PASS\]|process\(\)|parallel sessions|caches:|shared memory:|LIST_CRLS' /tmp/test-sessions.log
-          else
-            failed=1
-            echo "FAILED (test-sessions):"
-            cat /tmp/test-sessions.log
-          fi
+          #  drbg-kat compiles drbg.c itself with the entropy of the vectors and takes the rest from the objects of the library
+          ar rcs /tmp/kat/libuapkic.a $(find "$GITHUB_WORKSPACE/build-native/uapkic/CMakeFiles/uapkic-objects.dir" -name '*.o')
+          cc -O2 -DUAPKIC_STATIC -I../include -I../src drbg-kat.c /tmp/kat/libuapkic.a -lpthread -o /tmp/kat/drbg-kat
+          lib="$GITHUB_WORKSPACE/build-native/uapkic/libuapkic.so"
+          failed=0
+          /tmp/kat/mldsa-kat /tmp/kat/mldsa.txt                       | tail -1 || failed=1
+          #  a signature of the sets "s" takes about a second: each parameter set in its own process
+          cut -d' ' -f2 /tmp/kat/slhdsa.txt | sort -u | xargs -P "$(nproc)" -I{} sh -c \
+            'grep " {} " /tmp/kat/slhdsa.txt > /tmp/kat/slhdsa-{}.txt; /tmp/kat/slhdsa-kat /tmp/kat/slhdsa-{}.txt > /tmp/kat/{}.log; code=$?; echo "{} $(tail -1 /tmp/kat/{}.log)"; exit $code' || failed=1
+          /tmp/kat/mlkem-kat /tmp/kat/mlkem.txt                       | tail -1 || failed=1
+          /tmp/kat/drbg-kat /tmp/kat/drbg.txt                         | tail -1 || failed=1
+          /tmp/kat/dstu9212-kat dstu9212.txt                          | tail -1 || failed=1
+          /tmp/kat/dstu8961-kat dstu8961.txt                          | tail -1 || failed=1
+          /tmp/kat/dstu7624-kat dstu7624-examples.txt dstu7624.txt    | tail -1 || failed=1
+          /tmp/kat/gost-kat gost-examples.txt gost.txt                | tail -1 || failed=1
+          /tmp/kat/dstu4145-edge dstu4145-edge.txt | python3 dstu4145-ref.py check | tail -2 || failed=1
+          /tmp/kat/dstu9212-edge dstu9212.txt dstu9212-edge.txt       | tail -1 || failed=1
+          /tmp/kat/dstu7564-edge dstu7564-edge.txt                    | tail -1 || failed=1
+          /tmp/kat/dstu8845-edge dstu8845-edge.txt                    | tail -1 || failed=1
+          /tmp/kat/self-test-check                                    | tail -1 || failed=1
+          /tmp/kat/readonly-input                                     | tail -1 || failed=1
+          python3 dstu9041-check.py "$lib" dstu9041.txt               | tail -1 || failed=1
+          python3 dstu9041-edge.py "$lib"                             | tail -1 || failed=1
           exit $failed
+
+      #  SHA-2, SHA-3, HMAC, AES, TDES, PBKDF2, ECDSA, RSA, ECDH (see library/test/acvp/README.md)
+      - name: ACVP vectors of the other NIST algorithms
+        run: |
+          sh library/test/acvp/acvp-get.sh /tmp/acvp-nist "$ACVP_COMMIT"
+          python3 library/test/acvp/acvp.py --lib build-native/uapkic/libuapkic.so --vectors /tmp/acvp-nist
+
+      #  Every key algorithm end to end and against OpenSSL (see library/test/crosscheck/README.md). The OpenSSL
+      #  of the runner is 3.0: ML-DSA is skipped here and checked in the job "macos"
+      - name: Cross-check with OpenSSL
+        run: |
+          python3 library/test/crosscheck/crosscheck.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-prim.py --lib build-native/uapkic/libuapkic.so
+          #  DSTU 4145 once more without the carry-less multiplication of the processor: the software branch
+          UAPKIC_DISABLE_CLMUL=1 python3 library/test/crosscheck/crosscheck.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-pq.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-sign.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-encrypt.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-pki.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-ocsp.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-cmp.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-forged.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-validation.py --lib build-native/uapki/libuapki.so
+
+      #  XAdES: signatures made by the library are validated by EU DSS and the other way round. The program
+      #  dss-check (library/test/crosscheck/dss) needs Java
+      - name: Cross-check of XAdES with EU DSS
+        run: |
+          (cd library/test/crosscheck/dss && gradle -q installDist)
+          python3 library/test/crosscheck/crosscheck-xades.py --lib build-native/uapki/libuapki.so
+
+      #  The HTTP client of the library (common/net: HTTP/1.1, TLS 1.3 and 1.2): the vectors of the RFCs, then
+      #  servers on 127.0.0.1 - HTTP and TLS of the script, a proxy, openssl s_server
+      - name: HTTP client
+        run: |
+          build-native/out/test-net library/test/net/vectors.txt
+          python3 library/test/net/test-net.py --tool build-native/out/net-tool --lib build-native/uapki/libuapki.so
+
+      #  No TSP/OCSP/CRL endpoints are contacted, so the run does not depend on external services
+      - name: Run test scenarios
+        run: library/test/run-scenarios.sh build-native/out build-native/uapki
+
+  #  The same checks under AddressSanitizer and UndefinedBehaviorSanitizer (Debug build): a memory error or
+  #  undefined behaviour stops the program, so the run fails. The self-test of every algorithm runs in INIT.
+  #  Python is not built with the sanitizer: its runtime is preloaded for the scripts
+  sanitizers:
+    runs-on: ubuntu-latest
+    env:
+      #  asn1c measures the depth of the stack by the addresses of its variables: they have to be on the stack
+      ASAN_OPTIONS: detect_leaks=0:detect_stack_use_after_return=0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make
+
+      - name: Configure
+        run: cmake -S library -B build-native -DCMAKE_BUILD_TYPE=Debug -DUAPKI_SANITIZE=ON
+
+      - name: Build
+        run: cmake --build build-native -j"$(nproc)"
+
+      #  The vectors are pinned to a commit so that a new vector does not fail an unrelated change
+      - name: Fetch Wycheproof vectors
+        run: |
+          git init -q wycheproof
+          git -C wycheproof fetch -q --depth 1 https://github.com/C2SP/wycheproof.git cb2308fa39a7451e03405ef4796d62dc9924d82d
+          git -C wycheproof checkout -q FETCH_HEAD
+
+      - name: Wycheproof vectors
+        run: |
+          export LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)"
+          python3 library/test/wycheproof/wycheproof-sign.py --lib build-native/uapki/libuapki.so --vectors wycheproof/testvectors_v1
+          python3 library/test/wycheproof/wycheproof-prim.py --lib build-native/uapkic/libuapkic.so --vectors wycheproof/testvectors_v1
+
+      - name: Cross-check with OpenSSL
+        run: |
+          export LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)"
+          python3 library/test/crosscheck/crosscheck.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-sign.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-encrypt.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-pki.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-ocsp.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-cmp.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-forged.py --lib build-native/uapki/libuapki.so
+          python3 library/test/crosscheck/crosscheck-validation.py --lib build-native/uapki/libuapki.so
+
+      #  --slow: the time limits of the checks are five times longer for a program built with a sanitizer
+      - name: HTTP client
+        run: |
+          build-native/out/test-net library/test/net/vectors.txt
+          python3 library/test/net/test-net.py --tool build-native/out/net-tool --slow
+
+      #  No TSP/OCSP/CRL endpoints are contacted, so the run does not depend on external services
+      - name: Run test scenarios
+        run: library/test/run-scenarios.sh build-native/out build-native/uapki
+
+  #  ThreadSanitizer: requests of several threads at once in the HTTP client, sessions that work at the same time
+  #  (test-sessions). A report of a data race stops the program with an error, so the run fails
+  threads:
+    runs-on: ubuntu-latest
+    env:
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make
+
+      - name: Configure
+        run: >
+          cmake -S library -B build-native -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_FLAGS="-fsanitize=thread -g" -DCMAKE_CXX_FLAGS="-fsanitize=thread -g"
+          -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+
+      - name: Build
+        run: cmake --build build-native -j"$(nproc)"
+
+      #  ThreadSanitizer needs the address space layout it knows: fewer random bits than the kernel of the runner gives
+      - name: HTTP client
+        run: |
+          sudo sysctl vm.mmap_rnd_bits=28
+          build-native/out/test-net library/test/net/vectors.txt
+          python3 library/test/net/test-net.py --tool build-native/out/net-tool --slow
+
+      - name: Run test scenarios
+        run: library/test/run-scenarios.sh build-native/out build-native/uapki
+
+  #  Another platform and compiler (arm64, Apple clang) and a recent OpenSSL: the cross-check includes ML-DSA
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S library -B build-native
+
+      - name: Build
+        run: cmake --build build-native -j"$(sysctl -n hw.ncpu)"
+
+      #  The vectors are pinned to a commit so that a new vector does not fail an unrelated change
+      - name: Fetch Wycheproof vectors
+        run: |
+          git init -q wycheproof
+          git -C wycheproof fetch -q --depth 1 https://github.com/C2SP/wycheproof.git cb2308fa39a7451e03405ef4796d62dc9924d82d
+          git -C wycheproof checkout -q FETCH_HEAD
+
+      - name: Wycheproof vectors
+        run: |
+          python3 library/test/wycheproof/wycheproof-sign.py --lib build-native/uapki/libuapki.dylib --vectors wycheproof/testvectors_v1
+          python3 library/test/wycheproof/wycheproof-prim.py --lib build-native/uapkic/libuapkic.dylib --vectors wycheproof/testvectors_v1
+
+      - name: Cross-check with OpenSSL
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          python3 library/test/crosscheck/crosscheck.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-prim.py --lib build-native/uapkic/libuapkic.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          UAPKIC_DISABLE_CLMUL=1 python3 library/test/crosscheck/crosscheck.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-pq.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-sign.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-encrypt.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-pki.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-ocsp.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-cmp.py --lib build-native/uapki/libuapki.dylib
+          python3 library/test/crosscheck/crosscheck-forged.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-validation.py --lib build-native/uapki/libuapki.dylib
+
+      - name: HTTP client
+        run: |
+          build-native/out/test-net library/test/net/vectors.txt
+          python3 library/test/net/test-net.py --tool build-native/out/net-tool --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+
+      #  No TSP/OCSP/CRL endpoints are contacted, so the run does not depend on external services
+      - name: Run test scenarios
+        run: library/test/run-scenarios.sh build-native/out build-native/uapki
+
+  #  MSVC has its own paths in the arithmetic (64-bit multiplication, carry-less multiplication): the same
+  #  vectors and the cross-check on it
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -A x64 -S library -B build-native -DUAPKI_DISABLE_COPY=ON
+
+      - name: Build
+        run: cmake --build build-native --config Release --target uapki uapkic test-net
+
+      - name: Fetch Wycheproof vectors
+        run: |
+          git init -q wycheproof
+          git -C wycheproof fetch -q --depth 1 https://github.com/C2SP/wycheproof.git cb2308fa39a7451e03405ef4796d62dc9924d82d
+          git -C wycheproof checkout -q FETCH_HEAD
+
+      - name: Wycheproof vectors
+        run: |
+          python library/test/wycheproof/wycheproof-sign.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll" --vectors wycheproof/testvectors_v1
+          python library/test/wycheproof/wycheproof-prim.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapkic.dll" --vectors wycheproof/testvectors_v1
+
+      - name: Cross-check with OpenSSL
+        run: |
+          python library/test/crosscheck/crosscheck.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-pq.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-sign.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-encrypt.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-pki.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-ocsp.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-cmp.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-forged.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+          python library/test/crosscheck/crosscheck-validation.py --lib "$GITHUB_WORKSPACE/build-native/Release/uapki.dll"
+
+      #  The vectors of the HTTP client: the code of the sockets and of the name resolution for Windows is its own
+      - name: HTTP client
+        run: build-native/out/Release/test-net.exe library/test/net/vectors.txt

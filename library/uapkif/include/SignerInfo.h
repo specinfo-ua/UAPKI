@@ -48,7 +48,7 @@ typedef struct SignerInfo {
     INTEGER_t              version;
     ANY_t                  sid;
     AlgorithmIdentifier_t  digestAlgorithm;
-    ANY_t                  signedAttrs;
+    ANY_t*                 signedAttrs      /* OPTIONAL */;
     AlgorithmIdentifier_t  signatureAlgorithm;
     OCTET_STRING_t         signature;
     ANY_t*                 unsignedAttrs    /* OPTIONAL */;

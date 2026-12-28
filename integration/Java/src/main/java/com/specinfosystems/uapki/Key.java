@@ -46,6 +46,11 @@ public final class Key {
     private String label;
     private String application;
     private String certId;
+    private String presence;
+    private String pivSlot;
+    private List<String> signAlgo;
+    private byte[] publicKey;
+    private byte[] certificate;
 
     private transient List<CertificateShortInfo> certs;
 
@@ -59,9 +64,31 @@ public final class Key {
     public String label() { return label; }
     public String application() { return application; }
     public String certId() { return certId; }
+    public KeyPresence presence() { return KeyPresence.fromString(presence); }
+    /** "9A", "9C", "9D", "9E" - ключ у цій комірці PIV токена; null - звичайний ключ */
+    public String pivSlot() { return pivSlot; }
+    /** Відкритий ключ; лише якщо його запитували ({@link Uapki#updateKeysInOpenedStorage(boolean, boolean)}) */
+    public byte[] publicKey() { return publicKey; }
+    /** Сертифікат вибраного ключа, якщо він є в бібліотеці */
+    public byte[] certificate() { return certificate; }
+    /** Алгоритми, якими ключ підписує (OID) */
+    public List<String> signAlgoRaw() { return Util.list(signAlgo); }
+
+    /** Алгоритми, якими ключ підписує; невідомі тут пропускаються */
+    public List<SignAlgo> signAlgos() {
+        return signAlgoRaw().stream().map(SignAlgo::fromOid).filter(it -> it != SignAlgo.UNSUPPORTED).toList();
+    }
+
+    /**
+     * @return true, якщо ключ підписує лише поки натиснуто кнопку токена
+     */
+    public boolean needsButton() {
+        return presence() == KeyPresence.BUTTON || presence() == KeyPresence.BUTTON_EACH;
+    }
 
     public KeyAlgo keyAlgo() {
-        return KeyAlgo.fromOid(mechanismId());
+        //  The identifier of a key of SM2 is that of ECDSA, only the curve tells them apart
+        return parameterId().equals(KeyParameter.SM2.oid()) ? KeyAlgo.SM2 : KeyAlgo.fromOid(mechanismId());
     }
 
     /**
@@ -169,7 +196,7 @@ public final class Key {
             if (label.startsWith("SIG") || label.equals("KM AFD1"))
                 return KeyUsage.SIGNATURE;
             if (label.startsWith("KEP") || label.equals("KM AFD2"))
-                return keyAlgo() != KeyAlgo.RSA ? KeyUsage.KEY_AGREEMENT : KeyUsage.KEY_ENCIPHERMENT;
+                return keyAlgo() == KeyAlgo.RSA || keyAlgo().isKem() ? KeyUsage.KEY_ENCIPHERMENT : KeyUsage.KEY_AGREEMENT;
         }
         return KeyUsage.ANY;
     }

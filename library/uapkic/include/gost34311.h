@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -50,15 +50,6 @@ typedef struct Gost34311Ctx_st Gost34311Ctx;
  */
 UAPKIC_EXPORT Gost34311Ctx *gost34311_alloc(Gost28147SboxId sbox_id, const ByteArray *sync);
 
-/**
- * Створює контекст ГОСТ 34.311 з користувацьким sbox.
- *
- * @param sbox користувацький sbox
- * @param sync синхропосилка
- * @return контекст ГОСТ 34.311
- */
-UAPKIC_EXPORT Gost34311Ctx *gost34311_alloc_user_sbox(const ByteArray *sbox, const ByteArray *sync);
-
 UAPKIC_EXPORT Gost34311Ctx *gost34311_copy_with_alloc(const Gost34311Ctx *ctx);
 
 /**
@@ -93,12 +84,6 @@ UAPKIC_EXPORT void gost34311_free(Gost34311Ctx *ctx);
  * @return розмір блоку, 0 у разі помилки
  */
 UAPKIC_EXPORT size_t gost34311_get_block_size(const Gost34311Ctx* ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму ГОСТ 34.311.
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int gost34311_self_test(void);
 
 #ifdef  __cplusplus
 }

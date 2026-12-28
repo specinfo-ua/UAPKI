@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -30,6 +30,7 @@
 
 
 #include "cm-api.h"
+#include <vector>
 #include "file-storage.h"
 #include "uapkic.h"
 #include "uapki-ns.h"
@@ -42,6 +43,10 @@ struct SessionPkcs12Context {
     StoreBag*   activeBag;
     HashCtx*    ctxHash;
     HashAlg     hashAlgo;
+    //  The message itself for an algorithm that signs the message, not its hash (ML-DSA, SLH-DSA)
+    bool        signsMessage;
+    std::vector<uint8_t>
+                signData;
     UapkiNS::AlgorithmIdentifier
                 aidSignAlgo;
 

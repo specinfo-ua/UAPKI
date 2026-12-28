@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -30,6 +30,8 @@
 #define UAPKIC_BYTE_UTILS_H
 
 #include <inttypes.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 #ifdef  __cplusplus
 extern "C" {
@@ -42,11 +44,13 @@ int uint8_to_uint32(const uint8_t *in, size_t in_len, uint32_t *out, size_t out_
 int uint32_to_uint8(const uint32_t *in, size_t in_len, uint8_t *out, size_t out_len);
 int uint64_to_uint8(const uint64_t *in, size_t in_len, uint8_t *out, size_t out_len);
 int uint8_to_uint64(const uint8_t *in, size_t in_len, uint64_t *out, size_t out_len);
-int uint32_to_uint64(const uint32_t *in, size_t in_len, uint64_t *out, size_t out_len);
-int uint64_to_uint32(const uint64_t *in, size_t in_len, uint32_t *out, size_t out_len);
 uint8_t *uint8_swap_with_alloc(const uint8_t *in, size_t in_len);
 int uint8_swap(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len);
 void secure_zero(void *s, size_t n);
+/* Затирає n байтів і звільняє пам'ять; p може бути NULL */
+void secure_free(void *p, size_t n);
+/* Порівняння без раннього виходу: час не показує, скільки перших байтів збіглося */
+bool secure_equal(const void *a, const void *b, size_t n);
 
 #ifdef  __cplusplus
 }

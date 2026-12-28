@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -38,13 +38,6 @@ extern "C" {
 UAPKIC_EXPORT int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, size_t n, HashAlg hash_alg, ByteArray** key);
 
 UAPKIC_EXPORT int pbkdf2(const char* pass, const ByteArray* salt, size_t iterations, size_t key_len, HashAlg hash_alg, ByteArray** key);
-
-/**
- * Виконує самотестування реалізації алгоритмів PBKDF.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int pbkdf_self_test(void);
 
 #ifdef  __cplusplus
 }

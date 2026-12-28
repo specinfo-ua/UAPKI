@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -32,9 +32,6 @@
 #include <stdbool.h>
 
 #include "word-internal.h"
-
-#define WORD_MASK (word_t)(-1)
-#define MAX_WORD (dword_t)((dword_t)WORD_MASK + 1)
 
 #ifdef  __cplusplus
 extern "C" {
@@ -190,46 +187,30 @@ void int_sqr(const WordArray *a, WordArray *out);
  */
 void int_div(const WordArray *a, const WordArray *b, WordArray *q, WordArray *r);
 
-/**
- * Обчислює цілу частину квадратного кореня.
- * Використовується метод Ньютона.
- *
- * @param in велике ціле число
- * @param out ціла частина квадратного кореня з in
- */
-void int_sqrt(const WordArray *in, WordArray *out);
+/* out = a^(-1) mod m; a, m, out - однакової довжини. Помилка, якщо a і m мають спільний дільник */
+int int_mod_inv(const WordArray *a, const WordArray *m, WordArray *out);
 
+/* НСД(a, b); a, b, out - однакової довжини */
+int int_gcd(const WordArray *a, const WordArray *b, WordArray *out);
+
+/* Випадкове число out, 0 < out < in */
 int int_rand(const WordArray *in, WordArray *out);
-int int_prand(const WordArray *in, WordArray *out);
-
-int int_is_prime(WordArray *a, bool *is_prime);
-
-int int_rabin_miller_primary_test(WordArray *num, bool *is_prime);
-
-int int_fermat_primary_test(WordArray *num, bool *is_prime);
-
-void factorial(size_t n, WordArray *fac);
 
 /**
- * Обчислює a * b / c.
+ * Перевіряє непарне w на простоту тестом Міллера - Рабіна (FIPS 186-5, B.3.1).
  *
- * Необхідно, щоб b <= c.
+ * @param w непарне число, більше за 3
+ * @param iterations кількість ітерацій
+ * @param is_prime false - число складене, true - імовірно просте
  *
- * @param a велике ціле довжиною n
- * @param b ціле
- * @param c ціле
- * @param n розмір a у словах
- * @param abc масив для результату довжиною n
- *
- * @return код помилки в разі помилки виділення пам'яті
+ * @return код помилки
  */
-int int_mult_and_div(const WordArray *a, word_t b, word_t c, int n, WordArray *abc);
+int int_is_prime(const WordArray *w, size_t iterations, bool *is_prime);
+
+/* Пробне ділення (FIPS 186-5, B.7): чи ділиться a на одне з перших 2048 простих чисел (до 17863) */
+bool int_has_small_factor(const WordArray *a);
 
 int int_get_naf(const WordArray *in, int width, int **out);
-
-int int_get_naf_extra_add(const WordArray *in, const int *naf, int width, int *extra_addition);
-
-int int_gen_prime(const size_t bits, WordArray **out);
 
 #ifdef  __cplusplus
 }

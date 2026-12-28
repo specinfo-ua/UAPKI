@@ -30,5 +30,5 @@ package com.specinfosystems.uapki;
 /**
  * Стан кешу СВС
  */
-public record CrlCacheInfo(int countCrls) {
+public record CrlCacheInfo(int countCrls, boolean useDeltaCrl) {
 }

@@ -515,7 +515,7 @@ int dstu4145_params_get_ec(const AlgorithmIdentifier_t* aid, EcCtx **ec_ctx)
         CHECK_NOT_NULL(curve = ec_alloc_default(ec_id));
     }
     else {
-        if (ellipticCurve->choice.ecbinary.f.member->present == member_PR_NOTHING) {
+        if (!ellipticCurve->choice.ecbinary.f.member || (ellipticCurve->choice.ecbinary.f.member->present == member_PR_NOTHING)) {
             SET_ERROR(RET_INVALID_EC_PARAMS);
         }
 

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uapki"
+version = "3.0.0rc1"
+description = "Electronic signatures, encryption and certificates with Ukrainian and international algorithms (DSTU 4145, ECDSA, RSA, ML-DSA, SLH-DSA)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "BSD-2-Clause"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES"]
+authors = [{ name = "UAPKI Project Authors" }]
+keywords = ["cryptography", "pki", "cades", "xades", "cms", "dstu", "signature"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Security :: Cryptography",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/specinfo-ua/UAPKI"
+Documentation = "https://github.com/specinfo-ua/UAPKI/tree/main/doc"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+uapki = ["py.typed", "native/*"]

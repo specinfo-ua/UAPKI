@@ -27,28 +27,8 @@
 
 package com.specinfosystems.uapki;
 
-import com.google.gson.annotations.SerializedName;
-
-import java.math.BigInteger;
-import java.time.Instant;
-
 /**
  * Посилання на СВС (атрибут revocationRefs)
  */
-public record CrlId(
-        DistinguishedName crlIssuer,
-        @SerializedName("crlIssuedTime") String crlIssuedTimeRaw,
-        @SerializedName("crlNumber") String crlNumberRaw) {
-
-    public CrlId {
-        crlIssuedTimeRaw = Util.str(crlIssuedTimeRaw);
-    }
-
-    public Instant crlIssuedTime() {
-        return Uapki.convertUtcTimeToInstant(crlIssuedTimeRaw);
-    }
-
-    public BigInteger crlNumber() {
-        return crlNumberRaw != null ? new BigInteger(crlNumberRaw, 16) : null;
-    }
+public record CrlId(HashInfo crlHash, CrlIdentifier crlIdentifier) {
 }

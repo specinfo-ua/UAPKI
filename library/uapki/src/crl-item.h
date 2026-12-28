@@ -29,6 +29,7 @@
 #define UAPKI_CRL_ITEM_H
 
 #include <mutex>
+#include <set>
 #include "cer-item.h"
 #include "byte-array.h"
 #include "uapkif.h"
@@ -54,6 +55,8 @@ enum class Type : uint32_t {
 
 
 struct RevokedCertItem {
+    //  The status is decided by revocationDate - "the date at which the CA processed the revocation"; invalidityDate - since
+    //  when the key is known or suspected to be compromised (RFC 5280, 5.3.2) - is reported only
     uint64_t    revocationDate;
     UapkiNS::CrlReason
                 crlReason;
@@ -68,8 +71,10 @@ struct RevokedCertItem {
         , crlReason(iCrlReason)
         , invalidityDate(iInvalidityDate)
     {}
-    uint64_t getDate (void) const {
-        return (invalidityDate > 0) ? invalidityDate : revocationDate;
+
+    //  A hold is the only revocation that may be taken back
+    bool isFinal (void) const {
+        return (crlReason != UapkiNS::CrlReason::CERTIFICATE_HOLD) && (crlReason != UapkiNS::CrlReason::REMOVE_FROM_CRL);
     }
 };  //  end struct RevokedCertItem
 
@@ -91,8 +96,7 @@ class CrlItem {
 public:
     enum class Actuality : uint32_t {
         UNDEFINED       = 0,
-        LAST_AVAILABLE  = 1,
-        OBSOLETE        = 2
+        OBSOLETE        = 1
     };  //  end enum Actuality
 
     struct Uris {
@@ -106,6 +110,7 @@ public:
     struct IssuingDistributionPoint {
         bool        present;
         std::string encoded;            //  The extension value: a CRL of another segment differs in it
+        bool        hasDistributionPoint;
         std::vector<std::string>
                     uris;               //  distributionPoint fullName URIs
         bool        nameRelativeToCrlIssuer;
@@ -117,6 +122,7 @@ public:
 
         IssuingDistributionPoint (void)
             : present(false)
+            , hasDistributionPoint(false)
             , nameRelativeToCrlIssuer(false)
             , onlyContainsUserCerts(false)
             , onlyContainsCaCerts(false)
@@ -136,10 +142,12 @@ private:
     const TBSCertListAlt_t*
                 m_TbsCrl;
     const ByteArray*
-                m_CrlId;
+                m_CrlId;            //  The issuer key and the number of the CRL
+    const ByteArray*
+                m_Fingerprint;      //  SHA-256 of the encoded CRL
     const ByteArray*
                 m_Issuer;
-    std::string m_SignAlgo;
+    HashAlg     m_SignHashAlgo;
     uint64_t    m_ThisUpdate;
     uint64_t    m_NextUpdate;
     uint64_t    m_ExpiredCertsOnCrl;    //  expiredCertsOnCRL (ITU-T X.509), 0 if absent
@@ -154,6 +162,7 @@ private:
     Uris        m_Uris;
     IssuingDistributionPoint
                 m_Idp;
+    bool        m_UnknownCriticalExtension;
     std::atomic<Cert::VerifyStatus>
                 m_StatusSign;
     int         m_VerifyError;
@@ -163,6 +172,9 @@ private:
     const ByteArray*
                 m_CrlIdentifier;
     std::atomic<Actuality> m_Actuality;
+    std::set<std::string>
+                m_ObtainedFor;      //  Obtained by the addresses of the certificates of these issuer keys (CrlStore locks it)
+    std::string m_SourceUri;        //  The address it is downloaded from (CrlStore locks it)
     std::atomic_bool
                 m_MarkedToRemove;   //  a temporary CRL (not permanent): removed by REMOVE_CRL without crlId
 
@@ -175,6 +187,24 @@ public:
 public:
     Actuality getActuality (void) const {
         return m_Actuality;
+    }
+    bool isObtainedFor (
+        const std::string& authorityKeyId
+    ) const {
+        return (m_ObtainedFor.count(authorityKeyId) > 0);
+    }
+    void setObtainedFor (
+        const std::string& authorityKeyId
+    ) {
+        m_ObtainedFor.insert(authorityKeyId);
+    }
+    const std::string& getSourceUri (void) const {
+        return m_SourceUri;
+    }
+    void setSourceUri (
+        const std::string& uri
+    ) {
+        m_SourceUri = uri;
     }
     bool isMarkedToRemove (void) const {
         return m_MarkedToRemove;
@@ -192,6 +222,10 @@ public:
     }
     const ByteArray* getCrlId (void) const {
         return m_CrlId;
+    }
+    //  CRLs with the same identifier (getCrlId) may be different
+    const ByteArray* getFingerprint (void) const {
+        return m_Fingerprint;
     }
     const ByteArray* getCrlIdentifier (void) const {
         return m_CrlIdentifier;
@@ -224,12 +258,16 @@ public:
     Cert::VerifyStatus getStatusSign (void) const {
         return m_StatusSign;
     }
+    //  The signature of this CRL is verified on another object of it (CerStore::verifyOnce)
+    void setSignVerified (void) {
+        m_StatusSign.store(Cert::VerifyStatus::VALID);
+    }
     const TBSCertListAlt_t* getTbsCrl (void) const {
         return m_TbsCrl;
     }
-    //  The signature algorithm of the CRL (OID)
-    const std::string& getSignAlgo (void) const {
-        return m_SignAlgo;
+    //  The hash algorithm of the signature of the CRL
+    HashAlg getSignHashAlgo (void) const {
+        return m_SignHashAlgo;
     }
     uint64_t getThisUpdate (void) const {
         return m_ThisUpdate;
@@ -243,11 +281,18 @@ public:
     const IssuingDistributionPoint& getIdp (void) const {
         return m_Idp;
     }
-    //  The same issuer and the same segment (issuingDistributionPoint)
+    //  The same issuer - its name and key - and the same segment (issuingDistributionPoint, RFC 5280, 5.2.4 and 6.3.3 (c))
     bool sameScope (
         const CrlItem& other
     ) const {
-        return (ba_cmp(m_AuthorityKeyId, other.m_AuthorityKeyId) == 0) && (m_Idp.encoded == other.m_Idp.encoded);
+        return (ba_cmp(m_AuthorityKeyId, other.m_AuthorityKeyId) == 0) && (ba_cmp(m_Issuer, other.m_Issuer) == 0) &&
+            (m_Idp.encoded == other.m_Idp.encoded);
+    }
+    //  A newer CRL takes the place of an older one: of the same scope and type, delta CRLs - also for the same base CRL
+    bool sameSeries (
+        const CrlItem& other
+    ) const {
+        return sameScope(other) && (m_Type == other.m_Type) && ((m_Type == Type::FULL) || (ba_cmp(m_DeltaCrl, other.m_DeltaCrl) == 0));
     }
     //  The CRL is for this certificate (RFC 5280, 6.3.3 b): the segment of the certificate (its
     //  cRLDistributionPoints, or freshestCRL for a delta CRL) and the kind of the certificate.
@@ -317,6 +362,11 @@ int decodeCrlIdentifier (
 const RevokedCertItem* findNearBefore (
     const std::vector<const RevokedCertItem*>& revokedItems,
     const uint64_t validateTime
+);
+//  The entries of a certificate, the ones of the delta CRL last, that tell its status: removeFromCRL takes a hold off whatever their dates are
+//  (RFC 5280, 6.3.3 (i)-(k)); another revocation stays, the code is of the expired certificates too (5.2.4)
+std::vector<const RevokedCertItem*> entriesInForce (
+    const std::vector<const RevokedCertItem*>& revokedItems
 );
 bool findRevokedCert (
     const std::vector<const RevokedCertItem*>& revokedItems,

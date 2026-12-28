@@ -1,0 +1,46 @@
+{
+  "name": "uapki",
+  "version": "3.0.0-rc.1",
+  "description": "Electronic signatures, encryption and certificates with Ukrainian and international algorithms (DSTU 4145, ECDSA, RSA, ML-DSA, SLH-DSA)",
+  "keywords": [
+    "cryptography",
+    "pki",
+    "cades",
+    "xades",
+    "cms",
+    "dstu",
+    "signature"
+  ],
+  "homepage": "https://github.com/specinfo-ua/UAPKI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/specinfo-ua/UAPKI.git",
+    "directory": "integration/Node.js"
+  },
+  "license": "BSD-2-Clause",
+  "author": "UAPKI Project Authors",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "THIRD-PARTY-NOTICES"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -475,9 +475,15 @@ int pkcs12_iit_read_kep_key (const ByteArray * baPrivkey, ByteArray ** baKepPriv
     CHECK_NOT_NULL(src_privkey = (PrivateKeyInfo_t*)asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), baPrivkey));
 
     CHECK_NOT_NULL(attr = pkcs12_attrs_get_attr_by_oid(src_privkey->attributes, OID_IIT_KEYSTORE_ATTR_KEP_PRIVKEY));
+    if (attr->value.list.count < 1) {
+        SET_ERROR(RET_CM_INVALID_SAFE_BAG);
+    }
     CHECK_NOT_NULL(bs_kep_privkey = asn_any2type(attr->value.list.array[0], get_BIT_STRING_desc()));
 
     CHECK_NOT_NULL(attr = pkcs12_attrs_get_attr_by_oid(src_privkey->attributes, OID_IIT_KEYSTORE_ATTR_KEP_SPKI));
+    if (attr->value.list.count < 1) {
+        SET_ERROR(RET_CM_INVALID_SAFE_BAG);
+    }
     CHECK_NOT_NULL(kep_dstu4145params = asn_any2type(attr->value.list.array[0], get_KepDSTU4145Params_desc()));
 
     ASN_ALLOC(dstu4145_params);
@@ -487,7 +493,7 @@ int pkcs12_iit_read_kep_key (const ByteArray * baPrivkey, ByteArray ** baKepPriv
 
     if (dstu4145_params->ellipticCurve.present == DSTUEllipticCurve_PR_ecbinary) {
         ECBinary_t* ec_binary = &dstu4145_params->ellipticCurve.choice.ecbinary;
-        if (ec_binary->f.member->present == member_PR_pentanomial) {
+        if (ec_binary->f.member && (ec_binary->f.member->present == member_PR_pentanomial)) {
             Pentanomial_t* penta = &ec_binary->f.member->choice.pentanomial;
             unsigned long penta_K, penta_L;
             DO(asn_INTEGER2ulong(&penta->k, &penta_K));

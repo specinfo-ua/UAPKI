@@ -1,0 +1,106 @@
+{
+  "comment": "A revoked certificate is refused by SIGN",
+  "commentUsage": "uapki sign-revoked.json",
+  "tasks": [
+    {
+      "method": "VERSION"
+    },
+    {
+      "comment": "Ініціалізація бібліотеки",
+      "method": "INIT",
+      "parameters": {
+        "cmProviders": {
+          "dir": "", // full path
+          "allowedProviders": [
+            {
+              "lib": "cm-pkcs12"
+            }
+          ]
+        },
+        "certCache": {
+          "path": "", // каталог, де зберігаються сертифікати; порожній рядок - лише в пам'яті
+          "trustedCerts": [
+            "MIICMzCCAbmgAwIBAgIEVQAAATAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBSb290IENBMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERNZBcDaqlTSB5WTqEFTvd+kNShajif0WhmulY6jt1xYQmE+1vsupeOB5bSMV7Gb0vn3hdflQMN/RInE3vj8tKdnBdz76b9WiS7pUc2GHT9X7s8fe6JUmczYZYzaiw1Hro2YwZDAdBgNVHQ4EFgQU5GqLs8TgObI5JPXfyAyXpj1GDM8wHwYDVR0jBBgwFoAU5GqLs8TgObI5JPXfyAyXpj1GDM8wDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8CAQEwCgYIKoZIzj0EAwMDaAAwZQIwOwstb25j0K87iJ/vjMATQK/EQ1sBbEJFMHPgaeZ//AHBdYGTSU0tSV4flYpP3+MTAjEAlSlaCysoA4wBDU0zUZW+toxdn6x5bCW0QNxiK5FrGbo2JDeVyOezjrHoNK3j0TsJ" // pki/certs/root.cer
+          ]
+        },
+        "crlCache": {
+          "path": "" // каталог, де зберігаються СВС; порожній рядок - лише в пам'яті
+        },
+        "offline": true // без мережі: статус сертифікатів перевіряється за СВС
+      }
+    },
+    {
+      "comment": "Сертифікати тестового ЦСК",
+      "method": "ADD_CERT",
+      "parameters": {
+        "certificates": [
+          "MIICSjCCAdCgAwIBAgIEVQAAAjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBDQSBEU1RVMEYwHgYLKoYkAgEBAQEDAQEwDwYNKoYkAgEBAQEDAQECBgMkAAQhtUnR/TdsujIyt31YfxA3R6yBvKwzm76sGDntB1BtUscBo4GsMIGpMCkGA1UdDgQiBCDigPcsIHFxSSsosJj1MePJF90HDbbbaO9y5W5Ek/KaGTAfBgNVHSMEGDAWgBTkaouzxOA5sjkk9d/IDJemPUYMzzAOBgNVHQ8BAf8EBAMCAQYwEgYDVR0TAQH/BAgwBgEB/wIBADA3BgNVHR8EMDAuMCygKqAohiZodHRwOi8vcGtpLnVhcGtpLXRlc3QuaW52YWxpZC9yb290LmNybDAKBggqhkjOPQQDAwNoADBlAjBpkmLCGF+90g06nubA/thXHCn1QDOqsHXh4UgVmj9TK1fcgcx6EZ7FGUXNYBtc8b0CMQDSWwhha3m3a4k42SQXsftAcvxipjSUcN9kbNfKhu1k386HIEI6yxLeIJQqQeqUntI=", // pki/certs/ca-dstu.cer
+          "MIICQTCCAeigAwIBAgIEVQAACTAOBgwqhiQCAQEBAQMGAQEwTzELMAkGA1UEBhMCVUExIzAhBgNVBAoMGlVBUEtJIFRlc3QgUEtJIC0gVEVTVCBPTkxZMRswGQYDVQQDDBJVQVBLSSBUZXN0IENBIERTVFUwHhcNMjYwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjBdMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxKTAnBgNVBAMMIFVBUEtJIFRlc3QgZHN0dTQxNDUtbTI1Ny1yZXZva2VkMEYwHgYLKoYkAgEBAQEDAQEwDwYNKoYkAgEBAQEDAQECBgMkAAQhBnvFWa8IGr8Yl8UHTMZcFzWGk78WaFlqb3qArqYBGogBo4GyMIGvMCkGA1UdDgQiBCClQUEmVw4kKWAKa3Ba3UcycZqyfJPlsD6scbJJZCHgOTArBgNVHSMEJDAigCDigPcsIHFxSSsosJj1MePJF90HDbbbaO9y5W5Ek/KaGTAOBgNVHQ8BAf8EBAMCBsAwCQYDVR0TBAIwADA6BgNVHR8EMzAxMC+gLaArhilodHRwOi8vcGtpLnVhcGtpLXRlc3QuaW52YWxpZC9jYS1kc3R1LmNybDAOBgwqhiQCAQEBAQMGAQEDQwAEQHO1wvQuLLIFWgargDG33GkGVs68CZTef30FOLKGpoBv1TM4TKW+RdWn7+EVv6Riyuj6jgZH/N3Rc8qK5lcaCA4=" // pki/certs/dstu4145-m257-revoked.cer
+        ]
+      }
+    },
+    {
+      "comment": "Список скасованих сертифікатів ЦСК root",
+      "method": "ADD_CRL",
+      "parameters": {
+        "bytes": "MIIBTzCB1gIBATAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQRcNMjYxMjI4MDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAlMCMCBFUAAAYXDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBAqAvMC0wHwYDVR0jBBgwFoAU5GqLs8TgObI5JPXfyAyXpj1GDM8wCgYDVR0UBAMCAQEwCgYIKoZIzj0EAwMDaAAwZQIwYyMPsYfL93ClSE6DpzOiC7ihCeWG71XJFPJgyTJC/kUYEka7PTAsMhvv4U4iAGjbAjEAmptb04id9dv5bOlC0FaBgZsZNc9rk8is6iG7siwu5BuLM8rFuNxs3Sh7E+pJ9QTq" // pki/crls/root.crl
+      }
+    },
+    {
+      "comment": "Список скасованих сертифікатів ЦСК ca-dstu",
+      "method": "ADD_CRL",
+      "parameters": {
+        "bytes": "MIIDLzCCAtYCAQEwDgYMKoYkAgEBAQEDBgEBME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBDQSBEU1RVFw0yNjEyMjgwMDAwMDBaFw00OTEyMzEyMzU5NTlaMIICEzA9AgRVAAAJFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWjAjAgRVAAALFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQMwIwIEVQAADRcNMjYwNzAxMDAwMDAwWjAMMAoGA1UdFQQDCgEEMCMCBFUAAA8XDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBBTAjAgRVAAARFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQkwFQIEVQAAExcNMjYwNzAxMDAwMDAwWjA9AgRVAAAVFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWjAjAgRVAAAXFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQMwIwIEVQAAGRcNMjYwNzAxMDAwMDAwWjAMMAoGA1UdFQQDCgEEMCMCBFUAAEsXDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBBTAjAgRVAABNFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQkwFQIEVQAATxcNMjYwNzAxMDAwMDAwWjA9AgRVAABRFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWqA7MDkwKwYDVR0jBCQwIoAg4oD3LCBxcUkrKLCY9THjyRfdBw2222jvcuVuRJPymhkwCgYDVR0UBAMCAQEwDgYMKoYkAgEBAQEDBgEBA0MABEAjoIcKj5EFfWqSwZr8/86mBQso7C32AXZO8BTU6UsiadHg+zs28/SanJceZwFxzBu4UFCWgSq2BDhw3/WSBiJd" // pki/crls/ca-dstu.crl
+      }
+    },
+    {
+      "comment": "Відкриття носія ключів",
+      "method": "OPEN",
+      "parameters": {
+        "provider": "PKCS12", // Опціональний, по замовчанню PKCS12
+        "storage": "pki/keys/dstu4145-m257-revoked.p12", // Для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
+        "password": "testpassword", // Для PKCS12 обов'язковий, пароль
+        "mode": "RO" // Опціональний, RO - тільки читання, RW - читання/запис, CREATE - створення
+      }
+    },
+    {
+      "comment": "Отримання переліку ключів на відкритому носії",
+      "method": "KEYS"
+    },
+    {
+      "comment": "Обрання ключа з переліку ключів на носії (та отримання його сертифікату)",
+      "method": "SELECT_KEY",
+      "parameters": {
+        "id": "A5414126570E2429600A6B705ADD4732719AB27C93E5B03EAC71B2496421E039" // pki/keys/dstu4145-m257-revoked.p12 keyId
+      }
+    },
+    {
+      "comment": "Формування підпису: CAdES-BES. Сертифікат скасовано - підпис не формується",
+      "method": "SIGN",
+      "parameters": {
+        "signParams": {
+          "signatureFormat": "CAdES-BES", // Обов'язковий: RAW/CMS/CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CAdES-B-LT/CAdES-B-LTA/XAdES-B-B/XAdES-B-T/XAdES-B-LT/XAdES-B-LTA
+          "signAlgo": "1.2.804.2.1.1.1.1.3.6.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
+          //"digestAlgo": "1.2.804.2.1.1.1.1.2.2.1", // Опціональний
+          "detachedData": false, // Опціональний, по замовчанню true (дані не інкапсулюються)
+          "includeCert": true, // Опціональний, по замовчанню false (додати до підпису сертифікат)
+          "includeTime": true, // Опціональний, по замовчанню false (додати до підпису час хосту (не довірений))
+          "includeContentTS": false // Опціональний, по замовчанню false (додати до підпису TSP від даних)
+        },
+        "dataTbs": [
+          {
+            "id": "doc-0", // Обов'язковий, ідентифікатор даних
+            "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==" // Дані для підпису у кодировці base64
+          }
+        ]
+      },
+      "expectedError": "CERT_STATUS_REVOKED"
+    },
+    {
+      "method": "CLOSE"
+    },
+    {
+      "method": "DEINIT"
+    }
+  ]
+}

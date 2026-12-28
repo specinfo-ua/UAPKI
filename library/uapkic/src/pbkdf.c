@@ -1,5 +1,5 @@
 /*
- * Copyright 2021-2026 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -30,6 +30,7 @@
 
 #include <string.h>
 #include "macros-internal.h"
+#include "self-test-internal.h"
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
 #include "pbkdf.h"
@@ -42,7 +43,7 @@ static int utf8_to_utf16be(const char* in, unsigned char** out, size_t* out_len)
 {
     int ret = RET_OK;
     size_t in_len;
-    size_t max_out_len;
+    size_t max_out_len = 0;
     uint8_t* out_buf = NULL;
     const uint8_t* in_ptr = (const uint8_t*)in;
     unsigned char* out_ptr;
@@ -145,7 +146,7 @@ static int utf8_to_utf16be(const char* in, unsigned char** out, size_t* out_len)
     return ret;
 
 cleanup:
-    free(out_buf);
+    secure_free(out_buf, max_out_len);
     *out = NULL;
     *out_len = 0;
     return ret;
@@ -156,10 +157,14 @@ cleanup:
  //TESTS: https://github.com/openssl/openssl/blob/76f572ed0469a277d92378848250b7a9705d3071/test/evptests.txt  FIND: # PKCS#12 tests
 int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, size_t n, HashAlg hash_alg, ByteArray** out_ba)
 {
+    if (self_test_require(SELF_TEST_ID_PBKDF) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     uint8_t* B = NULL, * I = NULL, * p = NULL, * Ai = NULL;
-    size_t Slen, Plen, Ilen, saltlen;
-    size_t i, j, u, v;
+    size_t Slen, Plen, Ilen = 0, saltlen;
+    size_t i, j, u = 0, v = 0;
     HashCtx* hash_ctx = NULL;
     ByteArray* D = NULL;
     ByteArray* Aiba = NULL;
@@ -172,11 +177,15 @@ int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, siz
 
     CHECK_NOT_NULL(hash_ctx = hash_alloc(hash_alg));
     v = hash_get_block_size(hash_ctx);
+    if (v == 0) {
+        SET_ERROR(RET_UNSUPPORTED);     /* SHAKE */
+    }
     u = hash_get_size(hash_alg);
 
     if (n == 0) {
         n = u;
     }
+    CHECK_PARAM(n <= sizeof(out));
 
     DO(utf8_to_utf16be(pass, &pass_utf16, &pass_utf16_len));
 
@@ -201,8 +210,8 @@ int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, siz
     }
 
     for (;;) {
-        ba_free(Iba);
-        ba_free(Aiba);
+        ba_free_private(Iba);
+        ba_free_private(Aiba);
         Iba = NULL;
         Aiba = NULL;
 
@@ -213,7 +222,7 @@ int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, siz
 
         for (j = 1; j < iter; j++) {
             DO(hash_update(hash_ctx, Aiba));
-            ba_free(Aiba);
+            ba_free_private(Aiba);
             Aiba = NULL;
             DO(hash_final(hash_ctx, &Aiba));
         }
@@ -247,21 +256,24 @@ int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, siz
 
 cleanup:
     secure_zero(out, sizeof(out));
-    secure_zero(pass_utf16, pass_utf16_len);
     hash_free(hash_ctx);
     ba_free(D);
-    ba_free(Aiba);
-    ba_free(Iba);
-    free(Ai);
-    free(B);
-    free(I);
-    free(pass_utf16);
+    ba_free_private(Aiba);
+    ba_free_private(Iba);
+    secure_free(Ai, u);
+    secure_free(B, v + 1);
+    secure_free(I, Ilen);
+    secure_free(pass_utf16, pass_utf16_len);
 
     return ret;
 }
 
 int pbkdf2(const char* pass, const ByteArray* salt, size_t iterations, size_t key_len, HashAlg hash_alg, ByteArray** dk)
 {
+    if (self_test_require(SELF_TEST_ID_PBKDF) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     ByteArray* iv = NULL;
     ByteArray* pass_ba = NULL;
@@ -365,26 +377,4 @@ cleanup:
     return ret;
 }
 
-int pbkdf_self_test(void)
-{
-    //test vectors from rfc6070
-    static const char pass[] = "password";
-    static const uint8_t _salt[] = "salt";// (4 octets)
-    static const uint32_t iterations = 2;
-    static const uint8_t test_key[] = {
-        0xea, 0x6c, 0x01, 0x4d, 0xc7, 0x2d, 0x6f, 0x8c, 0xcd, 0x1e, 0xd9, 0x2a, 0xce, 0x1d, 0x41, 0xf0, 0xd8, 0xde, 0x89, 0x57 };
-    static const ByteArray salt = { (uint8_t*)_salt, 4 };
-
-    int ret = RET_OK;
-    ByteArray* key = NULL;
-
-    DO(pbkdf2(pass, &salt, iterations, sizeof(test_key), HASH_ALG_SHA1, &key));
-    if ((ba_get_len(key) != sizeof(test_key)) ||
-        memcmp(ba_get_buf_const(key), test_key, sizeof(test_key)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    return ret;
-}
+#include "self-test/pbkdf.inc"

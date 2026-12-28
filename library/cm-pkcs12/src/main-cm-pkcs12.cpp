@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -73,12 +73,19 @@ static std::string params_text (const CM_UTF8_CHAR* providerParams)
 }
 
 
+//  Built into the library uapki, the functions of the provider are reached through its entry only
+#ifdef CM_BUILTIN
+#define CM_PROVIDER_FUNC static
+#else
+#define CM_PROVIDER_FUNC CM_EXPORT
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 
-CM_EXPORT CM_ERROR provider_info (
+CM_PROVIDER_FUNC CM_ERROR provider_info (
         CM_JSON_PCHAR* providerInfo
 )
 {
@@ -89,7 +96,7 @@ CM_EXPORT CM_ERROR provider_info (
     return (*providerInfo != nullptr) ? RET_OK : RET_CM_GENERAL_ERROR;
 }
 
-CM_EXPORT CM_ERROR provider_init (
+CM_PROVIDER_FUNC CM_ERROR provider_init (
         CM_JSON_PCHAR providerParams
 )
 {
@@ -121,7 +128,7 @@ CM_EXPORT CM_ERROR provider_init (
     return cm_err;
 }
 
-CM_EXPORT CM_ERROR provider_deinit (void)
+CM_PROVIDER_FUNC CM_ERROR provider_deinit (void)
 {
     DEBUG_OUTPUT("provider_deinit()");
     if (!cm_pkcs12) return RET_CM_NOT_INITIALIZED;
@@ -133,7 +140,7 @@ CM_EXPORT CM_ERROR provider_deinit (void)
     return RET_OK;
 }
 
-CM_EXPORT CM_ERROR provider_open (
+CM_PROVIDER_FUNC CM_ERROR provider_open (
         const char* fileName,
         uint32_t openMode,
         const CM_JSON_PCHAR openParams,
@@ -150,7 +157,7 @@ CM_EXPORT CM_ERROR provider_open (
         : RET_CM_NOT_INITIALIZED;
 }
 
-CM_EXPORT CM_ERROR provider_close (
+CM_PROVIDER_FUNC CM_ERROR provider_close (
         CM_SESSION_API* session
 )
 {
@@ -158,14 +165,14 @@ CM_EXPORT CM_ERROR provider_close (
     return (cm_pkcs12) ? cm_pkcs12->close(session) : RET_CM_NOT_INITIALIZED;
 }
 
-CM_EXPORT void block_free (
+CM_PROVIDER_FUNC void block_free (
         void* ptr
 )
 {
     ::free(ptr);
 }
 
-CM_EXPORT void bytearray_free (
+CM_PROVIDER_FUNC void bytearray_free (
         CM_BYTEARRAY* ba
 )
 {
@@ -174,6 +181,33 @@ CM_EXPORT void bytearray_free (
     }
 }
 
+
+#ifdef __cplusplus
+}
+#endif
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+//  The entry of the provider (see cm-api.h): built into the library uapki it has its own name
+#ifdef CM_BUILTIN
+const CM_PROVIDER_API* cm_pkcs12_provider_api (void)
+#else
+CM_EXPORT const CM_PROVIDER_API* cm_provider_api (void)
+#endif
+{
+    static const CM_PROVIDER_API api = {
+        CM_API_VERSION, nullptr, nullptr,
+        provider_info, provider_init, provider_deinit,
+        nullptr, nullptr,
+        provider_open, provider_close,
+        nullptr,
+        block_free, bytearray_free
+    };
+    return &api;
+}
 
 #ifdef __cplusplus
 }

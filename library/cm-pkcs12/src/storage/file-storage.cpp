@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -721,11 +721,15 @@ const char* FileStorage::checkCipherOid (
         const char* oidDefault
 )
 {
-    static const int N = 7;
+    static const int N = 16;
     static const char* SUPPORTED_CIPHERS[N] = {
         OID_DSTU7624_256_CBC, OID_GOST28147_ECB, OID_GOST28147_CFB,
         OID_AES128_CBC_PAD, OID_AES192_CBC_PAD, OID_AES256_CBC_PAD,
-        OID_DES_EDE3_CBC
+        OID_DES_EDE3_CBC,
+        //  The key wrap modes
+        OID_DSTU7624_128_KW, OID_DSTU7624_256_KW, OID_DSTU7624_512_KW,
+        OID_AES128_WRAP, OID_AES192_WRAP, OID_AES256_WRAP,
+        OID_AES128_WRAP_PAD, OID_AES192_WRAP_PAD, OID_AES256_WRAP_PAD
     };
 
     if (oid != NULL) {

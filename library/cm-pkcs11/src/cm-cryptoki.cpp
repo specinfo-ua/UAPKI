@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -63,9 +63,8 @@ CmCryptoki::SessionContext::SessionContext (
 )
     : m_Storage(refCkProvider.helper)
     , m_ProviderId(refCkProvider.id)
+    , m_ModuleName(refCkProvider.libName)
     , m_ProviderParams(refCkProvider.params)
-    , m_CtxHash(nullptr)
-    , m_HashAlgo(HASH_ALG_UNDEFINED)
 {
     DEBUG_OUTCON(puts("CmCryptoki::SessionContext::SessionContext()"));
     memset(&m_KeyApi, 0, sizeof(CM_KEY_API));
@@ -81,12 +80,9 @@ CmCryptoki::SessionContext::~SessionContext (void)
 
 void CmCryptoki::SessionContext::resetLongSign (void)
 {
-    if (m_CtxHash) {
-        hash_free(m_CtxHash);
-        m_CtxHash = nullptr;
-    }
-    m_HashAlgo = HASH_ALG_UNDEFINED;
     m_SignAlgo.clear();
+    m_SignAlgo.baParameters = nullptr;
+    m_SignData.clear();
 }
 
 
@@ -127,6 +123,9 @@ CM_ERROR CmCryptoki::init (
     for (auto& it : m_CryptokiProviders) {
         if (it.helper.load(it.libName)) {
             (void)(it.helper.initialize(nullptr));
+            if (it.helper.getApiSis()) {
+                it.id = CryptokiProviderId::SIS_P11;
+            }
         }
     }
 
@@ -166,18 +165,88 @@ size_t CmCryptoki::detectStorages (void)
     return cnt_initprovs;
 }
 
+CmCryptoki::StorageName::StorageName (
+        const string& storageId
+)
+{
+    const size_t pos = storageId.find("://");
+    if (pos == string::npos) {
+        name = storageId;
+    }
+    else {
+        module = storageId.substr(0, pos);
+        name = storageId.substr(pos + 3);
+    }
+}
+
 CmCryptoki::DetectedStorage* CmCryptoki::foundStorage (
-        const std::string& storageId
+        const StorageName& storageName
 )
 {
     for (size_t i = 0; i < m_DetectedStorages.size(); i++) {
         DetectedStorage* detected_storage = &m_DetectedStorages[i];
-        if (detected_storage->pCkProvider && (detected_storage->storageId == storageId)) {
+        if (
+            detected_storage->pCkProvider && (detected_storage->storageId == storageName.name) &&
+            (storageName.module.empty() || (detected_storage->moduleName() == storageName.module))
+        ) {
             return detected_storage;
         }
     }
 
     return nullptr;
+}
+
+CM_ERROR CmCryptoki::findStorage (
+        const StorageName& storageName,
+        DetectedStorage** detectedStorage
+)
+{
+    *detectedStorage = foundStorage(storageName);
+    if (*detectedStorage) {
+        Cryptoki::TokenInfo token_info;
+        const CK_RV ck_rv = (*detectedStorage)->pCkProvider->helper.getTokenInfo((*detectedStorage)->slotId, token_info);
+        if (ck_rv != CKR_OK) return CryptokiStorage::toCmError(ck_rv);
+
+        if (token_info.serialNumber != storageName.name) return RET_CM_STORAGE_NOT_FOUND;
+        (*detectedStorage)->tokenInfo = token_info;
+    }
+    else {
+        //  after detectStorages() we have actual slotId and tokenInfo
+        (void)detectStorages();
+        *detectedStorage = foundStorage(storageName);
+        if (!*detectedStorage) return RET_CM_STORAGE_NOT_FOUND;
+    }
+    return RET_OK;
+}
+
+CmCryptoki::CryptokiProvider* CmCryptoki::providerByName (
+        const string& moduleName
+)
+{
+    for (auto& it : m_CryptokiProviders) {
+        if (it.libName == moduleName) return &it;
+    }
+    return nullptr;
+}
+
+CM_ERROR CmCryptoki::openAddress (
+        const StorageName& storageName,
+        const bool readOnly,
+        SessionContext** sessionContext
+)
+{
+    CryptokiProvider* const provider = providerByName(storageName.module);
+    if (!provider || !provider->helper.isInitialized() || !provider->helper.getApiSis()) return RET_CM_INVALID_PARAMETER;
+
+    SessionContext* ss_ctx = new SessionContext(*provider);
+    const CM_ERROR cm_err = ss_ctx->getStorage().open(storageName.name, readOnly, storageName.name);
+    if (cm_err != RET_OK) {
+        delete ss_ctx;
+        return cm_err;
+    }
+
+    *sessionContext = ss_ctx;
+    return RET_OK;
 }
 
 CM_ERROR CmCryptoki::listStorages (
@@ -197,7 +266,7 @@ CM_ERROR CmCryptoki::listStorages (
     for (const auto& it : m_DetectedStorages) {
         const size_t idx_last = json_array_get_count(ja_results);
         json_array_append_value(ja_results, json_value_init_object());
-        if (deviceInfoToJson(it.tokenInfo, json_array_get_object(ja_results, idx_last), false) != CKR_OK) {
+        if (deviceInfoToJson(it.tokenInfo, it.moduleName(), json_array_get_object(ja_results, idx_last), false) != CKR_OK) {
             json_array_remove(ja_results, idx_last);
             continue;
         }
@@ -214,26 +283,29 @@ CM_ERROR CmCryptoki::storageInfo (
     DEBUG_OUTCON(puts("CmCryptoki::storageInfo()"));
     if (!storageId) return RET_CM_INVALID_PARAMETER;
 
-    const string s_storageid = string(storageId);
+    const StorageName storage_name(storageId);
     Cryptoki::TokenInfo token_info;
-    DetectedStorage* p_detectedstorage = foundStorage(s_storageid);
-    if (p_detectedstorage) {
-        const CK_RV ck_rv = p_detectedstorage->pCkProvider->helper.getTokenInfo(p_detectedstorage->slotId, token_info);
-        if (ck_rv != CKR_OK) return CryptokiStorage::toCmError(ck_rv);
-
-        if (token_info.serialNumber != s_storageid) return RET_CM_STORAGE_NOT_FOUND;
-        p_detectedstorage->tokenInfo = token_info;
+    string s_module;
+    SessionContext* ss_ctx = nullptr;
+    CM_ERROR cm_err = openAddress(storage_name, true, &ss_ctx);
+    if (cm_err == RET_OK) {
+        token_info = ss_ctx->getStorage().getTokenInfo();
+        s_module = ss_ctx->getModuleName();
+        delete ss_ctx;
+    }
+    else if (cm_err == RET_CM_INVALID_PARAMETER) {
+        DetectedStorage* p_detectedstorage = nullptr;
+        cm_err = findStorage(storage_name, &p_detectedstorage);
+        if (cm_err != RET_OK) return cm_err;
+        token_info = p_detectedstorage->tokenInfo;
+        s_module = p_detectedstorage->moduleName();
     }
     else {
-        (void)detectStorages();
-        p_detectedstorage = foundStorage(s_storageid);
-        if (!p_detectedstorage) return RET_CM_STORAGE_NOT_FOUND;
-        //  after detectStorages() we have actual slotId and tokenInfo
-        token_info = p_detectedstorage->tokenInfo;
+        return cm_err;
     }
 
     ParsonHelper json;
-    CM_ERROR cm_err = deviceInfoToJson(token_info, json.create(), false);
+    cm_err = deviceInfoToJson(token_info, s_module, json.create(), false);
     if (cm_err != RET_OK) return cm_err;
 
     cm_err = (json.serialize((char**)jsonInfo)) ? RET_OK : RET_CM_JSON_FAILURE;
@@ -263,32 +335,23 @@ CM_ERROR CmCryptoki::open (
         return RET_CM_INVALID_PARAMETER;
     }
 
-    const string s_storageid = string(storageId);
-    Cryptoki::TokenInfo token_info;
-    DetectedStorage* p_detectedstorage = foundStorage(s_storageid);
-    if (p_detectedstorage) {
-        const CK_RV ck_rv = p_detectedstorage->pCkProvider->helper.getTokenInfo(p_detectedstorage->slotId, token_info);
-        if (ck_rv != CKR_OK) return CryptokiStorage::toCmError(ck_rv);
+    const StorageName storage_name(storageId);
+    SessionContext* ss_ctx = nullptr;
+    CM_ERROR cm_err = openAddress(storage_name, is_readonly, &ss_ctx);
+    if (cm_err == RET_CM_INVALID_PARAMETER) {
+        DetectedStorage* p_detectedstorage = nullptr;
+        cm_err = findStorage(storage_name, &p_detectedstorage);
+        if (cm_err != RET_OK) return cm_err;
 
-        if (token_info.serialNumber != s_storageid) return RET_CM_STORAGE_NOT_FOUND;
-        p_detectedstorage->tokenInfo = token_info;
+        ss_ctx = new SessionContext(*p_detectedstorage->pCkProvider);
+        cm_err = ss_ctx->getStorage().open(p_detectedstorage->slotId, is_readonly, storage_name.name);
+        if (cm_err != RET_OK) {
+            delete ss_ctx;
+            return RET_CM_STORAGE_NOT_OPEN;
+        }
     }
-    else {
-        (void)detectStorages();
-        p_detectedstorage = foundStorage(s_storageid);
-        if (!p_detectedstorage) return RET_CM_STORAGE_NOT_FOUND;
-        //  after detectStorages() we have actual slotId and tokenInfo
-        token_info = p_detectedstorage->tokenInfo;
-    }
-
-    SessionContext* ss_ctx = new SessionContext(*p_detectedstorage->pCkProvider);
-    if (!ss_ctx) return RET_CM_GENERAL_ERROR;
-
-    CryptokiStorage& storage = ss_ctx->getStorage();
-    CM_ERROR cm_err = storage.open(p_detectedstorage->slotId, is_readonly, s_storageid);
-    if (cm_err != RET_OK) {
-        delete ss_ctx;
-        return RET_CM_STORAGE_NOT_OPEN;
+    else if (cm_err != RET_OK) {
+        return cm_err;
     }
 
     CM_SESSION_API* new_ss = (CM_SESSION_API*)calloc(1, sizeof(CM_SESSION_API));

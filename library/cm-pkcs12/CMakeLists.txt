@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.17)
 
+#  The provider is a part of the library uapki (see uapki/CMakeLists.txt): its own library is not built
+if(UAPKI_BUILTIN_PROVIDERS)
+    message(STATUS "cm-pkcs12: built into uapki")
+    return()
+endif()
+
 project(cm-pkcs12 VERSION 1.1.0 LANGUAGES C CXX)
 
 message(STATUS "Project: ${PROJECT_NAME} (version: ${PROJECT_VERSION})")
@@ -63,7 +69,6 @@ set(PATH_COMMON_PKIX ${PATH_PRJ}/../common/pkix)
 link_directories(${CMAKE_CURRENT_SOURCE_DIR}/../build)
 
 aux_source_directory(${PATH_PRJ}/src CMP12_SRC_SOURCES)
-aux_source_directory(${PATH_PRJ}/src/crypto CMP12_CRYPTO_SOURCES)
 aux_source_directory(${PATH_PRJ}/src/storage CMP12_STORAGE_SOURCES)
 aux_source_directory(${PATH_COMMON_JSON} JSON_SOURCES)
 set(COMMON_SOURCES
@@ -71,12 +76,15 @@ set(COMMON_SOURCES
     ${PATH_COMMON_PKIX}/ba-utils.c
     ${PATH_COMMON_PKIX}/dstu4145-params.c
     ${PATH_COMMON_PKIX}/ecdsa-params.c
+    ${PATH_COMMON_PKIX}/hkdf.c
     ${PATH_COMMON_PKIX}/iconv-utils.c
     ${PATH_COMMON_PKIX}/iso15946.c
+    ${PATH_COMMON_PKIX}/key-encap.c
     ${PATH_COMMON_PKIX}/key-trans.c
     ${PATH_COMMON_PKIX}/key-wrap.c
     ${PATH_COMMON_PKIX}/oids.c
     ${PATH_COMMON_PKIX}/oid-utils.c
+    ${PATH_COMMON_PKIX}/pkcs5.c
     ${PATH_COMMON_PKIX}/private-key.c
     ${PATH_COMMON_PKIX}/uapki-ns-util.cpp
 )
@@ -87,7 +95,6 @@ else()
 endif()
 
 add_library(${PROJECT_NAME} ${UAPKI_CM_PKCS12_LIB_TYPE}
-    ${CMP12_CRYPTO_SOURCES}
     ${CMP12_SRC_SOURCES}
     ${CMP12_STORAGE_SOURCES}
     ${COMMON_SOURCES}
@@ -101,7 +108,6 @@ target_include_directories(${PROJECT_NAME} PUBLIC
     ${PATH_COMMON_MACROS}
     ${PATH_COMMON_PKIX}
     ${PATH_PRJ}/src
-    ${PATH_PRJ}/src/crypto
     ${PATH_PRJ}/src/storage
     ${CMAKE_CURRENT_BINARY_DIR}
 )

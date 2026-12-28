@@ -27,60 +27,52 @@
 
 package com.specinfosystems.uapki;
 
-import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 
 import java.nio.ByteBuffer;
-import java.util.Objects;
+import java.util.List;
 
 /**
- * Дані для підпису: файл (бібліотека читає його блоками) або дані в пам'яті процесу (бібліотека гешує їх
- * на місці, без копій і Base64). Пам'ять має бути доступна до кінця виклику
- *
- * @param file файл або null
- * @param ptr  адреса даних у пам'яті процесу або null
- * @param size розмір даних у пам'яті
+ * Дані для підпису
  */
-public record SignSource(String file, Pointer ptr, long size) {
-    public SignSource {
-        if ((file == null) == (ptr == null))
-            throw new IllegalArgumentException("either a file or a pointer");
-        if (size < 0)
-            throw new IllegalArgumentException("size < 0");
+public class SignSource extends DataSource {
+    Boolean isDigest;
+    private String type;
+    private List<AttributeInfo> signedAttributes;
+    private List<AttributeInfo> unsignedAttributes;
+
+    private SignSource(byte[] bytes) { super(bytes); }
+    private SignSource(String file) { super(file); }
+    private SignSource(Pointer ptr, long size) { super(ptr, size); }
+
+    public static SignSource ofBytes(byte[] bytes) {
+        return new SignSource(bytes);
     }
 
-    /**
-     * Файл
-     */
     public static SignSource ofFile(String file) {
-        return new SignSource(Objects.requireNonNull(file), null, 0);
+        return new SignSource(file);
     }
 
-    /**
-     * Дані в пам'яті процесу, наприклад з {@code MemorySegment.address()} або JNA {@code Memory}
-     */
     public static SignSource ofMemory(Pointer ptr, long size) {
-        return new SignSource(null, Objects.requireNonNull(ptr), size);
+        return new SignSource(ptr, size);
     }
 
-    /**
-     * Дані від position до limit прямого буфера, наприклад {@code FileChannel.map(...)}.
-     * Буфер має лишатися досяжним до кінця виклику
-     */
+    /** Дані від position до limit прямого буфера; буфер має лишатися досяжним до кінця виклику */
     public static SignSource ofBuffer(ByteBuffer buffer) {
-        return new SignSource(null, address(buffer), buffer.remaining());
+        return new SignSource(Util.address(buffer), buffer.remaining());
     }
 
-    // Адреса position прямого буфера
-    static Pointer address(ByteBuffer buffer) {
-        if (!buffer.isDirect())
-            throw new IllegalArgumentException("a direct buffer is required (ByteBuffer.allocateDirect, FileChannel.map)");
-        return Native.getDirectBufferPointer(buffer).share(buffer.position());
+    /** Геш даних */
+    public static SignSource ofDigest(byte[] digest) {
+        SignSource data = new SignSource(digest);
+        data.isDigest = true;
+        return data;
     }
 
-    // Адреса для запиту: hex, big-endian, розміром у вказівник
-    static String hexAddress(Pointer ptr) {
-        long address = Pointer.nativeValue(ptr);
-        return Native.POINTER_SIZE == 8 ? String.format("%016X", address) : String.format("%08X", (int) address);
-    }
+    /** Тип даних (OID); за замовчуванням - дані (1.2.840.113549.1.7.1) */
+    public SignSource setContentType(String oid) { this.type = oid; return this; }
+    /** Додаткові підписані атрибути; bytes - значення в DER */
+    public SignSource setSignedAttributes(List<AttributeInfo> attributes) { this.signedAttributes = attributes; return this; }
+    /** Додаткові непідписані атрибути; bytes - значення в DER */
+    public SignSource setUnsignedAttributes(List<AttributeInfo> attributes) { this.unsignedAttributes = attributes; return this; }
 }

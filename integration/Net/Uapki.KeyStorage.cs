@@ -48,6 +48,24 @@ public partial class Uapki
         public uint PasswordMinLen { get; init; } = 6;
         public uint PasswordMaxLen { get; init; } = 64;
 
+        //  What only a PKCS #11 token has (STORAGES, STORAGE_INFO)
+        /// <summary>The PKCS #11 module of the token</summary>
+        public string? Module { get; init; }
+        /// <summary>The flags of the token (CK_TOKEN_INFO), hexadecimal</summary>
+        public string? Flags { get; init; }
+        public uint? MaxSessionCount { get; init; }
+        public uint? SessionCount { get; init; }
+        public uint? MaxRwSessionCount { get; init; }
+        public uint? RwSessionCount { get; init; }
+        public uint? TotalPublicMemory { get; init; }
+        public uint? FreePublicMemory { get; init; }
+        public uint? TotalPrivateMemory { get; init; }
+        public uint? FreePrivateMemory { get; init; }
+        public string? HardwareVersion { get; init; }
+        public string? FirmwareVersion { get; init; }
+        /// <summary>The clock of the token as it gives it (YYYYMMDDhhmmss00), empty - no clock</summary>
+        public string? UtcTime { get; init; }
+
         [JsonIgnore]
         public string ProviderId { get; internal set; } = string.Empty;
 
@@ -73,22 +91,15 @@ public partial class Uapki
         CheckInit();
 
         if (OpenedKeyStorage is null)
-            throw new UapkiException("Помилка. Сховище ключів не відкрито");
+            throw new UapkiException(0x1019, "STORAGE_NOT_OPEN");
 
         if (requiredMode == KeyStorageOpenMode.RW && OpenedKeyStorage.Mode == KeyStorageOpenMode.RO)
-            throw new UapkiException("Помилка. Сховище ключів відкрито тільки для читання");
+            throw new UapkiException(0x0412, "READONLY_SESSION");
     }
 
     private class KeyStoragesList
     {
         public List<KeyStorage>? Storages { get; init; }
-    }
-
-    private class StoragesResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public KeyStoragesList? Result { get; init; }
     }
 
     public List<KeyStorage> GetKeyStorages(List<CmProvider>? providers = null)
@@ -104,30 +115,43 @@ public partial class Uapki
             if (!provider.SupportListStorages)
                 continue;
 
-            string storages_cmd = Request("STORAGES", p => p.WriteString("provider", provider.Id));
-
-            var ret = JsonSerializer.Deserialize(Process(storages_cmd), jsonCtx.StoragesResult) ?? throw new UapkiException(0x2001);
-            //  A provider that cannot list its storages now (no PKCS#11 module is loaded, a token fails) gives none:
-            //  the storages of the other providers are still listed
-            if (ret.ErrorCode != 0 || ret.Result is null)
-                continue;
-
-            if (ret.Result.Storages is not null)
+            List<KeyStorage>? storages;
+            try
             {
-                foreach (var storage in ret.Result.Storages)
-                {
-                    try
-                    {
-                        var s = storage;
-                        s.ProviderId = provider.Id;
-                        keyStorages.Add(s);
-                    }
-                    catch { /*do nothing*/ }
-                }
+                storages = Call(Request("STORAGES", p => p.WriteString("provider", provider.Id)), jsonCtx.KeyStoragesList).Storages;
+            }
+            catch (UapkiException)
+            {
+                //  A provider that cannot list its storages now (no PKCS#11 module is loaded, a token fails) gives none:
+                //  the storages of the other providers are still listed
+                continue;
+            }
+
+            foreach (var storage in storages ?? new List<KeyStorage>())
+            {
+                storage.ProviderId = provider.Id;
+                keyStorages.Add(storage);
             }
         }
 
         return keyStorages;
+    }
+
+    /// <summary>
+    /// What a storage tells about itself, without opening it (the method STORAGE_INFO). The provider PKCS12 does not
+    /// support it
+    /// </summary>
+    public KeyStorage GetKeyStorageInfo(string providerId, string storageId)
+    {
+        CheckInit();
+
+        var storage = Call(Request("STORAGE_INFO", p =>
+        {
+            p.WriteString("provider", providerId);
+            p.WriteString("storage", storageId);
+        }), jsonCtx.KeyStorage);
+        storage.ProviderId = providerId;
+        return storage;
     }
 
     public class OpenedKeyStorageInfo
@@ -143,19 +167,22 @@ public partial class Uapki
         return ext.Equals(".p12", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pfx", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The result of OPEN</summary>
     public class KeyStorageInfo
     {
+        public string Id { get; init; } = string.Empty;
+        public string Description { get; init; } = string.Empty;
+        public string Manufacturer { get; init; } = string.Empty;
+        public string Model { get; init; } = string.Empty;
+        public string Serial { get; init; } = string.Empty;
+        public string Label { get; init; } = string.Empty;
+        /// <summary>The PKCS #11 module of the token</summary>
+        public string? Module { get; init; }
         public List<MechanismInfo>? Mechanisms { get; init; }
         //  Certificates of the storage that were not read when it was opened (the library of version 3)
         public int? CertsNotRead { get; init; }
-        public bool? UserPresense { get; init; }
-    }
-
-    private class OpenKeyStorageResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public KeyStorageInfo? Result { get; init; }
+        //  The token has PIV slots: Key.PivSlot, GenerateKey(..., pivSlot)
+        public bool Piv { get; init; }
     }
 
     public class OpenKeyStorageLoginParams
@@ -164,9 +191,14 @@ public partial class Uapki
         public string? UserType { get; init; }
     }
 
+    /// <summary>The parameters "openParams" of OPEN</summary>
     public class OpenKeyStorageExtParams
     {
         public string? DeviceType { get; init; }
+        /// <summary>PKCS12, CREATE: how the new file is encrypted (by default as set at INIT)</summary>
+        public PfxConfig? CreatePfx { get; init; }
+        /// <summary>PKCS12: the file itself for the storage "file://memory" (see OpenKeyStorageInMemory)</summary>
+        public byte[]? Bytes { get; init; }
     }
 
     private class OpenKeyStorageParams
@@ -184,45 +216,41 @@ public partial class Uapki
         if (OpenedKeyStorage is not null)
             CloseKeyStorage();
 
-        string openMode = "RW";
-        if (mode == KeyStorageOpenMode.CREATE)
-        {
-            openMode = "CREATE";
-        }
-        else
-        {
-            var ext = Path.GetExtension(storage.Id);
-            if ((mode == KeyStorageOpenMode.RO) || (storage.ProviderId == "PKCS12" && !IsPkcs12Extension(ext)))
-                openMode = "RO";
-        }
+        //  A file of another format (JKS, PKCS #8) is only read
+        if (mode == KeyStorageOpenMode.RW && storage.ProviderId == "PKCS12" && !IsPkcs12Extension(Path.GetExtension(storage.Id)))
+            mode = KeyStorageOpenMode.RO;
 
         var parameters = new OpenKeyStorageParams()
         {
             Provider = storage.ProviderId,
             Storage = storage.Id,
             Password = passwd,
-            Mode = openMode,
+            Mode = mode.ToString(),
             Username = loginParams is not null ? JsonSerializer.Serialize(loginParams, jsonCtx.OpenKeyStorageLoginParams) : null,
             OpenParams = openParams
         };
 
-        string open_cmd = Request("OPEN", parameters, jsonCtx.OpenKeyStorageParams);
-
-        var ret = JsonSerializer.Deserialize(Process(open_cmd), jsonCtx.OpenKeyStorageResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
         OpenedKeyStorage = new()
         {
+            StorageInfo = Call(Request("OPEN", parameters, jsonCtx.OpenKeyStorageParams), jsonCtx.KeyStorageInfo),
             Storage = storage,
-            StorageInfo = ret.Result,
-            Mode = mode
+            Mode = (mode == KeyStorageOpenMode.RO) ? KeyStorageOpenMode.RO : KeyStorageOpenMode.RW
         };
 
         UpdateKeysInOpenedStorage(true);
+    }
+
+    public void OpenKeyStorage(string fileName, string passwd, KeyStorageOpenMode mode)
+    {
+        OpenKeyStorage(new KeyStorage(fileName, "PKCS12"), passwd, mode);
+    }
+
+    /// <summary>
+    /// Opens a key file (PKCS #12, JKS, PKCS #8) given by its bytes; the storage is only read
+    /// </summary>
+    public void OpenKeyStorageInMemory(byte[] storageBytes, string passwd)
+    {
+        OpenKeyStorage(new KeyStorage("file://memory", "PKCS12"), passwd, KeyStorageOpenMode.RO, null, new OpenKeyStorageExtParams() { Bytes = storageBytes });
     }
 
     private class OpenKeyStorageRequest
@@ -236,23 +264,20 @@ public partial class Uapki
         if (OpenedKeyStorage is not null)
             CloseKeyStorage();
 
-        var req = JsonSerializer.Deserialize(open_cmd, jsonCtx.OpenKeyStorageRequest) ?? throw new UapkiException(0x2001);
+        var req = JsonSerializer.Deserialize(open_cmd, jsonCtx.OpenKeyStorageRequest) ?? throw new UapkiException(0x1003, "INVALID_JSON_FORMAT");
         var res = Process(open_cmd);
-        var ret = JsonSerializer.Deserialize(res, jsonCtx.OpenKeyStorageResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode == 0)
+        using var response = JsonDocument.Parse(res);
+        if (ErrorCodeOf(response) == 0)
         {
-            if (ret.Result is null)
-                throw new UapkiException(0x2001);
-
             if (req.Parameters?.Storage is null || req.Parameters?.Provider is null)
-                throw new UapkiException(0x2001);
+                throw UnexpectedResponse();
 
             OpenedKeyStorage = new OpenedKeyStorageInfo()
             {
                 Storage = new KeyStorage(req.Parameters.Storage, req.Parameters.Provider),
-                StorageInfo = ret.Result,
-                Mode = req.Parameters.Mode is not null && (req.Parameters.Mode == "RW" || req.Parameters.Mode == "CREATE") ?
-                    KeyStorageOpenMode.RW : KeyStorageOpenMode.RO
+                StorageInfo = ResultOf(response, jsonCtx.KeyStorageInfo) ?? throw UnexpectedResponse(),
+                //  Without the mode the library opens a storage for reading and writing
+                Mode = (req.Parameters.Mode == "RO") ? KeyStorageOpenMode.RO : KeyStorageOpenMode.RW
             };
 
             UpdateKeysInOpenedStorage(true);
@@ -261,63 +286,15 @@ public partial class Uapki
         return res;
     }
 
-    public void OpenKeyStorage(string fileName, string passwd, KeyStorageOpenMode mode)
-    {
-        if (OpenedKeyStorage is not null)
-            CloseKeyStorage();
-
-        string openMode = "RW";
-        if (mode == KeyStorageOpenMode.CREATE)
-        {
-            openMode = "CREATE";
-        }
-        else
-        {
-            var ext = Path.GetExtension(fileName);
-            if ((mode == KeyStorageOpenMode.RO) || !IsPkcs12Extension(ext))
-                openMode = "RO";
-        }
-
-        var parameters = new OpenKeyStorageParams()
-        {
-            Provider = "PKCS12",
-            Storage = fileName,
-            Password = passwd,
-            Mode = openMode
-        };
-
-        string open_p12_cmd = Request("OPEN", parameters, jsonCtx.OpenKeyStorageParams);
-
-        var ret = JsonSerializer.Deserialize(Process(open_p12_cmd), jsonCtx.OpenKeyStorageResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
-        OpenedKeyStorage = new OpenedKeyStorageInfo()
-        {
-            Storage = new KeyStorage(fileName, "PKCS12"),
-            StorageInfo = ret.Result,
-            Mode = (openMode == "RW" || openMode == "CREATE") ? KeyStorageOpenMode.RW : KeyStorageOpenMode.RO
-        };
-
-        UpdateKeysInOpenedStorage(true);
-    }
-
     public void CloseKeyStorage()
     {
         CheckStorage();
-
-        string close_cmd = Request("CLOSE");
 
         //  The library forgets the storage even when its provider fails to close it (a token pulled out):
         //  the state here is cleared in any case, or no storage could be opened until the restart
         try
         {
-            var ret = JsonSerializer.Deserialize(Process(close_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-            if (ret.ErrorCode != 0)
-                throw new UapkiException(ret.ErrorCode);
+            Call(Request("CLOSE"));
         }
         finally
         {
@@ -330,10 +307,6 @@ public partial class Uapki
     {
         CheckStorage(KeyStorageOpenMode.RW);
 
-        string change_password_cmd = Request("CHANGE_PASSWORD", p => p.WriteString("newPassword", newPassword));
-
-        var ret = JsonSerializer.Deserialize(Process(change_password_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+        Call(Request("CHANGE_PASSWORD", p => p.WriteString("newPassword", newPassword)));
     }
 }

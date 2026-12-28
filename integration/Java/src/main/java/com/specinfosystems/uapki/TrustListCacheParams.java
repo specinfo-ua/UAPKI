@@ -35,6 +35,7 @@ import java.util.List;
 public class TrustListCacheParams {
     private String path;
     private List<String> trustListSignerCerts;
+    private List<String> trustListUrls;
 
     /** Каталог, де зберігається остання прийнята версія кожного довірчого списку */
     public String getPath() { return path; }
@@ -43,4 +44,9 @@ public class TrustListCacheParams {
     /** Сертифікати (Base64), якими підписано довірчі списки; у ланцюжку сертифікатів вони не є довіреними */
     public List<String> getTrustListSignerCerts() { return trustListSignerCerts; }
     public TrustListCacheParams setTrustListSignerCerts(List<String> trustListSignerCerts) { this.trustListSignerCerts = trustListSignerCerts; return this; }
+
+    /** Адреси (http:// або https://), з яких бібліотека сама завантажує довірчі списки і тримає їх актуальними; потрібні
+     *  сертифікати trustListSignerCerts */
+    public List<String> getTrustListUrls() { return trustListUrls; }
+    public TrustListCacheParams setTrustListUrls(List<String> trustListUrls) { this.trustListUrls = trustListUrls; return this; }
 }

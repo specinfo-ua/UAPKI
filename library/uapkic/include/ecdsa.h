@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -77,12 +77,6 @@ UAPKIC_EXPORT int ecdsa_sign(const EcCtx *ctx, const ByteArray *H, ByteArray **r
  * @return код помилки або RET_OK, якщо підпис правильний
  */
 UAPKIC_EXPORT int ecdsa_verify(const EcCtx* ctx, const ByteArray* H, const ByteArray* r, const ByteArray* s);
-
-/**
- * Виконує самотестування алгоритму ECDSA.
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int ecdsa_self_test(void);
 
 #ifdef  __cplusplus
 }

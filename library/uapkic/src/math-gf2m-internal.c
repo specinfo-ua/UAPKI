@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -33,16 +33,48 @@
 
 #include "math-gf2m-internal.h"
 #include "math-int-internal.h"
+#include "byte-utils-internal.h"
 #include "macros-internal.h"
 
-#if defined(ARCH64) && (defined(__x86_64__) || defined(_M_X64)) && !defined(UAPKI_NO_CLMUL)
-# define GF2M_CLMUL 1
-# if defined(_MSC_VER) && !defined(__clang__)
-#  include <intrin.h>
+/*
+ * Множення многочленів 64 x 64 біти однією інструкцією: PCLMULQDQ на x86-64, PMULL на ARM64. GF2M_CLMUL_TARGET - дозвіл
+ * компілятору вживати її у функції; чи є вона в процесорі, визначає gf2m_clmul_detect().
+ */
+#if defined(ARCH64) && !defined(UAPKI_NO_CLMUL)
+# if defined(__x86_64__) || defined(_M_X64)
+#  define GF2M_CLMUL 1
+#  if defined(_MSC_VER) && !defined(__clang__)
+#   include <intrin.h>
+#   define GF2M_CLMUL_TARGET
+#  else
+#   include <immintrin.h>
+#   define GF2M_CLMUL_TARGET __attribute__((target("pclmul,sse2")))
+#  endif
+# elif defined(_M_ARM64) && !defined(__clang__)
+#  define GF2M_CLMUL 1
+#  include <windows.h>
+#  include <arm64_neon.h>
 #  define GF2M_CLMUL_TARGET
-# else
-#  include <immintrin.h>
-#  define GF2M_CLMUL_TARGET __attribute__((target("pclmul,sse2")))
+# elif defined(__aarch64__) && !defined(__AARCH64EB__)
+#  if defined(__ARM_FEATURE_AES) || defined(__ARM_FEATURE_CRYPTO)
+#   define GF2M_CLMUL 1
+#   define GF2M_CLMUL_TARGET
+#  elif defined(__clang__) && __clang_major__ >= 16
+#   define GF2M_CLMUL 1
+#   define GF2M_CLMUL_TARGET __attribute__((target("aes")))
+#  elif defined(__GNUC__) && !defined(__clang__)
+#   define GF2M_CLMUL 1
+#   define GF2M_CLMUL_TARGET __attribute__((target("+crypto")))
+#  endif
+#  if defined(GF2M_CLMUL)
+#   include <arm_neon.h>
+#   if defined(__linux__)
+#    include <sys/auxv.h>
+#    include <asm/hwcap.h>
+#   elif defined(_WIN32)
+#    include <windows.h>
+#   endif
+#  endif
 # endif
 #endif
 
@@ -60,7 +92,17 @@ static int gf2m_clmul_detect(void)
     if (disabled != NULL && disabled[0] != '\0' && disabled[0] != '0') {
         return 0;
     }
-#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(__aarch64__) || defined(_M_ARM64)
+# if defined(__APPLE__)
+    return 1;   /* є в усіх процесорах Apple ARM64 */
+# elif defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_PMULL) != 0;
+# elif defined(_WIN32)
+    return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0;
+# else
+    return 0;
+# endif
+#elif defined(_MSC_VER) && !defined(__clang__)
     {
         int info[4] = {0, 0, 0, 0};
         __cpuid(info, 1);
@@ -72,7 +114,7 @@ static int gf2m_clmul_detect(void)
 #endif
 }
 
-/* Ознака наявності PCLMULQDQ; визначається один раз (повторний запис того самого значення безпечний). */
+/* Ознака наявності інструкції; визначається один раз (повторний запис того самого значення безпечний). */
 static inline int gf2m_use_clmul(void)
 {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -91,60 +133,96 @@ static inline int gf2m_use_clmul(void)
     return s > 0;
 }
 
+/*
+ * Дії, якими різняться x86-64 і ARM64; решта коду для них спільна. Poly64 - множник, Poly128 - добуток, два слова:
+ * молодше (lo) і старше (hi).
+ */
+#if defined(__aarch64__) || defined(_M_ARM64)
+# if defined(_M_ARM64) && !defined(__clang__)
+typedef __n64 Poly64;
+#  define POLY64(w)         vcreate_p64(w)
+#  define POLY_MUL(x, y)    vmull_p64(x, y)
+# else
+typedef poly64_t Poly64;
+#  define POLY64(w)         ((poly64_t)(w))
+#  define POLY_MUL(x, y)    vreinterpretq_u64_p128(vmull_p64(x, y))
+# endif
+typedef uint64x2_t Poly128;
+# define POLY_ZERO()        vdupq_n_u64(0)
+# define POLY_XOR(a, b)     veorq_u64(a, b)
+# define POLY_LO(a)         ((word_t)vgetq_lane_u64(a, 0))
+# define POLY_HI(a)         ((word_t)vgetq_lane_u64(a, 1))
+# define POLY_LO_LO(a, b)   vzip1q_u64(a, b)
+# define POLY_HI_HI(a, b)   vzip2q_u64(a, b)
+# define POLY_STORE(p, a)   vst1q_u64(p, a)
+#else
+typedef __m128i Poly64;
+typedef __m128i Poly128;
+# define POLY64(w)          _mm_cvtsi64_si128((long long)(w))
+# define POLY_MUL(x, y)     _mm_clmulepi64_si128(x, y, 0x00)
+# define POLY_ZERO()        _mm_setzero_si128()
+# define POLY_XOR(a, b)     _mm_xor_si128(a, b)
+# define POLY_LO(a)         ((word_t)_mm_cvtsi128_si64(a))
+# define POLY_HI(a)         ((word_t)_mm_cvtsi128_si64(_mm_srli_si128(a, 8)))
+# define POLY_LO_LO(a, b)   _mm_unpacklo_epi64(a, b)
+# define POLY_HI_HI(a, b)   _mm_unpackhi_epi64(a, b)
+# define POLY_STORE(p, a)   _mm_storeu_si128((__m128i *)(p), a)
+#endif
+
 GF2M_CLMUL_TARGET
 static void gf2m_mul_64_clmul(const word_t x, const word_t y, Dword *res)
 {
-    __m128i r = _mm_clmulepi64_si128(_mm_cvtsi64_si128((long long)x), _mm_cvtsi64_si128((long long)y), 0x00);
+    Poly128 r = POLY_MUL(POLY64(x), POLY64(y));
 
-    res->lo = (word_t)_mm_cvtsi128_si64(r);
-    res->hi = (word_t)_mm_cvtsi128_si64(_mm_srli_si128(r, 8));
+    res->lo = POLY_LO(r);
+    res->hi = POLY_HI(r);
 }
 
 /**
- * Множення многочленів довжиною n слів (схема "стовпчиком" на PCLMULQDQ), r = x * y довжиною 2n слів.
+ * Множення многочленів довжиною n слів (схема "стовпчиком"), r = x * y довжиною 2n слів.
  * Стовпець k накопичує всі добутки x[i]*y[j], i + j = k; слово k результату = lo(c[k]) ^ hi(c[k-1]).
  */
 GF2M_CLMUL_TARGET
 static inline void gf2m_mul_clmul_n(const word_t *x, const word_t *y, int n, word_t *r)
 {
-    __m128i c[2 * GF2M_CLMUL_MAX_LEN];
-    __m128i yv[GF2M_CLMUL_MAX_LEN];
-    __m128i prev;
+    Poly128 c[2 * GF2M_CLMUL_MAX_LEN];
+    Poly64 yv[GF2M_CLMUL_MAX_LEN];
+    Poly128 prev;
     int i, j;
 
     for (j = 0; j < n; j++) {
-        yv[j] = _mm_cvtsi64_si128((long long)y[j]);
+        yv[j] = POLY64(y[j]);
     }
 
     for (i = 0; i < n; i++) {
-        __m128i xi = _mm_cvtsi64_si128((long long)x[i]);
+        Poly64 xi = POLY64(x[i]);
         if (i == 0) {
             for (j = 0; j < n; j++) {
-                c[j] = _mm_clmulepi64_si128(xi, yv[j], 0x00);
+                c[j] = POLY_MUL(xi, yv[j]);
             }
         } else {
             for (j = 0; j < n - 1; j++) {
-                c[i + j] = _mm_xor_si128(c[i + j], _mm_clmulepi64_si128(xi, yv[j], 0x00));
+                c[i + j] = POLY_XOR(c[i + j], POLY_MUL(xi, yv[j]));
             }
-            c[i + n - 1] = _mm_clmulepi64_si128(xi, yv[n - 1], 0x00);
+            c[i + n - 1] = POLY_MUL(xi, yv[n - 1]);
         }
     }
 
-    prev = _mm_setzero_si128();
+    prev = POLY_ZERO();
     for (i = 0; i < 2 * n - 2; i += 2) {
-        __m128i lo = _mm_unpacklo_epi64(c[i], c[i + 1]);
-        __m128i hi = _mm_unpackhi_epi64(prev, c[i]);
-        _mm_storeu_si128((__m128i *)(r + i), _mm_xor_si128(lo, hi));
+        POLY_STORE(r + i, POLY_XOR(POLY_LO_LO(c[i], c[i + 1]), POLY_HI_HI(prev, c[i])));
         prev = c[i + 1];
     }
-    _mm_storeu_si128((__m128i *)(r + 2 * n - 2),
-            _mm_xor_si128(_mm_unpacklo_epi64(c[2 * n - 2], _mm_setzero_si128()), _mm_unpackhi_epi64(prev, c[2 * n - 2])));
+    POLY_STORE(r + 2 * n - 2, POLY_XOR(POLY_LO_LO(c[2 * n - 2], POLY_ZERO()), POLY_HI_HI(prev, c[2 * n - 2])));
 }
 
 GF2M_CLMUL_TARGET
 static void gf2m_mul_clmul(const word_t *x, const word_t *y, int n, word_t *r)
 {
     switch (n) {
+    case 2:
+        gf2m_mul_clmul_n(x, y, 2, r);
+        break;
     case 3:
         gf2m_mul_clmul_n(x, y, 3, r);
         break;
@@ -159,6 +237,9 @@ static void gf2m_mul_clmul(const word_t *x, const word_t *y, int n, word_t *r)
         break;
     case 7:
         gf2m_mul_clmul_n(x, y, 7, r);
+        break;
+    case 8:
+        gf2m_mul_clmul_n(x, y, 8, r);
         break;
     case 9:
         gf2m_mul_clmul_n(x, y, 9, r);
@@ -175,8 +256,8 @@ static void gf2m_sqr_clmul(const word_t *x, int n, word_t *r)
     int i;
 
     for (i = 0; i < n; i++) {
-        __m128i xi = _mm_cvtsi64_si128((long long)x[i]);
-        _mm_storeu_si128((__m128i *)(r + 2 * i), _mm_clmulepi64_si128(xi, xi, 0x00));
+        Poly64 xi = POLY64(x[i]);
+        POLY_STORE(r + 2 * i, POLY_MUL(xi, xi));
     }
 }
 
@@ -186,7 +267,7 @@ static void gf2m_sqr_clmul(const word_t *x, int n, word_t *r)
  * Буфер a має 2n + 2 слова (два старші - нульові).
  */
 GF2M_CLMUL_TARGET
-static inline void gf2m_mod_clmul_step(word_t *a, int n, int b, int hw, __m128i flo, __m128i fhi, int has_hi)
+static inline void gf2m_mod_clmul_step(word_t *a, int n, int b, int hw, Poly64 flo, Poly64 fhi, int has_hi)
 {
     word_t h[GF2M_CLMUL_MAX_LEN + 2];
     word_t nmask = (b == 0) ? 0 : ~(word_t)0;
@@ -204,14 +285,14 @@ static inline void gf2m_mod_clmul_step(word_t *a, int n, int b, int hw, __m128i 
     }
 
     for (i = 0; i < hw; i++) {
-        __m128i hi = _mm_cvtsi64_si128((long long)h[i]);
-        __m128i p = _mm_clmulepi64_si128(hi, flo, 0x00);
-        a[i] ^= (word_t)_mm_cvtsi128_si64(p);
-        a[i + 1] ^= (word_t)_mm_cvtsi128_si64(_mm_srli_si128(p, 8));
+        Poly64 hi = POLY64(h[i]);
+        Poly128 p = POLY_MUL(hi, flo);
+        a[i] ^= POLY_LO(p);
+        a[i + 1] ^= POLY_HI(p);
         if (has_hi) {
-            p = _mm_clmulepi64_si128(hi, fhi, 0x00);
-            a[i + 1] ^= (word_t)_mm_cvtsi128_si64(p);
-            a[i + 2] ^= (word_t)_mm_cvtsi128_si64(_mm_srli_si128(p, 8));
+            p = POLY_MUL(hi, fhi);
+            a[i + 1] ^= POLY_LO(p);
+            a[i + 2] ^= POLY_HI(p);
         }
     }
 }
@@ -241,8 +322,8 @@ static inline int gf2m_mod_clmul_rest(const word_t *a, int n, int b)
 GF2M_CLMUL_TARGET
 static inline void gf2m_mod_clmul_n(const Gf2mCtx *ctx, word_t *a, int n, word_t *out)
 {
-    __m128i flo = _mm_cvtsi64_si128((long long)ctx->fr_lo);
-    __m128i fhi = _mm_cvtsi64_si128((long long)ctx->fr_hi);
+    Poly64 flo = POLY64(ctx->fr_lo);
+    Poly64 fhi = POLY64(ctx->fr_hi);
     int has_hi = ctx->fr_hi != 0;
     int b = ctx->f[0] & WORD_BIT_LEN_MASK;
 
@@ -287,6 +368,29 @@ static void gf2m_mod_clmul(const Gf2mCtx *ctx, word_t *a, word_t *out)
 }
 
 /*
+ * Множення в полі, степінь якого m = 64 * n: блоки режимів GCM, GMAC і XTS (n = 2, 4, 8). Елемент займає рівно n слів.
+ * f - x^m вміщується в 11 бітів (fr_lo), тому старшу половину добутку досить двічі помножити на fr_lo і додати.
+ */
+GF2M_CLMUL_TARGET
+static void gf2m_mul_block_clmul(const Gf2mCtx *ctx, const word_t *x, const word_t *y, int n, word_t *out)
+{
+    word_t t[2 * GF2M_CLMUL_MAX_LEN];
+    Poly64 f = POLY64(ctx->fr_lo);
+    Poly128 p;
+    word_t carry = 0;
+    int i;
+
+    gf2m_mul_clmul(x, y, n, t);
+    for (i = 0; i < n; i++) {
+        p = POLY_MUL(POLY64(t[n + i]), f);
+        out[i] = t[i] ^ POLY_LO(p) ^ carry;
+        carry = POLY_HI(p);
+    }
+    p = POLY_MUL(POLY64(carry), f);
+    out[0] ^= POLY_LO(p);
+}
+
+/*
  * Апаратний шлях застосовний, якщо довжина елемента від 3 до GF2M_CLMUL_MAX_LEN слів, f[1] < 128
  * (f - x^m вміщується в 128 біт) і 2 * f[1] - 2 < m (двох кроків зведення достатньо).
  * Константи зведення обчислюються один раз під час створення контексту.
@@ -316,6 +420,16 @@ static void gf2m_clmul_init(Gf2mCtx *ctx)
 }
 
 #endif
+
+/* Слово з бітами кожного октета у зворотному порядку */
+static word_t reflect_octets(word_t x)
+{
+    const word_t m1 = (word_t)0x5555555555555555ULL, m2 = (word_t)0x3333333333333333ULL, m4 = (word_t)0x0F0F0F0F0F0F0F0FULL;
+
+    x = ((x >> 1) & m1) | ((x & m1) << 1);
+    x = ((x >> 2) & m2) | ((x & m2) << 2);
+    return ((x >> 4) & m4) | ((x & m4) << 4);
+}
 
 /* Таблиця попередніх обчислень для піднесення до квадрата. */
 static const uint16_t GF2M_SQR_PRECOMP[256] = {
@@ -358,24 +472,26 @@ static const uint16_t GF2M_SQR_PRECOMP[256] = {
  * @param f
  * @param f_len
  */
-static void gf2m_init(Gf2mCtx *ctx, const int *f, size_t f_len)
+Gf2mCtx *gf2m_alloc(const int *f, size_t f_len)
 {
-    int i;
+    Gf2mCtx *ctx = NULL;
+    size_t i;
     int ret = RET_OK;
 
-    ASSERT(ctx != NULL);
-    ASSERT(f != NULL);
-    ASSERT(f[f_len - 1] == 0);
-
-    MALLOC_CHECKED(ctx->f, f_len * sizeof(int));
-    memcpy(ctx->f, f, f_len * sizeof(int));
-
-    ctx->len = (f[0] >> WORD_BIT_LEN_SHIFT) + 1;
-
-    CHECK_NOT_NULL(ctx->f_ext = wa_alloc_with_zero(ctx->len));
-    for (i = (f[2] == 0 ? 2 : 4); i >= 0; i--) {
-        ctx->f_ext->buf[(f[i] >> WORD_BIT_LEN_SHIFT)] |= (word_t)1 << (f[i] & WORD_BIT_LEN_MASK);
+    /* Степені членів спадають, останній - 0; тричлен може бути доповнений нулями до п'яти чисел */
+    CHECK_PARAM(f != NULL);
+    CHECK_PARAM(f_len == 3 || f_len == 5);
+    CHECK_PARAM(f[0] > f[1] && f[0] <= GF2M_MAX_BIT_LENGTH);
+    CHECK_PARAM(f[1] > 0);
+    CHECK_PARAM(f[f_len - 1] == 0);
+    for (i = 2; i < f_len; i++) {
+        CHECK_PARAM(f[i] >= 0 && (f[i] < f[i - 1] || f[i] == 0));
     }
+
+    CALLOC_CHECKED(ctx, sizeof(Gf2mCtx));
+    CALLOC_CHECKED(ctx->f, 5 * sizeof(int));
+    memcpy(ctx->f, f, f_len * sizeof(int));
+    ctx->len = (f[0] >> WORD_BIT_LEN_SHIFT) + 1;
 
 #if defined(GF2M_CLMUL)
     gf2m_clmul_init(ctx);
@@ -383,34 +499,14 @@ static void gf2m_init(Gf2mCtx *ctx, const int *f, size_t f_len)
 
 cleanup:
 
-    return;
-}
-
-Gf2mCtx *gf2m_alloc(const int *f, size_t f_len)
-{
-    Gf2mCtx *ctx = NULL;
-    int ret = RET_OK;
-
-    if (f == NULL) {
-        return NULL;
+    if (ret != RET_OK) {
+        gf2m_free(ctx);
+        ctx = NULL;
     }
-
-    CHECK_PARAM(f[0] > 0 && f[0] <= GF2M_MAX_BIT_LENGTH);
-
-    CALLOC_CHECKED(ctx, sizeof(Gf2mCtx));
-    gf2m_init(ctx, f, f_len);
-
-cleanup:
 
     return ctx;
 }
 
-/**
- * Довжина великого цілого в бітах (еквівалент int_bit_len для необробленого масиву слів).
- *
- * @param a масив слів
- * @param len довжина масиву в словах
- */
 static size_t gf2m_bit_len(const word_t *a, size_t len)
 {
     size_t i = len - 1;
@@ -549,17 +645,6 @@ static void gf2m_mod_raw(const Gf2mCtx *ctx, word_t *a, word_t *out)
     memcpy(out, a, ctx->len * WORD_BYTE_LENGTH);
 }
 
-void gf2m_mod(const Gf2mCtx *ctx, WordArray *a, WordArray *out)
-{
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(out != NULL);
-    ASSERT(a->len == 2 * ctx->len);
-    ASSERT(out->len == ctx->len);
-
-    gf2m_mod_raw(ctx, a->buf, out->buf);
-}
-
 void gf2m_mod_sqr(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
 {
     ASSERT(ctx != NULL);
@@ -606,9 +691,33 @@ void gf2m_mod_sqr(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
 
 #if defined(ARCH64)
 
-#define WORD_LSHIFT_AND_XOR(_x, _y, _res, _i)    if ((_y) & ((word_t)1 << (_i))) { (_res)->hi ^= ((_x) >> (64 - (_i))); (_res)->lo ^= (_x) << (_i); }
+/*
+ * Молодші 64 біти добутку многочленів. Множники розкладено на чотири частини з бітами через кожні чотири позиції:
+ * у цілочисловому добутку частин переноси не доходять до сусіднього потрібного біта і відкидаються маскою. Ні
+ * таблиць, ні розгалужень: час не залежить від множників.
+ */
+static word_t gf2m_mul_low(word_t x, word_t y)
+{
+    const word_t m0 = 0x1111111111111111ULL, m1 = m0 << 1, m2 = m0 << 2, m3 = m0 << 3;
+    const word_t x0 = x & m0, x1 = x & m1, x2 = x & m2, x3 = x & m3;
+    const word_t y0 = y & m0, y1 = y & m1, y2 = y & m2, y3 = y & m3;
 
-void gf2m_mul_64_fast(const word_t x, const word_t y, Dword *res)
+    return (((x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1)) & m0)
+        | (((x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2)) & m1)
+        | (((x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3)) & m2)
+        | (((x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0)) & m3);
+}
+
+/* Слово з бітами у зворотному порядку */
+static word_t gf2m_reverse(word_t x)
+{
+    x = reflect_octets(x);
+    x = ((x >> 8) & 0x00FF00FF00FF00FFULL) | ((x & 0x00FF00FF00FF00FFULL) << 8);
+    x = ((x >> 16) & 0x0000FFFF0000FFFFULL) | ((x & 0x0000FFFF0000FFFFULL) << 16);
+    return (x >> 32) | (x << 32);
+}
+
+static void gf2m_mul_64_fast(const word_t x, const word_t y, Dword *res)
 {
 #if defined(GF2M_CLMUL)
     if (gf2m_use_clmul()) {
@@ -617,75 +726,9 @@ void gf2m_mul_64_fast(const word_t x, const word_t y, Dword *res)
     }
 #endif
 
-    res->hi = 0;
-    res->lo = 0;
-
-    WORD_LSHIFT_AND_XOR(x, y, res, 63);
-    WORD_LSHIFT_AND_XOR(x, y, res, 62);
-    WORD_LSHIFT_AND_XOR(x, y, res, 61);
-    WORD_LSHIFT_AND_XOR(x, y, res, 60);
-    WORD_LSHIFT_AND_XOR(x, y, res, 59);
-    WORD_LSHIFT_AND_XOR(x, y, res, 58);
-    WORD_LSHIFT_AND_XOR(x, y, res, 57);
-    WORD_LSHIFT_AND_XOR(x, y, res, 56);
-    WORD_LSHIFT_AND_XOR(x, y, res, 55);
-    WORD_LSHIFT_AND_XOR(x, y, res, 54);
-    WORD_LSHIFT_AND_XOR(x, y, res, 53);
-    WORD_LSHIFT_AND_XOR(x, y, res, 52);
-    WORD_LSHIFT_AND_XOR(x, y, res, 51);
-    WORD_LSHIFT_AND_XOR(x, y, res, 50);
-    WORD_LSHIFT_AND_XOR(x, y, res, 49);
-    WORD_LSHIFT_AND_XOR(x, y, res, 48);
-    WORD_LSHIFT_AND_XOR(x, y, res, 47);
-    WORD_LSHIFT_AND_XOR(x, y, res, 46);
-    WORD_LSHIFT_AND_XOR(x, y, res, 45);
-    WORD_LSHIFT_AND_XOR(x, y, res, 44);
-    WORD_LSHIFT_AND_XOR(x, y, res, 43);
-    WORD_LSHIFT_AND_XOR(x, y, res, 42);
-    WORD_LSHIFT_AND_XOR(x, y, res, 41);
-    WORD_LSHIFT_AND_XOR(x, y, res, 40);
-    WORD_LSHIFT_AND_XOR(x, y, res, 39);
-    WORD_LSHIFT_AND_XOR(x, y, res, 38);
-    WORD_LSHIFT_AND_XOR(x, y, res, 37);
-    WORD_LSHIFT_AND_XOR(x, y, res, 36);
-    WORD_LSHIFT_AND_XOR(x, y, res, 35);
-    WORD_LSHIFT_AND_XOR(x, y, res, 34);
-    WORD_LSHIFT_AND_XOR(x, y, res, 33);
-    WORD_LSHIFT_AND_XOR(x, y, res, 32);
-    WORD_LSHIFT_AND_XOR(x, y, res, 31);
-    WORD_LSHIFT_AND_XOR(x, y, res, 30);
-    WORD_LSHIFT_AND_XOR(x, y, res, 29);
-    WORD_LSHIFT_AND_XOR(x, y, res, 28);
-    WORD_LSHIFT_AND_XOR(x, y, res, 27);
-    WORD_LSHIFT_AND_XOR(x, y, res, 26);
-    WORD_LSHIFT_AND_XOR(x, y, res, 25);
-    WORD_LSHIFT_AND_XOR(x, y, res, 24);
-    WORD_LSHIFT_AND_XOR(x, y, res, 23);
-    WORD_LSHIFT_AND_XOR(x, y, res, 22);
-    WORD_LSHIFT_AND_XOR(x, y, res, 21);
-    WORD_LSHIFT_AND_XOR(x, y, res, 20);
-    WORD_LSHIFT_AND_XOR(x, y, res, 19);
-    WORD_LSHIFT_AND_XOR(x, y, res, 18);
-    WORD_LSHIFT_AND_XOR(x, y, res, 17);
-    WORD_LSHIFT_AND_XOR(x, y, res, 16);
-    WORD_LSHIFT_AND_XOR(x, y, res, 15);
-    WORD_LSHIFT_AND_XOR(x, y, res, 14);
-    WORD_LSHIFT_AND_XOR(x, y, res, 13);
-    WORD_LSHIFT_AND_XOR(x, y, res, 12);
-    WORD_LSHIFT_AND_XOR(x, y, res, 11);
-    WORD_LSHIFT_AND_XOR(x, y, res, 10);
-    WORD_LSHIFT_AND_XOR(x, y, res, 9);
-    WORD_LSHIFT_AND_XOR(x, y, res, 8);
-    WORD_LSHIFT_AND_XOR(x, y, res, 7);
-    WORD_LSHIFT_AND_XOR(x, y, res, 6);
-    WORD_LSHIFT_AND_XOR(x, y, res, 5);
-    WORD_LSHIFT_AND_XOR(x, y, res, 4);
-    WORD_LSHIFT_AND_XOR(x, y, res, 3);
-    WORD_LSHIFT_AND_XOR(x, y, res, 2);
-    WORD_LSHIFT_AND_XOR(x, y, res, 1);
-    if (y & 1) {
-        res->lo ^= x;
-    }
+    /* Старші 63 біти добутку - молодші біти добутку розвернутих множників */
+    res->lo = gf2m_mul_low(x, y);
+    res->hi = gf2m_reverse(gf2m_mul_low(gf2m_reverse(x), gf2m_reverse(y))) >> 1;
 }
 
 #else
@@ -1367,124 +1410,105 @@ void gf2m_mod_mul(const Gf2mCtx *ctx, const WordArray *a, const WordArray *b, Wo
     gf2m_mod_raw(ctx, out2, out->buf);
 }
 
-void gf2m_mod_inv(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
+void gf2m_hash_blocks(const Gf2mCtx *ctx, size_t block_len, bool reflected, const uint8_t *h, const uint8_t *data,
+        size_t count, uint8_t *hash)
 {
-    ASSERT(!int_is_zero(a));
+    word_t factor[GF2M_MAX_LEN] = { 0 };
+    word_t state[GF2M_MAX_LEN] = { 0 };
+    const WordArray wa_factor = { factor, ctx->len };
+    WordArray wa_state = { state, ctx->len };
+    const size_t n = block_len / WORD_BYTE_LENGTH;
+    word_t word;
+    size_t i;
 
-    if (int_is_one(a)) {
-        wa_copy(a, out);
-        return;
+    memcpy(factor, h, block_len);
+    memcpy(state, hash, block_len);
+    for (i = 0; reflected && i < n; i++) {
+        factor[i] = reflect_octets(factor[i]);
+        state[i] = reflect_octets(state[i]);
     }
 
-    gf2m_mod_gcd(a, ctx->f_ext, NULL, out, NULL);
+    for (; count > 0; count--, data += block_len) {
+        for (i = 0; i < n; i++) {
+            memcpy(&word, data + i * WORD_BYTE_LENGTH, WORD_BYTE_LENGTH);
+            state[i] ^= reflected ? reflect_octets(word) : word;
+        }
+#if defined(GF2M_CLMUL)
+        if (ctx->clmul) {
+            gf2m_mul_block_clmul(ctx, state, factor, (int)n, state);
+            continue;
+        }
+#endif
+        gf2m_mod_mul(ctx, &wa_state, &wa_factor, &wa_state);
+    }
+
+    for (i = 0; reflected && i < n; i++) {
+        state[i] = reflect_octets(state[i]);
+    }
+    memcpy(hash, state, block_len);
+
+    secure_zero(factor, sizeof(factor));
+    secure_zero(state, sizeof(state));
 }
 
-void gf2m_mod_gcd(const WordArray *a, const WordArray *b, WordArray *gcd, WordArray *ka, WordArray *kb)
+/* Метод Іто - Цудзії: a^(-1) = a^(2^m - 2). Послідовність дій залежить лише від m */
+void gf2m_mod_inv(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
 {
-    ASSERT(a != NULL && b != NULL && a->len == b->len);
+    const int e = ctx->f[0] - 1;
+    word_t buf[2][GF2M_MAX_LEN];
+    WordArray b = { buf[0], ctx->len };
+    WordArray t = { buf[1], ctx->len };
+    int k = 1;
+    int i, j;
 
-    size_t n = a->len;
-    word_t t1_buf[GF2M_MAX_LEN];
-    word_t t2_buf[GF2M_MAX_LEN];
-    word_t t3_buf[GF2M_MAX_LEN];
-    word_t t4_buf[GF2M_MAX_LEN];
-    word_t dt_buf[GF2M_MAX_LEN];
-    WordArray t1_wa = { t1_buf, n };
-    WordArray t2_wa = { t2_buf, n };
-    WordArray t3_wa = { t3_buf, n };
-    WordArray t4_wa = { t4_buf, n };
-    WordArray dt_wa = { dt_buf, n };
-    WordArray *t1 = &t1_wa;
-    WordArray *t2 = &t2_wa;
-    WordArray *t3 = &t3_wa;
-    WordArray *t4 = &t4_wa;
-    WordArray *dt = &dt_wa;
-    WordArray *buf;
-    int t1_blen;
-
-    ASSERT(n <= GF2M_MAX_LEN);
-
-    memcpy(t1_buf, a->buf, n * WORD_BYTE_LENGTH);
-    memcpy(t2_buf, b->buf, n * WORD_BYTE_LENGTH);
-    wa_one(t3);
-    wa_zero(t4);
-
-    while ((t1_blen = (int)int_bit_len(t1)) > 1) {
-        int i = t1_blen - (int)int_bit_len(t2);
-        if (i < 0) {
-            buf = t1;
-            t1 = t2;
-            t2 = buf;
-            buf = t3;
-            t3 = t4;
-            t4 = buf;
-            i = -i;
+    /* b = a^(2^k - 1), де k - старші біти числа m - 1; наприкінці k = m - 1 */
+    wa_copy(a, &b);
+    for (i = word_bit_len((word_t)e) - 2; i >= 0; i--) {
+        wa_copy(&b, &t);
+        for (j = 0; j < k; j++) {
+            gf2m_mod_sqr(ctx, &t, &t);
         }
-
-        int_lshift(t2, i, dt);
-        gf2m_mod_add(t1, dt, t1);
-        int_lshift(t4, i, dt);
-        gf2m_mod_add(t3, dt, t3);
+        gf2m_mod_mul(ctx, &t, &b, &b);
+        k *= 2;
+        if ((e >> i) & 1) {
+            gf2m_mod_sqr(ctx, &b, &b);
+            gf2m_mod_mul(ctx, &b, a, &b);
+            k++;
+        }
     }
-
-    if (gcd != NULL) {
-        wa_copy(t1, gcd);
-    }
-
-    if (ka != NULL) {
-        wa_copy(t3, ka);
-    }
-
-    if (kb != NULL) {
-        wa_copy(t4, kb);
-    }
+    gf2m_mod_sqr(ctx, &b, out);
 }
 
 int gf2m_mod_trace(const Gf2mCtx *ctx, const WordArray *a)
 {
-    WordArray *tr = NULL;
-    int ret = RET_OK;
+    word_t buf[GF2M_MAX_LEN];
+    WordArray t = { buf, ctx->len };
     int i;
 
-    CHECK_NOT_NULL(tr = wa_copy_with_alloc(a));
-
+    /* a + a^2 + a^4 + ... + a^(2^(m - 1)) дорівнює 0 або 1 */
+    wa_copy(a, &t);
     for (i = 0; i < ctx->f[0] - 1; i++) {
-        gf2m_mod_sqr(ctx, tr, tr);
-        gf2m_mod_add(a, tr, tr);
+        gf2m_mod_sqr(ctx, &t, &t);
+        gf2m_mod_add(a, &t, &t);
     }
 
-    ret = tr->buf[0] ? 1 : 0;
-
-    wa_free(tr);
-cleanup:
-    return ret;
+    return (int)(t.buf[0] & 1);
 }
 
-/**
- * Обчислює напівслід елемента поля GF(2^m).
- *
- * @param ctx параметри GF(2^m)
- * @param a елемент поля
- * @param htrace напівслід розміром n
- */
+/* Напівслід: корінь рівняння x^2 + x = a для непарного m */
 static void gf2m_mod_htrace(const Gf2mCtx *ctx, const WordArray *a, WordArray *htrace)
 {
+    word_t buf[GF2M_MAX_LEN];
+    WordArray t = { buf, ctx->len };
     int i;
-    WordArray *ht = NULL;
-    int ret = RET_OK;
 
-    CHECK_NOT_NULL(ht = wa_copy_with_alloc(a));
-    for (i = (ctx->f[0] - 1) / 2 - 1; i >= 0 ; i--) {
-        gf2m_mod_sqr(ctx, ht, ht);
-        gf2m_mod_sqr(ctx, ht, ht);
-        gf2m_mod_add(a, ht, ht);
+    wa_copy(a, &t);
+    for (i = 0; i < (ctx->f[0] - 1) / 2; i++) {
+        gf2m_mod_sqr(ctx, &t, &t);
+        gf2m_mod_sqr(ctx, &t, &t);
+        gf2m_mod_add(a, &t, &t);
     }
-
-    wa_copy(ht, htrace);
-
-cleanup:
-
-    wa_free(ht);
+    wa_copy(&t, htrace);
 }
 
 bool gf2m_mod_solve_quad(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
@@ -1510,41 +1534,10 @@ void gf2m_mod_sqrt(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
     }
 }
 
-Gf2mCtx *gf2m_copy_with_alloc(const Gf2mCtx *ctx)
-{
-    Gf2mCtx *ctx_copy = NULL;
-    int len, ret = RET_OK;
-
-    ASSERT(ctx != NULL);
-
-    CALLOC_CHECKED(ctx_copy, sizeof(Gf2mCtx));
-
-    len = (ctx->f[2] == 0 ? 3 : 5);
-    MALLOC_CHECKED(ctx_copy->f, len * sizeof(int));
-    memcpy(ctx_copy->f, ctx->f, len * sizeof(int));
-
-    ctx_copy->len = ctx->len;
-    ctx_copy->fr_lo = ctx->fr_lo;
-    ctx_copy->fr_hi = ctx->fr_hi;
-    ctx_copy->hw2 = ctx->hw2;
-    ctx_copy->clmul = ctx->clmul;
-
-    CHECK_NOT_NULL(ctx_copy->f_ext = wa_copy_with_alloc(ctx->f_ext));
-
-    return ctx_copy;
-
-cleanup:
-
-    gf2m_free(ctx_copy);
-
-    return NULL;
-}
-
 void gf2m_free(Gf2mCtx *ctx)
 {
     if (ctx) {
         free(ctx->f);
-        wa_free(ctx->f_ext);
         free(ctx);
     }
 }

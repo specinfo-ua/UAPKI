@@ -29,8 +29,12 @@ package com.specinfosystems.uapki;
 
 /**
  * Сертифікат, потрібний для перевірки, але відсутній
+ *
+ * @param issuerBytes ім'я видавця (DER)
+ * @param responderId сертифікат OCSP-відповідача: його ім'я або ідентифікатор ключа
  */
-public record ExpectedCertInfo(String entity, DistinguishedName issuer, String serialNumber, String keyId) {
+public record ExpectedCertInfo(String entity, DistinguishedName issuer, String serialNumber, byte[] issuerBytes, String keyId,
+                               OcspResponderIdentifier responderId) {
 
     public ExpectedCertInfo {
         entity = Util.str(entity);

@@ -139,6 +139,7 @@ int uapki_cert_status_by_ocsp (Context& context, JSON_Object* joParams, JSON_Obj
             DO(cert_validator.processResponseData(
                 ocsp_helper,
                 sba_serialnumber.get(),
+                false,
                 cer_issuer,
                 result_validation,
                 nullptr,
@@ -153,19 +154,21 @@ int uapki_cert_status_by_ocsp (Context& context, JSON_Object* joParams, JSON_Obj
                 else {
                     ret = cer_store.getCertByIssuerAndSN(sba_issuerbytes.get(), sba_serialnumber.get(), &cer_subject);
                 }
+                //  What the certificate says about itself is not the word of the CA: it is told as it is, with this mark, and is not cached
+                const bool by_itself = CertValidator::isSignedBySubject(result_validation, cer_subject, cer_issuer);
+                if (by_itself) {
+                    DO_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "signedBySubject", true));
+                }
                 const uint64_t valid_time = context.config()->getOcsp().cacheValidTime(
                     result_validation.singleResponseInfo.msThisUpdate,
                     result_validation.singleResponseInfo.msNextUpdate
                 );
                 //  Cached only while it may be used from the cache
-                if ((ret == RET_OK) && cer_subject && (valid_time > TimeUtil::mtimeNow())) {
+                if ((ret == RET_OK) && cer_subject && !by_itself && (valid_time > TimeUtil::mtimeNow())) {
                     lock_guard<mutex> lock2(cer_subject->getStatusMutex());
                     DO(cer_subject->getCertStatusByOcsp().set(
                         result_validation.singleResponseInfo.certStatus,
-                        context.config()->getOcsp().cacheValidTime(
-                            result_validation.singleResponseInfo.msThisUpdate,
-                            result_validation.singleResponseInfo.msNextUpdate
-                        ),
+                        valid_time,
                         sba_resp.get()
                     ));
                 }

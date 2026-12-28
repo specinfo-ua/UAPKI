@@ -30,8 +30,12 @@ package com.specinfosystems.uapki;
 import java.util.List;
 
 /**
- * Результат методу OPEN: підтримувані механізми; certsNotRead - сертифікати сховища, які не прочитано під час
- * відкриття (бібліотека версії 3), або null
+ * Результат методу OPEN: відомості про сховище і підтримувані механізми
+ *
+ * @param module       модуль PKCS #11 токена
+ * @param certsNotRead скільки сертифікатів сховища не прочитано під час відкриття, або null
+ * @param piv          токен має комірки PIV ({@link Key#pivSlot()})
  */
-public record KeyStorageInfo(List<MechanismInfo> mechanisms, Integer certsNotRead, Boolean userPresense) {
+public record KeyStorageInfo(String id, String description, String manufacturer, String model, String serial, String label,
+                             String module, List<MechanismInfo> mechanisms, Integer certsNotRead, boolean piv) {
 }

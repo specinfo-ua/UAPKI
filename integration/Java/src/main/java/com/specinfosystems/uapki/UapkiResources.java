@@ -27,6 +27,7 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.Locale;
 import java.util.MissingResourceException;
 import java.util.ResourceBundle;
 
@@ -52,8 +53,17 @@ public final class UapkiResources {
      * @return рядок або null, якщо ключ відсутній
      */
     public static String getString(String key) {
+        return getString(key, Locale.getDefault());
+    }
+
+    /**
+     * @param key    ключ ресурсу
+     * @param locale мова
+     * @return рядок або null, якщо ключ відсутній
+     */
+    public static String getString(String key, Locale locale) {
         try {
-            return bundle().getString(key);
+            return ResourceBundle.getBundle(BUNDLE_NAME, locale).getString(key);
         } catch (MissingResourceException e) {
             return null;
         }
@@ -65,6 +75,6 @@ public final class UapkiResources {
      */
     public static String displayName(Enum<?> e) {
         String s = getString(e.getDeclaringClass().getSimpleName() + "_" + e.name());
-        return (s == null || s.isBlank()) ? "[[" + e.name() + "]]" : s;
+        return s == null ? "[[" + e.name() + "]]" : s;
     }
 }

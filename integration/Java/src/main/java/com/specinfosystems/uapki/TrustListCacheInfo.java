@@ -27,8 +27,18 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.List;
+
 /**
- * Довірчі списки каталогу: застосовані, не прийняті та прийняті, час наступного оновлення яких минув
+ * Довірчі списки каталогу: застосовані, не прийняті та прийняті, час наступного оновлення яких минув (без каталогу - 0)
+ *
+ * @param updates адреси довірчих списків (trustListCache.trustListUrls) і останній запит до кожної з них; без адрес -
+ *                порожній
  */
-public record TrustListCacheInfo(int countLists, int countRefusedLists, int countListsNextUpdatePassed) {
+public record TrustListCacheInfo(int countLists, int countRefusedLists, int countListsNextUpdatePassed,
+                                 List<TrustListUpdateInfo> updates) {
+
+    public TrustListCacheInfo {
+        updates = Util.list(updates);
+    }
 }

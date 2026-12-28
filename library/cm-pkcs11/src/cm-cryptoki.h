@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -80,6 +80,10 @@ class CmCryptoki
         Cryptoki::TokenInfo
                     tokenInfo;
 
+        const std::string& moduleName (void) const {
+            return pCkProvider->libName;
+        }
+
         DetectedStorage (
             CryptokiProvider* iCkProvider = nullptr,
             const std::string& iStorageId = std::string{},
@@ -112,14 +116,15 @@ public:
                     m_Storage;
         CryptokiProviderId
                     m_ProviderId;
+        std::string m_ModuleName;
         ProviderParams
                     m_ProviderParams;
         CM_KEY_API  m_KeyApi;
-        //  data for sign-init/update/final
-        HashCtx*    m_CtxHash;
-        HashAlg     m_HashAlgo;
+        //  data for sign-init/update/final: the algorithm and the data collected until they are signed
         UapkiNS::AlgorithmIdentifier
                     m_SignAlgo;
+        std::vector<uint8_t>
+                    m_SignData;
 
     public:
         SessionContext (
@@ -133,6 +138,9 @@ public:
         CryptokiProviderId getProviderId (void) const {
             return m_ProviderId;
         }
+        const std::string& getModuleName (void) const {
+            return m_ModuleName;
+        }
         const ProviderParams getProviderParams (void) const {
             return m_ProviderParams;
         }
@@ -144,7 +152,12 @@ public:
             CM_SESSION_API& session
         );
         void resetLongSign (void);
-        // TODO: impl getter and setter for LongSign
+        UapkiNS::AlgorithmIdentifier& signAlgo (void) {
+            return m_SignAlgo;
+        }
+        std::vector<uint8_t>& signData (void) {
+            return m_SignData;
+        }
 
     private:
         void assignKeyApi (void);
@@ -172,9 +185,35 @@ public:
     }
 
 private:
+    //  A storage is named by the serial number of the token, or with the library that has it:
+    //  "sisp11://3100011"; with a library of SPECINFOSYSTEMS also by the address of a crypto module and the number
+    //  of its partition: "sisp11://10.0.0.5:3"
+    struct StorageName {
+        std::string module;     //  empty - any library
+        std::string name;
+        StorageName (
+            const std::string& storageId
+        );
+    };  //  end struct StorageName
+
     size_t detectStorages (void);
     DetectedStorage* foundStorage (
-        const std::string& storageId
+        const StorageName& storageName
+    );
+    //  The storage with its present information; the libraries are asked for their slots when it is not known
+    CM_ERROR findStorage (
+        const StorageName& storageName,
+        DetectedStorage** detectedStorage
+    );
+    CryptokiProvider* providerByName (
+        const std::string& moduleName
+    );
+    //  By the address of a crypto module. RET_CM_INVALID_PARAMETER - the name is not an address, or the library of it
+    //  does not open by an address
+    CM_ERROR openAddress (
+        const StorageName& storageName,
+        const bool readOnly,
+        SessionContext** sessionContext
     );
 
 public:
@@ -217,12 +256,16 @@ public:
 
     static CM_ERROR deviceInfoToJson (
         const Cryptoki::TokenInfo& tokenInfo,
+        const std::string& moduleName,
         JSON_Object* joResult,
         const bool isBasic
     );
     static CM_ERROR keyInfoToJson (
         const CryptokiStorage::KeyInfo& keyInfo,
         JSON_Object* joResult
+    );
+    static const char* presenceToStr (
+        const CryptokiStorage::Presence presence
     );
     static CM_ERROR listMechanismsToJson (
         const CryptokiStorage& storage,
@@ -233,11 +276,17 @@ public:
         const char* mechanismId,
         CM_JSON_PCHAR* jsonResult
     );
+    //  The information about the provider with "modules" - the Cryptoki libraries of the parameters of the provider:
+    //  the name, whether it is loaded and initialized, and what the library tells about itself (C_GetInfo)
+    CM_ERROR providerInfoWithModules (
+        CM_JSON_PCHAR* jsonResult
+    );
     static CM_ERROR providerInfoToJson (
         CM_JSON_PCHAR* jsonResult
     );
     static CM_ERROR sessionInfoToJson (
         const CryptokiStorage& storage,
+        const std::string& moduleName,
         CM_JSON_PCHAR* jsonResult
     );
 

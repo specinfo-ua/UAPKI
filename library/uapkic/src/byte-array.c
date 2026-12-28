@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -36,6 +36,14 @@
 #include "byte-utils-internal.h"
 #include "macros-internal.h"
 
+/* У порожнього масиву buf == NULL, а memcpy не приймає NULL навіть для нуля байтів */
+static void copy_bytes(uint8_t *to, const uint8_t *from, size_t len)
+{
+    if (len != 0) {
+        memcpy(to, from, len);
+    }
+}
+
 ByteArray *ba_alloc(void)
 {
     ByteArray *ba = NULL;
@@ -62,7 +70,11 @@ ByteArray *ba_alloc_by_len(size_t len)
     ba->len = len;
 
     return ba;
+
 cleanup:
+
+    free(ba);
+
     return NULL;
 }
 
@@ -119,7 +131,7 @@ ByteArray *ba_copy_with_alloc(const ByteArray *in, size_t off, size_t len)
         MALLOC_CHECKED(ba, sizeof (ByteArray));
         MALLOC_CHECKED(ba->buf, len);
 
-        memcpy(ba->buf, &in->buf[off], len);
+        copy_bytes(ba->buf, &in->buf[off], len);
         ba->len = len;
     }
 
@@ -182,8 +194,8 @@ ByteArray *ba_join(const ByteArray *a, const ByteArray *b)
     CHECK_PARAM(b != NULL);
 
     CHECK_NOT_NULL(out = ba_alloc_by_len(a->len + b->len));
-    memcpy(out->buf, a->buf, a->len);
-    memcpy(out->buf + a->len, b->buf, b->len);
+    copy_bytes(out->buf, a->buf, a->len);
+    copy_bytes(out->buf + a->len, b->buf, b->len);
 
 cleanup:
 
@@ -274,7 +286,7 @@ int ba_to_uint8_with_alloc(const ByteArray *ba, uint8_t **buf, size_t *buf_len)
     CHECK_PARAM(buf_len != NULL);
 
     MALLOC_CHECKED(*buf, ba->len);
-    memcpy(*buf, ba->buf, ba->len);
+    copy_bytes(*buf, ba->buf, ba->len);
     *buf_len = ba->len;
 
 cleanup:
@@ -289,7 +301,7 @@ int ba_to_uint8(const ByteArray *ba, uint8_t *buf, size_t buf_len)
     CHECK_PARAM(buf != NULL);
     CHECK_PARAM(ba->len <= buf_len);
 
-    memcpy(buf, ba->buf, ba->len);
+    copy_bytes(buf, ba->buf, ba->len);
 cleanup:
     return ret;
 }
@@ -307,7 +319,7 @@ int ba_copy(const ByteArray *in, size_t in_off, size_t len, ByteArray *out, size
     CHECK_PARAM(in_off + len <= in->len);
     CHECK_PARAM(out_off + len <= out->len);
 
-    memcpy(&out->buf[out_off], &in->buf[in_off], len);
+    copy_bytes(&out->buf[out_off], &in->buf[in_off], len);
 cleanup:
     return ret;
 }
@@ -324,7 +336,7 @@ int ba_append(const ByteArray *in, size_t in_off, size_t len, ByteArray *out)
     }
     CHECK_PARAM(in_off + len <= in->len);
     REALLOC_CHECKED(out->buf, out->len + len, out->buf);
-    memcpy(&out->buf[out->len], &in->buf[in_off], len);
+    copy_bytes(&out->buf[out->len], &in->buf[in_off], len);
     out->len += len;
 
 cleanup:
@@ -343,15 +355,24 @@ void ba_free(ByteArray *ba)
 
 int ba_change_len(ByteArray *ba, size_t len)
 {
+    uint8_t *buf = NULL;
     int ret = RET_OK;
-    if (ba == NULL) {
-        SET_ERROR(RET_INVALID_PARAM);
+
+    CHECK_PARAM(ba != NULL);
+
+    /* Масив може містити таємні дані: звільнена пам'ять затирається */
+    if (len <= ba->len) {
+        if (ba->buf != NULL) {
+            secure_zero(ba->buf + len, ba->len - len);
+        }
     }
-
-    REALLOC_CHECKED(ba->buf, len, ba->buf);
-
-    if (ba->len < len) {
-        memset(&ba->buf[ba->len], 0, len - ba->len);
+    else {
+        CALLOC_CHECKED(buf, len);
+        if (ba->buf != NULL) {
+            memcpy(buf, ba->buf, ba->len);
+            secure_free(ba->buf, ba->len);
+        }
+        ba->buf = buf;
     }
     ba->len = len;
 
@@ -367,29 +388,6 @@ void ba_free_private(ByteArray *ba)
         free(ba->buf);
     }
     free(ba);
-}
-
-int ba_trim_leading_zeros_le(ByteArray* ba)
-{
-    int ret = RET_OK;
-    const uint8_t* buf;
-    size_t i;
-
-    CHECK_PARAM(ba);
-
-    buf = ba_get_buf(ba);
-
-    for (i = ba_get_len(ba) - 1; i > 1; --i) {
-        if (buf[i] != 0) {
-            break;
-        }
-    }
-
-    DO(ba_change_len(ba, i + 1));
-
-cleanup:
-
-    return ret;
 }
 
 static int base64_encode(const uint8_t* in, size_t inlen, uint8_t* out, size_t* outlen)
@@ -540,6 +538,10 @@ ByteArray* ba_alloc_from_base64(const char* str)
 
     CHECK_NOT_NULL(ba = ba_alloc_by_len(len));
     DO(base64_decode((const uint8_t*)str, strlen(str), ba->buf, &len));
+    if ((len == 0) && (str[0] != '\0')) {
+        /* У рядку немає жодного символу base64. */
+        SET_ERROR(RET_INVALID_BASE64_STRING);
+    }
     if (len > 0) {
         DO(ba_change_len(ba, len));
     }
@@ -550,44 +552,6 @@ cleanup:
         ba = NULL;
     }
     return ba;
-}
-
-int ba_from_base64(const char* str, ByteArray* ba)
-{
-    int ret = RET_OK;
-    size_t len;
-
-    CHECK_PARAM(str != NULL);
-    CHECK_PARAM(ba != NULL);
-
-    len = (strlen(str) * 3) / 4;
-
-    REALLOC_CHECKED(ba->buf, len, ba->buf);
-    ba->len = len;
-    DO(base64_decode((const uint8_t*)str, strlen(str), ba->buf, &len));
-    DO(ba_change_len(ba, len));
-
-cleanup:
-
-    return ret;
-}
-
-int ba_from_uint8(const uint8_t* buf, size_t buf_len, ByteArray* ba)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(buf != NULL);
-    CHECK_PARAM(buf_len != 0);
-    CHECK_PARAM(ba != NULL);
-
-    REALLOC_CHECKED(ba->buf, buf_len, ba->buf);
-
-    memcpy(ba->buf, buf, buf_len);
-    ba->len = buf_len;
-
-cleanup:
-
-    return ret;
 }
 
 static const uint16_t hexmap[] = {
@@ -667,28 +631,6 @@ cleanup:
     return ret_ba;
 }
 
-int ba_from_hex(const char* hex, ByteArray* ba)
-{
-    int ret = RET_OK;
-    size_t len;
-
-    CHECK_PARAM(hex != NULL);
-    CHECK_PARAM(ba != NULL);
-
-    len = strlen(hex);
-    if ((len & 1) != 0) {
-        SET_ERROR(RET_INVALID_HEX_STRING);
-    }
-
-    REALLOC_CHECKED(ba->buf, len / 2, ba->buf);
-    ba->len = len / 2;
-    DO(uint8_from_hex(hex, len, ba->buf));
-
-cleanup:
-
-    return ret;
-}
-
 static const char* hex_symbols = "0123456789ABCDEF";
 
 int ba_to_hex_with_alloc(const ByteArray* ba, char** buf)
@@ -742,32 +684,6 @@ int ba_to_hex(const ByteArray* ba, char* buf, size_t *buf_len)
 
     buf[len * 2] = '\0';
     *buf_len = len * 2 + 1;
-
-cleanup:
-    return ret;
-}
-
-int ba_to_str_with_alloc (const ByteArray* ba, size_t off, size_t len, char** str)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(str != NULL);
-
-    if ((ba != NULL) && (ba->len >= (off + len))) {
-        if (len == 0) {
-            len = ba->len - off;
-        }
-
-        *str = calloc(1, len + 1);
-        if (*str == NULL) {
-            SET_ERROR(RET_MEMORY_ALLOC_ERROR);
-        }
-
-        memcpy(*str, &ba->buf[off], len);
-    }
-    else {
-        *str = NULL;
-    }
 
 cleanup:
     return ret;

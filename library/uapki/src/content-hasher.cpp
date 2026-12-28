@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -111,8 +111,6 @@ int ContentHasher::digestWithAffixes (
 
     int ret = RET_OK;
     HashCtx* hash_ctx = nullptr;
-    ByteArray* ba_data = nullptr;
-    FILE* f = nullptr;
     ByteArray ba_prefix = { (uint8_t*)prefix.data(), prefix.size() };
     ByteArray ba_suffix = { (uint8_t*)suffix.data(), suffix.size() };
 
@@ -120,17 +118,35 @@ int ContentHasher::digestWithAffixes (
     if (!prefix.empty()) {
         DO(hash_update(hash_ctx, &ba_prefix));
     }
+    DO(update(hash_ctx));
+    if (!suffix.empty()) {
+        DO(hash_update(hash_ctx, &ba_suffix));
+    }
+    DO(hash_final(hash_ctx, baHash));
+
+cleanup:
+    hash_free(hash_ctx);
+    return ret;
+}
+
+int ContentHasher::update (
+        HashCtx* hashCtx
+) const
+{
+    int ret = RET_OK;
+    ByteArray* ba_data = nullptr;
+    FILE* f = nullptr;
 
     switch (m_SourceType) {
     case SourceType::BYTEARRAY:
         if (ba_get_len(m_Bytes) > 0) {
-            DO(hash_update(hash_ctx, m_Bytes));
+            DO(hash_update(hashCtx, m_Bytes));
         }
         break;
     case SourceType::MEMORY:
         if (m_MemorySize > 0) {
             ByteArray ba_local = { (uint8_t*)m_MemoryPtr, m_MemorySize };
-            DO(hash_update(hash_ctx, &ba_local));
+            DO(hash_update(hashCtx, &ba_local));
         }
         break;
     case SourceType::FILE:
@@ -143,7 +159,7 @@ int ContentHasher::digestWithAffixes (
             const size_t len = fread(ba_get_buf(ba_data), 1, FILE_BLOCK_SIZE, f);
             if (len > 0) {
                 ByteArray ba_block = { ba_get_buf(ba_data), len };
-                DO(hash_update(hash_ctx, &ba_block));
+                DO(hash_update(hashCtx, &ba_block));
             }
             if (len < FILE_BLOCK_SIZE) break;
         }
@@ -155,18 +171,31 @@ int ContentHasher::digestWithAffixes (
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
-    if (!suffix.empty()) {
-        DO(hash_update(hash_ctx, &ba_suffix));
-    }
-    DO(hash_final(hash_ctx, baHash));
-
 cleanup:
     if (f) {
         fclose(f);
     }
     ba_free(ba_data);
-    hash_free(hash_ctx);
     return ret;
+}
+
+int ContentHasher::getBytes (
+        ByteArray** baBytes
+) const
+{
+    switch (m_SourceType) {
+    case SourceType::BYTEARRAY:
+        *baBytes = ba_copy_with_alloc(m_Bytes, 0, 0);
+        break;
+    case SourceType::MEMORY:
+        *baBytes = ba_alloc_from_uint8(m_MemoryPtr, m_MemorySize);
+        break;
+    case SourceType::FILE:
+        return ba_alloc_from_file(m_Filename.c_str(), baBytes);
+    default:
+        return RET_UAPKI_CONTENT_NOT_PRESENT;
+    }
+    return (*baBytes) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }
 
 void ContentHasher::reset (void)
@@ -234,8 +263,11 @@ bool ContentHasher::numberToSize (
         size_t& size
 )
 {
+    //  The range is checked before the conversion: beyond it the result is undefined
+    if (!(fSize >= 0) || (fSize >= (double)SIZE_MAX)) return false;
+
     size = (size_t)fSize;
-    return (fSize >= 0) && ((double)size == fSize);
+    return ((double)size == fSize);
 }
 
 int ContentHasher::digestFile (

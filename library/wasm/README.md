@@ -6,7 +6,7 @@
 
 | Файл | Призначення |
 | - | - |
-| `CMakeLists.txt` | Лінкує `uapki` + `cm-pkcs12` у `uapki.js`/`uapki.wasm` |
+| `CMakeLists.txt` | Лінкує `uapki` (з `uapkic`, `uapkif` і вбудованим провайдером `cm-pkcs12` усередині) у `uapki.js`/`uapki.wasm` |
 | `main-wasm.c` | Порожня точка входу (модуль керується з JavaScript) |
 | ~~`pre.js`~~ | ~~Джерело ентропії: `Module.getRandomValue()` через Web Crypto~~ |
 | `build-wasm.ps1` / `build-wasm.sh` | Збірка через Docker (образ `emscripten/emsdk`) |
@@ -15,9 +15,9 @@
 
 ## Особливості платформи wasm
 
-- **CM-провайдер `cm-pkcs12` лінкується статично** — динамічне завантаження бібліотек у WASM недоступне (див. `common/loaders/cm-loader.cpp`, гілки `\\\_\\\_EMSCRIPTEN\\\_\\\_`). Провайдер `cm-pkcs11` не збирається.
+- **CM-провайдер `cm-pkcs12` вбудований у `uapki`** (як і в інших збірках) — динамічне завантаження бібліотек у WASM недоступне (див. `common/loaders/cm-loader.cpp`, гілки `\\\_\\\_EMSCRIPTEN\\\_\\\_`). Провайдер `cm-pkcs11` не збирається.
 
-- **HTTP через браузерний `fetch()`**: libcurl не збирається — `HttpHelper` (`common/pkix/http-helper.cpp`, гілка `\\\_\\\_EMSCRIPTEN\\\_\\\_`) виконує TSP/OCSP/CRL запити через `fetch()`. Бібліотека чекає синхронних відповідей, тому збірка використовує **Asyncify** (`-sASYNCIFY`): WASM-стек призупиняється на час очікування Promise. Наслідок для інтеграторів: `process()` треба викликати асинхронно — `Module.cwrap("process", …, \\\{ async: true \\\})` — і чекати результат через `await`. **Обмеження CORS**: браузер дозволить запит лише якщо TSP/OCSP/CRL-сервер віддає CORS-заголовки; інакше — `CONNECTION\\\_ERROR`. Публічні українські TSP-сервери CORS зазвичай не дозволяють, тож для CAdES-T у продакшні потрібен reverse-proxy на своєму домені. Без мережі (`"offline": true`) доступний CAdES-BES з `options.ignoreCertStatus: true`. Порада: TSP-URL із сертифіката підписувача має пріоритет над конфігом; щоб використати свій (проксі-)URL — `tsp: \\\{ url: "…", forced: true \\\}`.
+- **HTTP через браузерний `fetch()`**: власний HTTP-клієнт (`common/net`) не збирається — `HttpHelper` (`common/pkix/http-helper.cpp`, гілка `\\\_\\\_EMSCRIPTEN\\\_\\\_`) виконує TSP/OCSP/CRL запити через `fetch()`. Бібліотека чекає синхронних відповідей, тому збірка використовує **Asyncify** (`-sASYNCIFY`): WASM-стек призупиняється на час очікування Promise. Наслідок для інтеграторів: `process()` треба викликати асинхронно — `Module.cwrap("process", …, \\\{ async: true \\\})` — і чекати результат через `await`. **Обмеження CORS**: браузер дозволить запит лише якщо TSP/OCSP/CRL-сервер віддає CORS-заголовки; інакше — `CONNECTION\\\_ERROR`. Публічні українські TSP-сервери CORS зазвичай не дозволяють, тож для CAdES-T у продакшні потрібен reverse-proxy на своєму домені. Без мережі (`"offline": true`) доступний CAdES-BES з `options.ignoreCertStatus: true`. Порада: TSP-URL із сертифіката підписувача має пріоритет над конфігом; щоб використати свій (проксі-)URL — `tsp: \\\{ url: "…", forced: true \\\}`.
 
 - **Файли** — у віртуальній файловій системі Emscripten (MEMFS): файл контейнера записується у MEMFS (наприклад, `/storage/key.p12`), і цей шлях передається методу `OPEN`. MEMFS живе в межах сесії сторінки.
 - **Великі файли** — без копії в пам'яті: у Web Worker файл сторінки (`File`, `Blob`) монтується файловою системою WORKERFS і читається за шляхом, наприклад методом `DIGEST` з параметром `file`:
@@ -25,7 +25,7 @@
 
 - ~~**Ентропія** — `uapkic/src/entropy.c` у гілці `\\\_\\\_EMSCRIPTEN\\\_\\\_` тягне випадкові байти з `Module.getRandomValue()` (реалізовано в `pre.js` через `crypto.getRandomValues`).~~
 
-- `hostapp` і `test` для цієї платформи не збираються.
+- `test` для цієї платформи не збирається.
 
 ## Збірка
 
@@ -49,7 +49,6 @@ sh library/wasm/build-wasm.sh
 emcmake cmake -S library -B build-wasm \\\\    
     -DCMAKE\\\_BUILD\\\_TYPE=MinSizeRel \\\\    
     -DUAPKI\\\_LIBS\\\_TYPE=STATIC \\\\    
-    -DUAPKI\\\_CM\\\_PKCS12\\\_LIB\\\_TYPE=STATIC \\\\    
     -DUAPKI\\\_DISABLE\\\_COPY=ON    
 cmake --build build-wasm -j
 ```

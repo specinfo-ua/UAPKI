@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -47,8 +47,6 @@ UAPKIC_EXPORT int dstu8845_crypt(Dstu8845Ctx *ctx, ByteArray* inout);
 UAPKIC_EXPORT void dstu8845_free(Dstu8845Ctx *ctx);
 
 UAPKIC_EXPORT int dstu8845_generate_key(size_t key_len, ByteArray** key);
-
-UAPKIC_EXPORT int dstu8845_self_test(void);
 
 #ifdef  __cplusplus
 }

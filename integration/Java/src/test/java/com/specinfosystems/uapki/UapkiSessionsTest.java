@@ -103,13 +103,10 @@ class UapkiSessionsTest {
                     Uapki session = new Uapki();
                     sessions[idx] = session;
                     session.init(env.config(env.certDir("session-" + idx), true));
-                    session.openKeyStorage(env.storageCopy("storage-" + idx), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO);
-                    session.selectKey(session.getOpenedKeyStorage().storage().keys().get(0));
+                    env.selectKey(session, "dstu4145-m257");
                     List<byte[]> list = new ArrayList<>();
                     for (int k = 0; k < signs; k++) {
-                        //  ignoreCertStatus: the test certificate may be expired, the check is offline
-                        list.addAll(session.sign(List.of(DATA), SignAlgo.DSTU4145_GOST34311, SignatureFormat.CADES_BES,
-                                false, true, true));
+                        list.addAll(session.sign(List.of(DATA), SignAlgo.DSTU4145_GOST34311, SignatureFormat.CADES_BES, false));
                     }
                     return list;
                 }));
@@ -170,9 +167,8 @@ class UapkiSessionsTest {
             }
 
             UapkiException e = assertThrows(UapkiException.class,
-                    () -> shared.openKeyStorage(env.storageCopy("shared-storage"), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO),
+                    () -> shared.openKeyStorage(env.keyFile("dstu4145-m257"), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO),
                     "storage methods are not allowed");
-            System.out.println("shared memory OPEN: " + e.getMessage() + " (0x" + Integer.toHexString(e.getErrorCode()) + ")");
             assertEquals(0x1017, e.getErrorCode());
 
             assertThrows(IllegalArgumentException.class, () -> new Uapki(Uapki.global()), "new Uapki(global()) is rejected");
@@ -189,7 +185,7 @@ class UapkiSessionsTest {
         Uapki closed = new Uapki();
         closed.close();
         UapkiException e = assertThrows(UapkiException.class, closed::getVersion, "a closed session rejects calls");
-        assertEquals("Помилка. Сесію звільнено", e.getMessage());
+        assertEquals("INVALID_SESSION (0x101D)", e.getMessage());
         closed.close();     //  idempotent
 
         Uapki memory = Uapki.createSharedMemory();
@@ -197,9 +193,9 @@ class UapkiSessionsTest {
         assertFalse(session.getVersion().isEmpty());
         memory.close();
         e = assertThrows(UapkiException.class, memory::getVersion, "closed shared memory rejects calls");
-        assertEquals("Помилка. Спільну пам'ять звільнено", e.getMessage());
+        assertEquals("INVALID_SHARED_MEMORY (0x101E)", e.getMessage());
         e = assertThrows(UapkiException.class, session::getVersion, "a session with closed shared memory rejects calls");
-        assertEquals("Помилка. Спільну пам'ять звільнено", e.getMessage());
+        assertEquals("INVALID_SHARED_MEMORY (0x101E)", e.getMessage());
         session.close();
 
         //  close() from another thread waits until the call in progress is done

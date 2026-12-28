@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -33,6 +33,8 @@
 #include <unistd.h>
 #endif
 #include "drbg.h"
+#include "drbg-internal.h"
+#include "self-test-internal.h"
 #include "pthread-internal.h"
 #include "entropy-internal.h"
 #include "macros-internal.h"
@@ -40,29 +42,24 @@
 
 #include "hmac.h"
 
-struct DrbgCtx_st {
+typedef struct {
 	ByteArray* key;
 	ByteArray* v;
 	HmacCtx* hmac_ctx;
 	size_t reseed_counter;
-	bool prediction_resistance;
 #ifndef _WIN32
 	pid_t pid;                  //  process that instantiated or reseeded the state, see fork()
 #endif
-	pthread_mutex_t mutex;
-};
+} DrbgCtx;
 
-//  Global instance, used by drbg_random()/drbg_reseed() and all library code
-#ifndef _WIN32
-static DrbgCtx drbg_global = { NULL, NULL, NULL, 0, false, 0, PTHREAD_MUTEX_INITIALIZER };
-#else
-static DrbgCtx drbg_global = { NULL, NULL, NULL, 0, false, PTHREAD_MUTEX_INITIALIZER };
-#endif
+//  The only instance: used by all library code. The self-test works with its own state
+static DrbgCtx drbg_global;
+static pthread_mutex_t drbg_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 //  Reseed interval (number of generate requests), SP 800-90A allows up to 2^48
 #define DRBG_RESEED_INTERVAL    1000000
-//  Max bytes per generate request (512 KiB, kept as before; SP 800-90A limit is 2^19 bits)
-#define DRBG_MAX_REQUEST_LEN    (1 << 19)
+//  Max bytes per generate request: 2^19 bits (SP 800-90A Rev. 1, Table 2)
+#define DRBG_MAX_REQUEST_LEN    (1 << 16)
 
 static const uint8_t _separator0 = 0x00;
 static const uint8_t _separator1 = 0x01;
@@ -70,7 +67,7 @@ static const uint8_t _separator1 = 0x01;
 static const ByteArray separator0 = { (uint8_t*)&_separator0, sizeof(_separator0) };
 static const ByteArray separator1 = { (uint8_t*)&_separator1, sizeof(_separator1) };
 
-//  Static functions below do not lock ctx->mutex, the caller holds it
+//  Functions with DrbgCtx do not lock drbg_mutex, the caller holds it
 
 static void drbg_uninstantiate(DrbgCtx* ctx)
 {
@@ -191,26 +188,18 @@ cleanup:
 	return ret;
 }
 
+//  SP 800-90A Rev. 1, 10.1.2.4: seed_material = entropy_input || additional_input
 static int drbg_reseed_from_entropy_source(DrbgCtx* ctx, const ByteArray* additional_input)
 {
 	int ret = RET_OK;
-	ByteArray* seed_material = NULL;
 	ByteArray* entropy = NULL;
-
-	if (!drbg_is_instantiated(ctx)) {
-		DO(drbg_instantiate_from_entropy_source(ctx));
-	}
+	ByteArray* seed_material = NULL;
 
 	DO(entropy_get(&entropy));
-
-	//  SP 800-90A 10.1.2.4: seed_material = entropy_input || additional_input, one update
 	if (additional_input != NULL) {
 		CHECK_NOT_NULL(seed_material = ba_join(entropy, additional_input));
-		DO(drbg_reseed_internal(ctx, seed_material));
 	}
-	else {
-		DO(drbg_reseed_internal(ctx, entropy));
-	}
+	DO(drbg_reseed_internal(ctx, (seed_material != NULL) ? seed_material : entropy));
 #ifndef _WIN32
 	ctx->pid = getpid();
 #endif
@@ -221,22 +210,18 @@ cleanup:
 	return ret;
 }
 
-static int drbg_generate(DrbgCtx* ctx, ByteArray* random)
+//  One generate request, outlen <= DRBG_MAX_REQUEST_LEN
+static int drbg_generate(DrbgCtx* ctx, uint8_t* bufptr, size_t outlen)
 {
 	int ret = RET_OK;
-	uint8_t* bufptr = random->buf;
-	size_t current_len, outlen = random->len;
+	size_t current_len;
 	ByteArray* tmp = NULL;
-
-	if (outlen > DRBG_MAX_REQUEST_LEN) {
-		return RET_DATA_TOO_LONG;
-	}
 
 	if (!drbg_is_instantiated(ctx)) {
 		DO(drbg_instantiate_from_entropy_source(ctx));
 	}
 
-	if ((ctx->reseed_counter > DRBG_RESEED_INTERVAL) || ctx->prediction_resistance) {
+	if (ctx->reseed_counter > DRBG_RESEED_INTERVAL) {
 		DO(drbg_reseed_from_entropy_source(ctx, NULL));
 	}
 #ifndef _WIN32
@@ -269,157 +254,67 @@ cleanup:
 	return ret;
 }
 
-DrbgCtx* drbg_alloc(void)
-{
-	DrbgCtx* ctx = (DrbgCtx*)calloc(1, sizeof(DrbgCtx));
-
-	if (ctx == NULL) {
-		return NULL;
-	}
-
-	if (pthread_mutex_init(&ctx->mutex, NULL) != 0) {
-		free(ctx);
-		return NULL;
-	}
-
-	return ctx;
-}
-
-void drbg_free(DrbgCtx* ctx)
-{
-	if ((ctx == NULL) || (ctx == &drbg_global)) {
-		return;
-	}
-
-	drbg_uninstantiate(ctx);
-	pthread_mutex_destroy(&ctx->mutex);
-	free(ctx);
-}
-
-int drbg_init_ex(DrbgCtx* ctx)
-{
-	int ret;
-
-	if (ctx == NULL) {
-		return RET_INVALID_PARAM;
-	}
-
-	pthread_mutex_lock(&ctx->mutex);
-	ret = drbg_instantiate_from_entropy_source(ctx);
-	pthread_mutex_unlock(&ctx->mutex);
-
-	return ret;
-}
-
-int drbg_reseed_ex(DrbgCtx* ctx, const ByteArray* additional_input)
-{
-	int ret;
-
-	if (ctx == NULL) {
-		return RET_INVALID_PARAM;
-	}
-
-	pthread_mutex_lock(&ctx->mutex);
-	ret = drbg_reseed_from_entropy_source(ctx, additional_input);
-	pthread_mutex_unlock(&ctx->mutex);
-
-	return ret;
-}
-
-int drbg_random_ex(DrbgCtx* ctx, ByteArray* random)
-{
-	int ret;
-
-	if ((ctx == NULL) || (random == NULL)) {
-		return RET_INVALID_PARAM;
-	}
-
-	pthread_mutex_lock(&ctx->mutex);
-	ret = drbg_generate(ctx, random);
-	pthread_mutex_unlock(&ctx->mutex);
-
-	return ret;
-}
-
 int drbg_init(void)
 {
-	return drbg_init_ex(&drbg_global);
+	int ret = RET_OK;
+
+	DO(self_test_require(SELF_TEST_ID_DRBG));
+
+	pthread_mutex_lock(&drbg_mutex);
+	ret = drbg_instantiate_from_entropy_source(&drbg_global);
+	pthread_mutex_unlock(&drbg_mutex);
+
+cleanup:
+	return ret;
 }
 
-//  Wipes and releases the state of the global instance; it is instantiated again on the next use
+//  Wipes and releases the state; it is instantiated again on the next use
 void drbg_deinit(void)
 {
-	pthread_mutex_lock(&drbg_global.mutex);
+	pthread_mutex_lock(&drbg_mutex);
 	drbg_uninstantiate(&drbg_global);
-	pthread_mutex_unlock(&drbg_global.mutex);
-}
-
-int drbg_reseed(const ByteArray* additional_input)
-{
-	return drbg_reseed_ex(&drbg_global, additional_input);
+	pthread_mutex_unlock(&drbg_mutex);
 }
 
 int drbg_random(ByteArray* random)
 {
-	return drbg_random_ex(&drbg_global, random);
-}
-
-int drbg_self_test(void)
-{
-	//Source: https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/drbg/drbgtestvectors.zip
-	static const uint8_t test_drbg_init_entropy[] = {
-		// EntropyInput
-		0x48, 0xC1, 0x21, 0xB1, 0x87, 0x33, 0xAF, 0x15, 0xC2, 0x7E, 0x1D, 0xD9, 0xBA, 0x66, 0xA9, 0xA8,
-		0x1A, 0x55, 0x79, 0xCD, 0xBA, 0x0F, 0x5B, 0x65, 0x7E, 0xC5, 0x3C, 0x2B, 0x9E, 0x90, 0xBB, 0xF6,
-		// Nonce 
-		0xBB, 0xB7, 0xC7, 0x77, 0x42, 0x80, 0x68, 0xFA, 0xD9, 0x97, 0x08, 0x91, 0xF8, 0x79, 0xB1, 0xAF };
-
-	static const uint8_t test_drbg_reseed_entropy[] = {
-		// AdditionalInputReseed
-		0xE0, 0xFF, 0xEF, 0xDA, 0xDB, 0x9C, 0xCF, 0x99, 0x05, 0x04, 0xD5, 0x68, 0xBD, 0xB4, 0xD8, 0x62,
-		0xCB, 0xE1, 0x7C, 0xCC, 0xE6, 0xE2, 0x2D, 0xFC, 0xAB, 0x8B, 0x48, 0x04, 0xFD, 0x21, 0x42, 0x1A };
-
-	static const uint8_t test_drbg_expected_bits[] = {
-		0x05, 0xDA, 0x6A, 0xAC, 0x7D, 0x98, 0x0D, 0xA0, 0x38, 0xF6, 0x5F, 0x39, 0x28, 0x41, 0x47, 0x6D,
-		0x37, 0xFE, 0x70, 0xFB, 0xD3, 0xE3, 0x69, 0xD1, 0xF8, 0x01, 0x96, 0xE6, 0x6E, 0x54, 0xB8, 0xFA,
-		0xDB, 0x1D, 0x60, 0xE1, 0xA0, 0xF3, 0xD4, 0xDC, 0x17, 0x37, 0x69, 0xD7, 0x5F, 0xC3, 0x41, 0x05,
-		0x49, 0xD7, 0xA8, 0x43, 0x27, 0x0A, 0x54, 0xA0, 0x68, 0xB4, 0xFE, 0x76, 0x7D, 0x7D, 0x9A, 0x59,
-		0x60, 0x45, 0x10, 0xA8, 0x75, 0xAD, 0x1E, 0x97, 0x31, 0xC8, 0xAF, 0xD0, 0xFD, 0x50, 0xB8, 0x25,
-		0xE2, 0xC5, 0x0D, 0x06, 0x25, 0x76, 0x17, 0x51, 0x06, 0xA9, 0x98, 0x1B, 0xE3, 0x7E, 0x02, 0xEC,
-		0x7C, 0x5C, 0xD0, 0xA6, 0x9A, 0xA0, 0xCA, 0x65, 0xBD, 0xDA, 0xEE, 0x1B, 0x0D, 0xE5, 0x32, 0xE1,
-		0x0C, 0xFA, 0x1F, 0x5B, 0xF6, 0xA0, 0x26, 0xE4, 0x73, 0x79, 0x73, 0x6A, 0x09, 0x9D, 0x67, 0x50,
-		0xAB, 0x12, 0x1D, 0xBE, 0x36, 0x22, 0xB8, 0x41, 0xBA, 0xF8, 0xBD, 0xCB, 0xE8, 0x75, 0xC8, 0x5B,
-		0xA4, 0xB5, 0x86, 0xB8, 0xB5, 0xB5, 0x7B, 0x0F, 0xEC, 0xBE, 0xC0, 0x8C, 0x12, 0xFF, 0x2A, 0x94,
-		0x53, 0xC4, 0x7C, 0x6E, 0x32, 0xA5, 0x21, 0x03, 0xD9, 0x72, 0xC6, 0x2A, 0xB9, 0xAF, 0xFB, 0x8E,
-		0x72, 0x8A, 0x31, 0xFC, 0xEF, 0xBB, 0xCC, 0xC5, 0x56, 0xC0, 0xF0, 0xA3, 0x5F, 0x4B, 0x10, 0xAC,
-		0xE2, 0xD9, 0x6B, 0x90, 0x6E, 0x36, 0xCB, 0xB7, 0x22, 0x33, 0x20, 0x1E, 0x53, 0x6D, 0x3E, 0x13,
-		0xB0, 0x45, 0x18, 0x7B, 0x41, 0x7D, 0x24, 0x49, 0xCA, 0xD1, 0xED, 0xD1, 0x92, 0xE0, 0x61, 0xF1,
-		0x2D, 0x22, 0x14, 0x7B, 0x0A, 0x17, 0x6E, 0xA8, 0xD9, 0xC4, 0xC3, 0x54, 0x04, 0x39, 0x5B, 0x65,
-		0x02, 0xEF, 0x33, 0x3A, 0x81, 0x3B, 0x65, 0x86, 0x03, 0x74, 0x79, 0xE0, 0xFA, 0x3C, 0x6A, 0x23 };
-
-	static const ByteArray ba_test_drbg_init_entropy = { (uint8_t*)&test_drbg_init_entropy, sizeof(test_drbg_init_entropy) };
-	static const ByteArray ba_test_reseed_entropy = { (uint8_t*)&test_drbg_reseed_entropy, sizeof(test_drbg_reseed_entropy) };
-
 	int ret = RET_OK;
-	DrbgCtx* ctx = NULL;
-	ByteArray *test_drbg_out = NULL;
+	size_t off, len;
 
-	//  Known-answer test on a separate instance, the global one is not touched
-	CHECK_NOT_NULL(ctx = drbg_alloc());
+	CHECK_PARAM(random != NULL);
+	DO(self_test_require(SELF_TEST_ID_DRBG));
 
-	DO(drbg_instantiate(ctx, &ba_test_drbg_init_entropy));
-	DO(drbg_reseed_internal(ctx, &ba_test_reseed_entropy));
-
-	CHECK_NOT_NULL(test_drbg_out = ba_alloc_by_len(sizeof(test_drbg_expected_bits)));
-
-	DO(drbg_generate(ctx, test_drbg_out));
-	DO(drbg_generate(ctx, test_drbg_out));
-	if (memcmp(test_drbg_out->buf, test_drbg_expected_bits, sizeof(test_drbg_expected_bits)) != 0) {
-		SET_ERROR(RET_SELF_TEST_FAIL);
+	pthread_mutex_lock(&drbg_mutex);
+	for (off = 0; (off < random->len) && (ret == RET_OK); off += len) {
+		len = random->len - off;
+		if (len > DRBG_MAX_REQUEST_LEN) {
+			len = DRBG_MAX_REQUEST_LEN;
+		}
+		ret = drbg_generate(&drbg_global, random->buf + off, len);
 	}
+	pthread_mutex_unlock(&drbg_mutex);
 
 cleanup:
-	drbg_free(ctx);
-	ba_free(test_drbg_out);
 	return ret;
 }
+
+int drbg_reseed(const ByteArray* additional_input)
+{
+	int ret = RET_OK;
+
+	DO(self_test_require(SELF_TEST_ID_DRBG));
+
+	pthread_mutex_lock(&drbg_mutex);
+	if (!drbg_is_instantiated(&drbg_global)) {
+		ret = drbg_instantiate_from_entropy_source(&drbg_global);
+	}
+	if (ret == RET_OK) {
+		ret = drbg_reseed_from_entropy_source(&drbg_global, additional_input);
+	}
+	pthread_mutex_unlock(&drbg_mutex);
+
+cleanup:
+	return ret;
+}
+
+#include "self-test/drbg.inc"

@@ -64,24 +64,24 @@ public class ValidationPolicy {
     /** Передвстановлена політика, значення якої змінюються: "UkraineDefault" (за замовчуванням), "EtsiStrict" */
     public String getBasedOn() { return basedOn; }
     public ValidationPolicy setBasedOn(String basedOn) { this.basedOn = basedOn; return this; }
-    /** Свіжість даних про статус сертифіката, хвилин */
+    /** Свіжість даних про статус сертифіката, секунд (0-86400) */
     public Integer getRevocationFreshness() { return revocationFreshness; }
     public ValidationPolicy setRevocationFreshness(Integer revocationFreshness) { this.revocationFreshness = revocationFreshness; return this; }
-    /** Затримка позначки часу, хвилин: заявлений час підписання плюс затримка має бути пізніше часу позначки часу підпису; 0 - не задано */
     /** Обмеження на криптографічні алгоритми: "off", "warning" або "fail" */
     public String getCryptographicConstraints() { return cryptographicConstraints; }
     public ValidationPolicy setCryptographicConstraints(String cryptographicConstraints) { this.cryptographicConstraints = cryptographicConstraints; return this; }
     /** Зміни до обмежень бібліотеки */
     public List<CryptoAlgorithm> getCryptographicAlgorithms() { return cryptographicAlgorithms; }
     public ValidationPolicy setCryptographicAlgorithms(List<CryptoAlgorithm> cryptographicAlgorithms) { this.cryptographicAlgorithms = cryptographicAlgorithms; return this; }
+    /** Затримка позначки часу, хвилин: заявлений час підписання плюс затримка має бути пізніше часу позначки часу підпису; 0 - не задано */
     public Integer getTimeStampDelay() { return timeStampDelay; }
     public ValidationPolicy setTimeStampDelay(Integer timeStampDelay) { this.timeStampDelay = timeStampDelay; return this; }
     /** Перевірка на минулий час (ETSI EN 319 102-1, 5.6): "bestSignatureTime" або "proofOfExistence" */
     public String getPastValidation() { return pastValidation; }
+    public ValidationPolicy setPastValidation(String pastValidation) { this.pastValidation = pastValidation; return this; }
     /** Модель ланцюжка у перевірці на минулий час: "shell" або "chain" */
     public String getCertificatePathModel() { return certificatePathModel; }
     public ValidationPolicy setCertificatePathModel(String certificatePathModel) { this.certificatePathModel = certificatePathModel; return this; }
-    public ValidationPolicy setPastValidation(String pastValidation) { this.pastValidation = pastValidation; return this; }
     /** Час, на який служба позначок часу має бути довіреною: "timeStampTime" (RFC 3161, розділ 4) або "proofOfExistence" (ETSI EN 319 102-1) */
     public String getTsaTrust() { return tsaTrust; }
     public ValidationPolicy setTsaTrust(String tsaTrust) { this.tsaTrust = tsaTrust; return this; }

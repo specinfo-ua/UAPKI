@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -29,83 +29,100 @@
 
 #include <string.h>
 #include "ec-internal.h"
-#include "ec-cache-internal.h"
-#include "math-ecp-internal.h"
-#include "math-ec2m-internal.h"
+#include "ec-mul-internal.h"
+#include "self-test-internal.h"
+#include "pthread-internal.h"
 #include "math-int-internal.h"
 #include "macros-internal.h"
+
+/* Параметри кривої після створення не змінюються, тому одні параметри мають багато власників - контекстів */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define REF_INC(_ref) _InterlockedIncrement(_ref)
+#define REF_DEC(_ref) _InterlockedDecrement(_ref)
+#else
+#define REF_INC(_ref) __atomic_add_fetch(_ref, 1, __ATOMIC_RELAXED)
+#define REF_DEC(_ref) __atomic_sub_fetch(_ref, 1, __ATOMIC_ACQ_REL)
+#endif
+
+static EcParamsCtx* ec_params_ref(EcParamsCtx* params)
+{
+    if (params != NULL) {
+        REF_INC(&params->ref_count);
+    }
+
+    return params;
+}
 
 static void ec_params_free(EcParamsCtx* params)
 {
     size_t i;
 
-    if (params != NULL) {
-        wa_free(params->n);
-        ec_point_free(params->p);
-        if (params->ec_field == EC_FIELD_BINARY) {
-            ec2m_free(params->ec2m);
-            if (params->to_pb) {
-                for (i = 0; i < params->m; i++) {
-                    wa_free(params->to_pb[i]);
-                }
-                free(params->to_pb);
-            }
-            if (params->to_onb) {
-                for (i = 0; i < params->m; i++) {
-                    wa_free(params->to_onb[i]);
-                }
-                free(params->to_onb);
-            }
-        }
-        else {
-            ecp_free(params->ecp);
-        }
-
-        ec_precomp_free(params->precomp_p);
-
-        free(params);
+    if ((params == NULL) || (REF_DEC(&params->ref_count) > 0)) {
+        return;
     }
+
+    for (i = 0; (params->to_pb != NULL) && (i < params->m); i++) {
+        wa_free(params->to_pb[i]);
+    }
+    for (i = 0; (params->to_onb != NULL) && (i < params->m); i++) {
+        wa_free(params->to_onb[i]);
+    }
+    free(params->to_pb);
+    free(params->to_onb);
+    ec2m_free(params->ec2m);
+    ecp_free(params->ecp);
+    gfp_free(params->gfn);
+    wa_free(params->n);
+    ec_point_free(params->p);
+    ec_precomp_free(params->base);
+    free(params);
 }
 
-static EcParamsCtx* ec_params_alloc_prime(const ByteArray* p, const ByteArray* a, const ByteArray* b,
-    const ByteArray* q, const ByteArray* px, const ByteArray* py)
+/* Арифметика за модулем порядку n і таблиця кратних базової точки: повна (full_table) прискорює підпис,
+   але будується довше, ніж один підпис без неї */
+static int ec_params_complete(EcParamsCtx* params, bool full_table)
 {
-    WordArray* wa = NULL;
-    WordArray* wb = NULL;
-    WordArray* wp = NULL;
-    WordArray* wpx = NULL;
-    WordArray* wpy = NULL;
-    size_t len;
     int ret = RET_OK;
+
+    DO(wa_change_len(params->n, WA_LEN_FROM_BITS(int_bit_len(params->n))));
+    CHECK_NOT_NULL(params->gfn = gfp_alloc(params->n));
+    DO(ec_precomp_alloc(params, params->p, full_table ? (int_bit_len(params->n) + 3) / 4 : 1, &params->base));
+
+cleanup:
+
+    return ret;
+}
+
+static EcParamsCtx* ec_params_alloc_prime(const EcpDefaultParamsCtx* def)
+{
+    size_t bytes = (size_t)def->len;
     EcParamsCtx* params = NULL;
+    WordArray* p = NULL;
+    WordArray* a = NULL;
+    WordArray* b = NULL;
+    WordArray* px = NULL;
+    WordArray* py = NULL;
+    int ret = RET_OK;
 
     CALLOC_CHECKED(params, sizeof(EcParamsCtx));
-
+    params->ref_count = 1;
     params->ec_field = EC_FIELD_PRIME;
-    params->is_onb = false;
 
-    CHECK_NOT_NULL(wp = wa_alloc_from_ba(p));
-    len = WA_LEN_FROM_BITS(int_bit_len(wp));
-    wa_change_len(wp, len);
+    CHECK_NOT_NULL(params->n = wa_alloc_from_le(def->n, bytes));
 
-    CHECK_NOT_NULL(wa = wa_alloc_from_ba(a));
-    wa_change_len(wa, len);
-
-    CHECK_NOT_NULL(wb = wa_alloc_from_ba(b));
-    wa_change_len(wb, len);
-
-    CHECK_NOT_NULL(params->ecp = ecp_alloc(wp, wa, wb));
-
-    CHECK_NOT_NULL(params->n = wa_alloc_from_ba(q));
-    wa_change_len(params->n, WA_LEN_FROM_BITS(int_bit_len(params->n)));
-
-    CHECK_NOT_NULL(wpx = wa_alloc_from_ba(px));
-    wa_change_len(wpx, len);
-
-    CHECK_NOT_NULL(wpy = wa_alloc_from_ba(py));
-    wa_change_len(wpy, len);
-
-    CHECK_NOT_NULL(params->p = ec_point_aff_alloc(wpx, wpy));
+    /* Координати - без нульових старших байтів, якими доповнені числа в таблиці */
+    while (def->p[bytes - 1] == 0) {
+        bytes--;
+    }
+    CHECK_NOT_NULL(p = wa_alloc_from_le(def->p, bytes));
+    CHECK_NOT_NULL(a = wa_alloc_from_le(def->a, bytes));
+    CHECK_NOT_NULL(b = wa_alloc_from_le(def->b, bytes));
+    CHECK_NOT_NULL(px = wa_alloc_from_le(def->px, bytes));
+    CHECK_NOT_NULL(py = wa_alloc_from_le(def->py, bytes));
+    CHECK_NOT_NULL(params->ecp = ecp_alloc(p, a, b));
+    CHECK_NOT_NULL(params->p = ec_point_aff_alloc(px, py));
+    DO(ec_params_complete(params, true));
 
 cleanup:
 
@@ -114,62 +131,17 @@ cleanup:
         params = NULL;
     }
 
-    wa_free(wa);
-    wa_free(wb);
-    wa_free(wp);
-    wa_free(wpx);
-    wa_free(wpy);
+    wa_free(p);
+    wa_free(a);
+    wa_free(b);
+    wa_free(px);
+    wa_free(py);
 
     return params;
 }
 
-EcCtx* ec_alloc_prime(const ByteArray* p, const ByteArray* a, const ByteArray* b, const ByteArray* q,
-    const ByteArray* px, const ByteArray* py)
-{
-    EcCtx* ctx;
-
-    ctx = ec_cache_get_ecp(p, a, b, q, px, py);
-    if (ctx != NULL) {
-        return ctx;
-    }
-
-    return ec_alloc_prime_new(p, a, b, q, px, py);
-
-}
-
-EcCtx* ec_alloc_prime_new(const ByteArray* p, const ByteArray* a, const ByteArray* b, const ByteArray* q,
-    const ByteArray* px, const ByteArray* py)
-{
-    EcCtx* ctx = NULL;
-    int ret = RET_OK;
-
-    CHECK_PARAM(p != NULL);
-    CHECK_PARAM(a != NULL);
-    CHECK_PARAM(b != NULL);
-    CHECK_PARAM(q != NULL);
-    CHECK_PARAM(px != NULL);
-    CHECK_PARAM(py != NULL);
-
-    CALLOC_CHECKED(ctx, sizeof(EcCtx));
-    CHECK_NOT_NULL(ctx->params = ec_params_alloc_prime(p, a, b, q, px, py));
-
-    ctx->priv_key = NULL;
-    ctx->pub_key = NULL;
-    ctx->sign_status = false;
-    ctx->verify_status = false;
-
-cleanup:
-
-    if (ret != RET_OK) {
-        ec_free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
 static EcParamsCtx* ec_params_alloc_binary(const int* f, size_t f_len, size_t a, const ByteArray* b,
-    const ByteArray* n, const ByteArray* px, const ByteArray* py, bool is_onb)
+    const ByteArray* n, const ByteArray* px, const ByteArray* py, bool is_onb, bool full_table)
 {
     EcParamsCtx* params = NULL;
     WordArray* px_wa = NULL;
@@ -187,6 +159,7 @@ static EcParamsCtx* ec_params_alloc_binary(const int* f, size_t f_len, size_t a,
 
     CALLOC_CHECKED(params, sizeof(EcParamsCtx));
 
+    params->ref_count = 1;
     params->ec_field = EC_FIELD_BINARY;
     params->is_onb = is_onb;
 
@@ -194,11 +167,11 @@ static EcParamsCtx* ec_params_alloc_binary(const int* f, size_t f_len, size_t a,
     CHECK_NOT_NULL(params->ec2m = ec2m_alloc(f, f_len, a, b_wa));
 
     CHECK_NOT_NULL(params->n = wa_alloc_from_ba(n));
-    wa_change_len(params->n, WA_LEN_FROM_BITS(int_bit_len(params->n)));
+    DO(wa_change_len(params->n, WA_LEN_FROM_BITS(int_bit_len(params->n))));
     params->m = f[0];
 
     if (is_onb) {
-        init_onb_params(params, f[0]);
+        DO(init_onb_params(params, f[0]));
 
         /* b належить GF(2^m). */
         if (int_bit_len(params->ec2m->b) > params->m) {
@@ -218,21 +191,20 @@ static EcParamsCtx* ec_params_alloc_binary(const int* f, size_t f_len, size_t a,
         CHECK_NOT_NULL(py_wa = wa_alloc_from_ba(py));
     }
 
-    wa_change_len(px_wa, params->ec2m->len);
-    wa_change_len(py_wa, params->ec2m->len);
+    DO(wa_change_len(px_wa, params->ec2m->len));
+    DO(wa_change_len(py_wa, params->ec2m->len));
 
     if (is_onb) {
         DO(onb_to_pb(params, px_wa));
         DO(onb_to_pb(params, py_wa));
     }
     CHECK_NOT_NULL(params->p = ec_point_aff_alloc(px_wa, py_wa));
-
-    params->precomp_p = NULL;
+    DO(ec_params_complete(params, full_table));
 
 cleanup:
 
     if (ret != RET_OK) {
-        free(params);
+        ec_params_free(params);
         params = NULL;
     }
 
@@ -246,474 +218,126 @@ cleanup:
     return params;
 }
 
-EcCtx* ec_alloc_binary_pb_new(const int* f, size_t f_len, size_t a, const ByteArray* b, const ByteArray* n,
-    const ByteArray* px, const ByteArray* py)
+static EcParamsCtx* ec_params_alloc_default(EcParamsId params_id)
 {
-    int ret = RET_OK;
-    EcCtx* ctx = NULL;
-
-    CHECK_PARAM(f != NULL);
-    CHECK_PARAM(b != NULL);
-    CHECK_PARAM(n != NULL);
-    CHECK_PARAM(px != NULL);
-
-    CALLOC_CHECKED(ctx, sizeof(EcCtx));
-    CHECK_NOT_NULL(ctx->params = ec_params_alloc_binary(f, f_len, a, b, n, px, py, false));
-
-cleanup:
-
-    if (ret != RET_OK) {
-        ec_free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
-EcCtx* ec_alloc_binary_pb(const int* f, size_t f_len, size_t a, const ByteArray* b, const ByteArray* n,
-    const ByteArray* px, const ByteArray* py)
-{
-    EcCtx* ctx;
-
-    ctx = ec_cache_get_ec2m_pb(f, f_len, a, b, n, px, py);
-    if (ctx != NULL) {
-        return ctx;
-    }
-
-    return ec_alloc_binary_pb_new(f, f_len, a, b, n, px, py);
-}
-
-EcCtx* ec_alloc_binary_onb_new(size_t m, size_t a, const ByteArray* b, const ByteArray* n,
-    const ByteArray* px, const ByteArray* py)
-{
-    int ret = RET_OK;
-    EcCtx* ctx = NULL;
-
-    CHECK_PARAM(b != NULL);
-    CHECK_PARAM(n != NULL);
-    CHECK_PARAM(px != NULL);
-    CHECK_PARAM(py != NULL);
-
-    CALLOC_CHECKED(ctx, sizeof(EcCtx));
-
-    const int* f = get_defaut_f_onb(m);
-    CHECK_PARAM(f != NULL);
-
-    CHECK_NOT_NULL(ctx->params = ec_params_alloc_binary(f, 5, a, b, n, px, py, true));
-
-cleanup:
-
-    if (ret != RET_OK) {
-        ec_free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
-EcCtx* ec_alloc_binary_onb(size_t m, size_t a, const ByteArray* b, const ByteArray* n, const ByteArray* px, const ByteArray* py)
-{
-    EcCtx* ctx;
-
-    ctx = ec_cache_get_ec2m_onb(m, a, b, n, px, py);
-    if (ctx != NULL) {
-        return ctx;
-    }
-
-    return ec_alloc_binary_onb_new(m, a, b, n, px, py);
-}
-
-EcCtx* ec_alloc_new(EcParamsId params_id)
-{
-    const void* def_params;
+    const void* def;
+    const Ec2mDefaultParamsCtx* def2m;
     EcFieldType field_type;
-    ByteArray* a = NULL;
+    EcParamsCtx* params = NULL;
     ByteArray* b = NULL;
-    ByteArray* p = NULL;
     ByteArray* n = NULL;
     ByteArray* px = NULL;
     ByteArray* py = NULL;
-    EcCtx* ctx = NULL;
+    size_t len;
     int ret = RET_OK;
 
-    CHECK_NOT_NULL(def_params = ec_get_defaut_params(params_id, &field_type));
-
+    CHECK_NOT_NULL(def = ec_get_defaut_params(params_id, &field_type));
     if (field_type == EC_FIELD_PRIME) {
-        const EcpDefaultParamsCtx* def_paramsp = def_params;
-        CHECK_NOT_NULL(a = ba_alloc_from_uint8(def_paramsp->a, def_paramsp->len));
-        CHECK_NOT_NULL(b = ba_alloc_from_uint8(def_paramsp->b, def_paramsp->len));
-        CHECK_NOT_NULL(p = ba_alloc_from_uint8(def_paramsp->p, def_paramsp->len));
-        CHECK_NOT_NULL(n = ba_alloc_from_uint8(def_paramsp->n, def_paramsp->len));
-        CHECK_NOT_NULL(px = ba_alloc_from_uint8(def_paramsp->px, def_paramsp->len));
-        CHECK_NOT_NULL(py = ba_alloc_from_uint8(def_paramsp->py, def_paramsp->len));
-        CHECK_NOT_NULL(ctx = ec_alloc_prime_new(p, a, b, n, px, py));
-    }
-    else {
-        int len;
-
-        const Ec2mDefaultParamsCtx* def_params2m = def_params;
-
-        len = (def_params2m->f[0] + 7) / 8;
-        CHECK_NOT_NULL(b = ba_alloc_from_uint8(def_params2m->b, len));
-        CHECK_NOT_NULL(n = ba_alloc_from_uint8(def_params2m->n, len)); // довжина n може бути меншою, як у випадку 257, тому необхідно доповнювати 0 до довжини полінома
-        CHECK_NOT_NULL(px = ba_alloc_from_uint8(def_params2m->px, len));
-        CHECK_NOT_NULL(py = ba_alloc_from_uint8(def_params2m->py, len));
-
-        ctx = (def_params2m->is_onb)
-            ? ec_alloc_binary_onb_new(def_params2m->f[0], def_params2m->a, b, n, px, py)
-            : ec_alloc_binary_pb_new(def_params2m->f, 5, def_params2m->a, b, n, px, py);
-        CHECK_NOT_NULL(ctx);
+        return ec_params_alloc_prime(def);
     }
 
-    ctx->params->params_id = params_id;
+    def2m = def;
+    len = ((size_t)def2m->f[0] + 7) / 8;
+    CHECK_NOT_NULL(b = ba_alloc_from_uint8(def2m->b, len));
+    CHECK_NOT_NULL(n = ba_alloc_from_uint8(def2m->n, len));
+    CHECK_NOT_NULL(px = ba_alloc_from_uint8(def2m->px, len));
+    CHECK_NOT_NULL(py = ba_alloc_from_uint8(def2m->py, len));
+    CHECK_NOT_NULL(params = ec_params_alloc_binary(def2m->f, 5, def2m->a, b, n, px, py, def2m->is_onb, true));
 
 cleanup:
 
-    ba_free(a);
     ba_free(b);
-    ba_free(p);
     ba_free(n);
     ba_free(px);
     ba_free(py);
-    if (ret != RET_OK) {
-        ec_free(ctx);
-        ctx = NULL;
+
+    return params;
+}
+
+/* Параметри стандартних кривих створюються при першому використанні і живуть до uapkic_deinit */
+#define EC_PARAMS_ID_MAX EC_PARAMS_ID_DSTU4145_M163_PB_TEST
+
+static EcParamsCtx* default_params[EC_PARAMS_ID_MAX + 1];
+static pthread_mutex_t default_params_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static EcParamsCtx* ec_params_get_default(EcParamsId params_id)
+{
+    EcParamsCtx* params;
+
+    if ((unsigned int)params_id > EC_PARAMS_ID_MAX) {
+        return NULL;
     }
+
+    pthread_mutex_lock(&default_params_mutex);
+    if (default_params[params_id] == NULL) {
+        default_params[params_id] = ec_params_alloc_default(params_id);
+    }
+    params = ec_params_ref(default_params[params_id]);
+    pthread_mutex_unlock(&default_params_mutex);
+
+    return params;
+}
+
+void ec_params_free_default(void)
+{
+    size_t i;
+
+    pthread_mutex_lock(&default_params_mutex);
+    for (i = 0; i <= EC_PARAMS_ID_MAX; i++) {
+        ec_params_free(default_params[i]);
+        default_params[i] = NULL;
+    }
+    pthread_mutex_unlock(&default_params_mutex);
+}
+
+/* Контекст стає власником params */
+static EcCtx* ec_alloc(EcParamsCtx* params)
+{
+    EcCtx* ctx = NULL;
+    int ret = RET_OK;
+
+    CHECK_NOT_NULL(params);
+    CALLOC_CHECKED(ctx, sizeof(EcCtx));
+    ctx->params = params;
+    params = NULL;
+
+cleanup:
+
+    ec_params_free(params);
 
     return ctx;
 }
 
 EcCtx* ec_alloc_default(EcParamsId params_id)
 {
-    EcCtx* ctx;
-
-    ctx = ec_cache_get_default(params_id);
-    if (ctx != NULL) {
-        return ctx;
-    }
-
-    return ec_alloc_new(params_id);
+    return ec_alloc(ec_params_get_default(params_id));
 }
 
-void ec_free(EcCtx* ctx)
+EcCtx* ec_alloc_binary_pb(const int* f, size_t f_len, size_t a, const ByteArray* b, const ByteArray* n,
+    const ByteArray* px, const ByteArray* py)
 {
-    if (ctx) {
-        wa_free_private(ctx->priv_key);
-        ec_params_free(ctx->params);
-        ec_point_free(ctx->pub_key);
-        ec_precomp_free(ctx->precomp_q);
-        free(ctx);
-    }
+    return ec_alloc(ec_params_alloc_binary(f, f_len, a, b, n, px, py, false, false));
 }
 
-int ec_set_sign_precomp(const EcCtx* ctx, int sign_comb_opt_level, int sign_win_opt_level)
+EcCtx* ec_alloc_binary_onb(size_t m, size_t a, const ByteArray* b, const ByteArray* n, const ByteArray* px,
+    const ByteArray* py)
 {
-    EcParamsCtx* params = NULL;
-    int ret = RET_OK;
-
-    params = ctx->params;
-
-    if (sign_comb_opt_level == 0 && sign_win_opt_level == 0) {
-        if (default_opt_level != 0) {
-            sign_comb_opt_level = (default_opt_level >> 12) & 0x0f;
-            sign_win_opt_level = (default_opt_level >> 8) & 0x0f;
-        }
-        else {
-            sign_win_opt_level = EC_DEFAULT_WIN_WIDTH;
-        }
-    }
-
-    if (sign_comb_opt_level > 0) {
-        if (params->precomp_p == NULL || params->precomp_p->type != EC_PRECOMP_TYPE_COMB
-            || params->precomp_p->ctx.comb->comb_width != sign_comb_opt_level) {
-            ec_precomp_free(params->precomp_p);
-            params->precomp_p = NULL;
-            if (params->ec_field == EC_FIELD_BINARY) {
-                DO(ec2m_calc_comb_precomp(params->ec2m, params->p, sign_comb_opt_level, &params->precomp_p));
-            }
-            else {
-                DO(ecp_calc_comb_precomp(params->ecp, params->p, sign_comb_opt_level, &params->precomp_p));
-            }
-        }
-    }
-    else if (sign_win_opt_level > 0) {
-        if (params->precomp_p == NULL || params->precomp_p->type != EC_PRECOMP_TYPE_WIN
-            || params->precomp_p->ctx.win->win_width != sign_win_opt_level) {
-            ec_precomp_free(params->precomp_p);
-            params->precomp_p = NULL;
-            if (params->ec_field == EC_FIELD_BINARY) {
-                DO(ec2m_calc_win_precomp(params->ec2m, params->p, sign_win_opt_level, &params->precomp_p));
-            }
-            else {
-                DO(ecp_calc_win_precomp(params->ecp, params->p, sign_win_opt_level, &params->precomp_p));
-            }
-        }
-    }
-
-cleanup:
-
-    return ret;
-}
-
-int ec_set_verify_precomp(EcCtx* ctx, int verify_comb_opt_level, int verify_win_opt_level)
-{
-    EcParamsCtx* params = NULL;
-    int ret = RET_OK;
-
-    params = ctx->params;
-
-    if (verify_comb_opt_level == 0 && verify_win_opt_level == 0) {
-        if (default_opt_level != 0) {
-            verify_comb_opt_level = (default_opt_level >> 4) & 0x0f;
-            verify_win_opt_level = default_opt_level & 0x0f;
-        }
-        else {
-            verify_win_opt_level = EC_DEFAULT_WIN_WIDTH;
-        }
-    }
-
-    if (verify_comb_opt_level > 0) {
-        if (ctx->precomp_q == NULL || ctx->precomp_q->type != EC_PRECOMP_TYPE_COMB
-            || ctx->precomp_q->ctx.comb->comb_width != verify_comb_opt_level) {
-            ec_precomp_free(ctx->precomp_q);
-            ctx->precomp_q = NULL;
-            if (params->ec_field == EC_FIELD_BINARY) {
-                DO(ec2m_calc_comb_precomp(params->ec2m, ctx->pub_key, verify_comb_opt_level, &ctx->precomp_q));
-            }
-            else {
-                DO(ecp_calc_comb_precomp(params->ecp, ctx->pub_key, verify_comb_opt_level, &ctx->precomp_q));
-            }
-        }
-    }
-    else if (verify_win_opt_level > 0) {
-        if (ctx->precomp_q == NULL || ctx->precomp_q->type != EC_PRECOMP_TYPE_WIN
-            || ctx->precomp_q->ctx.win->win_width != verify_win_opt_level) {
-            ec_precomp_free(ctx->precomp_q);
-            ctx->precomp_q = NULL;
-            if (params->ec_field == EC_FIELD_BINARY) {
-                DO(ec2m_calc_win_precomp(params->ec2m, ctx->pub_key, verify_win_opt_level, &ctx->precomp_q));
-            }
-            else {
-                DO(ecp_calc_win_precomp(params->ecp, ctx->pub_key, verify_win_opt_level, &ctx->precomp_q));
-            }
-        }
-    }
-
-cleanup:
-
-    return ret;
-}
-
-int ec_set_opt_level(EcCtx* ctx, OptLevelId opt_level)
-{
-    int ret = RET_OK;
-    int sign_comb_opt_level;
-    int sign_win_opt_level;
-    int verify_comb_opt_level;
-    int verify_win_opt_level;
-
-    CHECK_PARAM(ctx != NULL);
-
-    if (ctx->params == NULL) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
-
-    sign_comb_opt_level = (opt_level >> 12) & 0x0f;
-    sign_win_opt_level = (opt_level >> 8) & 0x0f;
-    verify_comb_opt_level = (opt_level >> 4) & 0x0f;
-    verify_win_opt_level = opt_level & 0x0f;
-
-    CHECK_PARAM(sign_comb_opt_level == 0 || sign_win_opt_level == 0);
-    CHECK_PARAM(sign_win_opt_level == 0 || (sign_win_opt_level & 1) == 1);
-    CHECK_PARAM(verify_comb_opt_level == 0 || verify_win_opt_level == 0);
-    CHECK_PARAM(verify_win_opt_level == 0 || (verify_win_opt_level & 1) == 1);
-
-    DO(ec_set_sign_precomp(ctx, sign_comb_opt_level, sign_win_opt_level));
-    DO(ec_set_verify_precomp(ctx, verify_comb_opt_level, verify_win_opt_level));
-
-cleanup:
-
-    return ret;
+    return ec_alloc(ec_params_alloc_binary(get_defaut_f_onb(m), 5, a, b, n, px, py, true, false));
 }
 
 EcCtx* ec_copy_params_with_alloc(const EcCtx* param)
 {
-    int ret = RET_OK;
-    size_t i;
-    EcCtx* param_copy = NULL;
-
-    CHECK_PARAM(param != NULL);
-
-    CALLOC_CHECKED(param_copy, sizeof(EcCtx));
-    CALLOC_CHECKED(param_copy->params, sizeof(EcParamsCtx));
-
-    param_copy->params->ec_field = param->params->ec_field;
-    param_copy->params->params_id = param->params->params_id;
-    param_copy->params->is_onb = param->params->is_onb;
-    param_copy->params->m = param->params->m;
-
-    if (param->params->ec_field == EC_FIELD_BINARY) {
-        CHECK_NOT_NULL(param_copy->params->ec2m = ec2m_copy_with_alloc(param->params->ec2m));
-
-        if (param->params->to_onb) {
-            MALLOC_CHECKED(param_copy->params->to_onb, param->params->m * sizeof(WordArray*));
-            for (i = 0; i < param->params->m; i++) {
-                param_copy->params->to_onb[i] = wa_copy_with_alloc(param->params->to_onb[i]);
-            }
-        }
-
-        if (param->params->to_pb) {
-            MALLOC_CHECKED(param_copy->params->to_pb, param->params->m * sizeof(WordArray*));
-            for (i = 0; i < param->params->m; i++) {
-                param_copy->params->to_pb[i] = wa_copy_with_alloc(param->params->to_pb[i]);
-            }
-        }
-    }
-    else {
-        CHECK_NOT_NULL(param_copy->params->ecp = ecp_copy_with_alloc(param->params->ecp));
-    }
-    CHECK_NOT_NULL(param_copy->params->p = ec_point_copy_with_alloc(param->params->p));
-    CHECK_NOT_NULL(param_copy->params->n = wa_copy_with_alloc(param->params->n));
-    if (param->params->precomp_p) {
-        param_copy->params->precomp_p = ec_precomp_ref(param->params->precomp_p);
-    }
-
-    if (param->precomp_q != NULL) {
-        int verify_comb_opt_level = (param->precomp_q->type == EC_PRECOMP_TYPE_COMB) ? param->precomp_q->ctx.comb->comb_width : 0;
-        int verify_win_opt_level = (param->precomp_q->type == EC_PRECOMP_TYPE_WIN) ? param->precomp_q->ctx.win->win_width : 0;
-        ec_set_verify_precomp(param_copy, verify_comb_opt_level, verify_win_opt_level);
-    }
-
-    return param_copy;
-
-cleanup:
-
-    ec_free(param_copy);
-
-    return NULL;
+    return (param != NULL) ? ec_alloc(ec_params_ref(param->params)) : NULL;
 }
 
-EcCtx* ec_copy_with_alloc(const EcCtx* param)
+void ec_free(EcCtx* ctx)
 {
-    int ret = RET_OK;
-    ByteArray* seed = NULL;
-    EcCtx* param_copy = NULL;
-
-    CHECK_PARAM(param != NULL);
-
-    CHECK_NOT_NULL(param_copy = ec_copy_params_with_alloc(param));
-
-    if (param->priv_key) {
-        CHECK_NOT_NULL(param_copy->priv_key = wa_copy_with_alloc(param->priv_key));
+    if (ctx != NULL) {
+        wa_free_private(ctx->priv_key);
+        ec_precomp_free(ctx->pub_key);
+        ec_params_free(ctx->params);
+        free(ctx);
     }
-    if (param->pub_key) {
-        CHECK_NOT_NULL(param_copy->pub_key = ec_point_copy_with_alloc(param->pub_key));
-    }
-    if (param->precomp_q) {
-        if (param_copy->precomp_q) {
-            ec_precomp_free(param_copy->precomp_q);
-        }
-        param_copy->precomp_q = ec_precomp_ref(param->precomp_q);
-    }
-
-    param_copy->sign_status = param->sign_status;
-    param_copy->verify_status = param->verify_status;
-
-    ba_free_private(seed);
-
-    return param_copy;
-
-cleanup:
-
-    ec_free(param_copy);
-    ba_free_private(seed);
-
-    return NULL;
-}
-
-int ec_equals_params(const EcCtx* param_a, const EcCtx* param_b, bool* equals)
-{
-    int f_len_a, f_len_b;
-    int ret = RET_OK;
-
-    CHECK_PARAM(param_a != NULL);
-    CHECK_PARAM(param_b != NULL);
-    CHECK_PARAM(equals != NULL);
-
-    *equals = false;
-
-    if (param_a->params->ec_field != param_b->params->ec_field) {
-        return RET_OK;
-    }
-
-    if (param_a->params->ec_field == EC_FIELD_BINARY) {
-        if (param_a->params->is_onb != param_b->params->is_onb) {
-            *equals = false;
-            return RET_OK;
-        }
-
-        f_len_a = (param_a->params->ec2m->gf2m->f[2] == 0) ? 3 : 5;
-        f_len_b = (param_b->params->ec2m->gf2m->f[2] == 0) ? 3 : 5;
-
-        if ((f_len_a != f_len_b)) {
-            return RET_OK;
-        }
-
-        if (memcmp(param_a->params->ec2m->gf2m->f, param_b->params->ec2m->gf2m->f, f_len_a * sizeof(int))) {
-            return RET_OK;
-        }
-
-        if (param_a->params->ec2m->a != param_b->params->ec2m->a) {
-            return RET_OK;
-        }
-
-        if (wa_cmp(param_a->params->ec2m->b, param_b->params->ec2m->b)) {
-            return RET_OK;
-        }
-    }
-    else {
-        if (wa_cmp(param_a->params->ecp->gfp->p, param_b->params->ecp->gfp->p)) {
-            return RET_OK;
-        }
-
-        if (wa_cmp(param_a->params->ecp->a, param_b->params->ecp->a)) {
-            return RET_OK;
-        }
-
-        if (wa_cmp(param_a->params->ecp->b, param_b->params->ecp->b)) {
-            return RET_OK;
-        }
-    }
-    if (wa_cmp(param_a->params->n, param_b->params->n)) {
-        return RET_OK;
-    }
-
-    if (wa_cmp(param_a->params->p->x, param_b->params->p->x)) {
-        return RET_OK;
-    }
-
-    if (wa_cmp(param_a->params->p->y, param_b->params->p->y)) {
-        return RET_OK;
-    }
-
-    *equals = true;
-cleanup:
-    return ret;
-}
-
-
-int ec_is_onb_params(const EcCtx* ctx, bool* is_onb_params)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(is_onb_params != NULL);
-
-    *is_onb_params = ctx->params->is_onb;
-
-cleanup:
-
-    return ret;
 }
 
 int ec_get_params(const EcCtx* ctx, EcFieldType* field_type, ByteArray** p, int** f, ByteArray** a, ByteArray** b, 
@@ -837,8 +461,8 @@ int public_key_to_ec_point(const EcParamsCtx* params, const ByteArray* qx, const
             SET_ERROR(RET_INVALID_PUBLIC_KEY);
         }
 
-        wa_change_len(wqx, params->ecp->len);
-        wa_change_len(wqy, params->ecp->len);
+        DO(wa_change_len(wqx, params->ecp->len));
+        DO(wa_change_len(wqy, params->ecp->len));
 
         /* NIST SP 800-56A Rev.3. #5.6.2.3.3 step 3 */
         if (!ecp_is_on_curve(params->ecp, wqx, wqy)) {
@@ -852,8 +476,8 @@ int public_key_to_ec_point(const EcParamsCtx* params, const ByteArray* qx, const
             SET_ERROR(RET_INVALID_PUBLIC_KEY);
         }
 
-        wa_change_len(wqx, params->ec2m->len);
-        wa_change_len(wqy, params->ec2m->len);
+        DO(wa_change_len(wqx, params->ec2m->len));
+        DO(wa_change_len(wqy, params->ec2m->len));
 
         if (params->is_onb) {
             DO(onb_to_pb(params, wqx));
@@ -871,12 +495,11 @@ int public_key_to_ec_point(const EcParamsCtx* params, const ByteArray* qx, const
     if (params->ec_field == EC_FIELD_BINARY) {
         /* NIST SP 800-56A Rev.3. #5.6.2.3.3 step 4, ДСТУ 4145 п.10.1 крок 4 (n*Q = O) */
         CHECK_NOT_NULL(tmp = ec_point_alloc(params->ec2m->len));
-		ec2m_mul(params->ec2m, *q, params->n, tmp);
-        
+        DO(ec_mul_point(params, *q, params->n, int_bit_len(params->n), tmp));
         if ((int_is_zero(tmp->x) == false) || (int_is_zero(tmp->y) == false)) {
             SET_ERROR(RET_INVALID_PUBLIC_KEY);
         }
-	}
+    }
 
 cleanup:
 
@@ -886,38 +509,24 @@ cleanup:
     return ret;
 }
 
-int ec_point_compress(const EcCtx* ctx, const ByteArray* qx, const ByteArray* qy, int* compressed_y)
+/* Особистий ключ - число d, 0 < d < n */
+static int ec_privkey_to_wa(const EcParamsCtx* params, const ByteArray* d, WordArray** out)
 {
-    ECPoint* ec_point = NULL;
-    WordArray* tmp = NULL;
+    WordArray* wd = NULL;
     int ret = RET_OK;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(qx != NULL);
-    CHECK_PARAM(qy != NULL);
-    CHECK_PARAM(compressed_y != NULL);
-
-    DO(public_key_to_ec_point(ctx->params, qx, qy, &ec_point));
-
-    if (ctx->params->ec_field == EC_FIELD_PRIME) {
-        *compressed_y = int_get_bit(ec_point->y, 0);
+    CHECK_NOT_NULL(wd = wa_alloc_from_be(d->buf, d->len));
+    if (int_is_zero(wd) || (int_cmp(wd, params->n) >= 0)) {
+        SET_ERROR(RET_INVALID_PRIVATE_KEY);
     }
-    else {
-        if (int_is_zero(ec_point->x)) {
-            *compressed_y = 0;
-        }
-        else {
-            CHECK_NOT_NULL(tmp = wa_alloc(ctx->params->ec2m->len));
-            gf2m_mod_inv(ctx->params->ec2m->gf2m, ec_point->x, tmp);
-            gf2m_mod_mul(ctx->params->ec2m->gf2m, tmp, ec_point->y, tmp);
-            *compressed_y = int_get_bit(tmp, 0);
-        }
-    }
+    DO(wa_change_len(wd, params->n->len));
+
+    *out = wd;
+    wd = NULL;
 
 cleanup:
 
-    wa_free(tmp);
-    ec_point_free(ec_point);
+    wa_free_private(wd);
 
     return ret;
 }
@@ -941,7 +550,7 @@ int ec_point_decompress(const EcCtx* ctx, const ByteArray* q, int compressed_y, 
 
     if (ctx->params->ec_field == EC_FIELD_PRIME) {
         GfpCtx* gfp = ctx->params->ecp->gfp;
-        wa_change_len(x, ctx->params->ecp->len);
+        DO(wa_change_len(x, ctx->params->ecp->len));
 
         if (int_cmp(x, gfp->p) >= 0 || int_is_zero(x)) {
             SET_ERROR(RET_INVALID_PARAM);
@@ -979,6 +588,37 @@ cleanup:
     return ret;
 }
 
+int ec_calc_pubkey(const EcCtx* ctx, const ByteArray* d, ByteArray** qx, ByteArray** qy)
+{
+    const EcParamsCtx* params;
+    WordArray* wd = NULL;
+    ECPoint* q = NULL;
+    int ret = RET_OK;
+
+    CHECK_PARAM(ctx != NULL);
+    CHECK_PARAM(d != NULL);
+    CHECK_PARAM(qx != NULL);
+    CHECK_PARAM(qy != NULL);
+
+    params = ctx->params;
+    DO(ec_privkey_to_wa(params, d, &wd));
+    CHECK_NOT_NULL(q = ec_point_alloc(ec_field_len(params)));
+    DO(ec_mul_base(params, wd, q));
+    if (params->is_onb) {
+        DO(pb_to_onb(params, q->x));
+        DO(pb_to_onb(params, q->y));
+    }
+    CHECK_NOT_NULL(*qx = wa_to_be(q->x, ec_field_bytes(params)));
+    CHECK_NOT_NULL(*qy = wa_to_be(q->y, ec_field_bytes(params)));
+
+cleanup:
+
+    ec_point_free(q);
+    wa_free_private(wd);
+
+    return ret;
+}
+
 int ec_init_sign(EcCtx* ctx, const ByteArray* d)
 {
     int ret = RET_OK;
@@ -986,186 +626,86 @@ int ec_init_sign(EcCtx* ctx, const ByteArray* d)
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(d != NULL);
 
-    if (ctx->params == NULL) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
+    ec_precomp_free(ctx->pub_key);
+    ctx->pub_key = NULL;
+    wa_free_private(ctx->priv_key);
+    ctx->priv_key = NULL;
 
-    if (ctx->pub_key) {
-        ctx->verify_status = false;
-        ec_point_free(ctx->pub_key);
-        ctx->pub_key = NULL;
-    }
-
-    if (ctx->precomp_q != NULL) {
-        ec_precomp_free(ctx->precomp_q);
-        ctx->precomp_q = NULL;
-    }
-
-    if (ctx->priv_key) {
-        wa_free_private(ctx->priv_key);
-        ctx->priv_key = NULL;
-    }
-
-    CHECK_NOT_NULL(ctx->priv_key = wa_alloc_from_be(d->buf, d->len));
-    wa_change_len(ctx->priv_key, ctx->params->n->len);
-
-    if (int_is_zero(ctx->priv_key)) {
-        SET_ERROR(RET_INVALID_PRIVATE_KEY);
-    }
-
-    if (int_cmp(ctx->priv_key, ctx->params->n) >= 0) {
-        SET_ERROR(RET_INVALID_PRIVATE_KEY);
-    }
-
-    if (ctx->params->precomp_p == NULL) {
-        int sign_win_opt_level = (default_opt_level >> 8) & 0x0f;
-        if (sign_win_opt_level == 0) {
-            sign_win_opt_level = EC_DEFAULT_WIN_WIDTH;
-        }
-
-        ec_set_sign_precomp(ctx, 0, sign_win_opt_level);
-    }
-
-    ctx->sign_status = true;
+    DO(ec_privkey_to_wa(ctx->params, d, &ctx->priv_key));
 
 cleanup:
-
-    if (ret != RET_OK && ctx != NULL) {
-        ctx->sign_status = false;
-    }
 
     return ret;
 }
 
 int ec_init_verify(EcCtx* ctx, const ByteArray* qx, const ByteArray* qy)
 {
+    ECPoint* q = NULL;
     int ret = RET_OK;
-    int verify_comb_opt_level = 0;
-    int verify_win_opt_level = 0;
-    ECPoint* pub_key = NULL;
-    bool need_update_precomp_q = false;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(qx != NULL);
     CHECK_PARAM(qy != NULL);
 
-    if (ctx->priv_key) {
-        ctx->sign_status = false;
-        wa_free_private(ctx->priv_key);
-        ctx->priv_key = NULL;
-    }
+    ec_precomp_free(ctx->pub_key);
+    ctx->pub_key = NULL;
+    wa_free_private(ctx->priv_key);
+    ctx->priv_key = NULL;
 
-    /* Встановлення відкритого ключа. */
-    DO(public_key_to_ec_point(ctx->params, qx, qy, &pub_key));
-    if (ctx->pub_key != NULL) {
-        if ((wa_cmp(pub_key->x, ctx->pub_key->x) != 0) || 
-            (wa_cmp(pub_key->y, ctx->pub_key->y) != 0) || 
-            (wa_cmp(pub_key->z, ctx->pub_key->z) != 0)) {
-            ec_point_free(ctx->pub_key);
-            ctx->pub_key = pub_key;
-            pub_key = NULL;
-            need_update_precomp_q = true;
-        }
-    }
-    else {
-        ctx->pub_key = pub_key;
-        pub_key = NULL;
-        need_update_precomp_q = true;
-    }
-
-    if (ctx->params->precomp_p == NULL) {
-        int win_opt_level = (default_opt_level >> 8) & 0x0f;
-        if (win_opt_level == 0) {
-            win_opt_level = EC_DEFAULT_WIN_WIDTH;
-        }
-
-        ec_set_sign_precomp(ctx, 0, win_opt_level);
-    }
-    
-    if (ctx->precomp_q != NULL) {
-        if (need_update_precomp_q) {
-            verify_comb_opt_level = (ctx->precomp_q->type == EC_PRECOMP_TYPE_COMB) ? ctx->precomp_q->ctx.comb->comb_width : 0;
-            verify_win_opt_level = (ctx->precomp_q->type == EC_PRECOMP_TYPE_WIN) ? ctx->precomp_q->ctx.win->win_width : 0;
-
-            ec_precomp_free(ctx->precomp_q);
-            ctx->precomp_q = NULL;
-        }
-    }
-    else {
-        verify_comb_opt_level = 0;
-        verify_win_opt_level = default_opt_level & 0x0f;
-        if (verify_win_opt_level == 0) {
-            verify_win_opt_level = EC_DEFAULT_WIN_WIDTH;
-        }
-        need_update_precomp_q = true;
-    }
-
-    if (need_update_precomp_q) {
-        DO(ec_set_verify_precomp(ctx, verify_comb_opt_level, verify_win_opt_level));
-    }
-
-    ctx->verify_status = true;
+    DO(public_key_to_ec_point(ctx->params, qx, qy, &q));
+    DO(ec_precomp_alloc(ctx->params, q, 1, &ctx->pub_key));
 
 cleanup:
 
-    ec_point_free(pub_key);
-    if (ret != RET_OK && ctx != NULL) {
-        ctx->verify_status = false;
-    }
+    ec_point_free(q);
 
     return ret;
 }
 
-/**
- * Повертає кофактор.
- *
- * @param params параметри кривої
- * @param cofactor кофактор
- */
-static void ec2m_get_cofactor(const EcParamsCtx* params, WordArray* cofactor)
+/* Кофактор h = |E| / n: за теоремою Гассе порядок групи |E| відрізняється від 2^m не більше ніж на 2^(m/2 + 1) + 1,
+   тому h - це 2^m / n, округлене до найближчого цілого */
+static int ec2m_get_cofactor(const EcParamsCtx* params, WordArray** cofactor)
 {
-    size_t len = params->ec2m->len;
-    word_t carry;
-    WordArray* s = NULL;
-    WordArray* one = NULL;
-    WordArray* power_two = NULL;
+    const size_t len = params->n->len;
+    WordArray* t = NULL;
+    WordArray* half_n = NULL;
     int ret = RET_OK;
 
-    CHECK_PARAM(params != NULL);
-    CHECK_PARAM(cofactor != NULL);
+    CHECK_PARAM(params->m < 2 * len * WORD_BIT_LENGTH);
 
-    CHECK_NOT_NULL(one = wa_alloc_with_one(len));
-    CHECK_NOT_NULL(power_two = wa_alloc(len));
+    CHECK_NOT_NULL(half_n = wa_copy_with_alloc(params->n));
+    int_rshift(0, half_n, 1, half_n);
+    DO(wa_change_len(half_n, 2 * len));
 
-    int_lshift(one, params->m, power_two);
-    int_sqrt(power_two, cofactor);
-    carry = int_add(cofactor, cofactor, cofactor);
-    carry += int_add(cofactor, one, cofactor);
-    carry += int_add(cofactor, power_two, cofactor);
+    CHECK_NOT_NULL(t = wa_alloc_with_zero(2 * len));
+    t->buf[params->m / WORD_BIT_LENGTH] = (word_t)1 << (params->m % WORD_BIT_LENGTH);
+    int_add(t, half_n, t);
+    int_div(t, params->n, t, NULL);
 
-    CHECK_NOT_NULL(s = wa_copy_with_alloc(cofactor));
-    wa_change_len(s, 2 * len);
-    s->buf[len] = carry;
-    int_div(s, params->n, s, NULL);
-
-    DO(wa_copy_part(s, 0, len, cofactor));
+    *cofactor = t;
+    t = NULL;
 
 cleanup:
 
-    wa_free(s);
-    wa_free(one);
-    wa_free(power_two);
+    wa_free(t);
+    wa_free(half_n);
+
+    return ret;
 }
 
 int ec_dh(const EcCtx* ctx, bool with_cofactor, const ByteArray* d, const ByteArray* qx,
     const ByteArray* qy, ByteArray** zx, ByteArray** zy)
 {
-    int ret = RET_OK;
-    WordArray* x = NULL;
+    const EcParamsCtx* params;
+    WordArray* wd = NULL;
     WordArray* cofactor = NULL;
-    ECPoint* rq = NULL;
-    ECPoint* r = NULL;
-    size_t len;
+    ECPoint* q = NULL;
+    ECPoint* z = NULL;
+    int ret = RET_OK;
+
+    if (self_test_require(SELF_TEST_ID_ECDH) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(d != NULL);
@@ -1173,124 +713,42 @@ int ec_dh(const EcCtx* ctx, bool with_cofactor, const ByteArray* d, const ByteAr
     CHECK_PARAM(qy != NULL);
     CHECK_PARAM(zx != NULL);
 
-    /* Ініціалізація відкритого ключа віддаленої сторони. */
-    DO(public_key_to_ec_point(ctx->params, qx, qy, &rq));
+    params = ctx->params;
+    DO(public_key_to_ec_point(params, qx, qy, &q));
+    DO(ec_privkey_to_wa(params, d, &wd));
 
-    /* Перевірка коректності особистого ключа (0 < d < n). */
-    CHECK_NOT_NULL(x = wa_alloc_from_be(d->buf, d->len));
-    if (int_cmp(x, ctx->params->n) >= 0) {
-        SET_ERROR(RET_INVALID_PRIVATE_KEY);
+    CHECK_NOT_NULL(z = ec_point_alloc(ec_field_len(params)));
+    DO(ec_mul_point(params, q, wd, int_bit_len(params->n), z));
+
+    /* Кофактор кривих над простим полем дорівнює 1 */
+    if (with_cofactor && (params->ec_field == EC_FIELD_BINARY)) {
+        DO(ec2m_get_cofactor(params, &cofactor));
+        DO(ec_mul_point(params, z, cofactor, int_bit_len(cofactor), z));
     }
 
-    wa_change_len(x, ctx->params->n->len);
-    
-    if (ctx->params->ec_field == EC_FIELD_BINARY) {
-        len = ((size_t)ctx->params->ec2m->gf2m->f[0] + 7) / 8;
-        CHECK_NOT_NULL(r = ec_point_alloc(ctx->params->ec2m->len));
-
-        /* Отримання спільного секрету. */
-        ec2m_mul(ctx->params->ec2m, rq, x, r);
-
-        if (with_cofactor) {
-            CHECK_NOT_NULL(cofactor = wa_alloc(ctx->params->ec2m->len));
-            ec2m_get_cofactor(ctx->params, cofactor);
-
-            ec2m_mul(ctx->params->ec2m, r, cofactor, r);
-        }
-
-        if (ctx->params->is_onb) {
-            DO(pb_to_onb(ctx->params, r->x));
-            DO(pb_to_onb(ctx->params, r->y));
-        }
-    }
-    else {
-        len = (int_bit_len(ctx->params->ecp->gfp->p) + 7) / 8;
-        CHECK_NOT_NULL(r = ec_point_alloc(ctx->params->ecp->len));
-
-        /* Отримання спільного секрету. */
-        ecp_mul(ctx->params->ecp, rq, x, r);
-    }
-
-    /* NIST SP 800-56A Rev.3. #5.7.1.2 step 2 (r != O) */
-    if (int_is_zero(r->x) && int_is_zero(r->y)) {
+    /* NIST SP 800-56A Rev.3, 5.7.1.2, крок 2: спільна точка не нульова */
+    if (int_is_zero(z->x) && int_is_zero(z->y)) {
         SET_ERROR(RET_INVALID_PARAM);
     }
 
-    CHECK_NOT_NULL(*zx = wa_to_ba(r->x));
-    DO(ba_change_len(*zx, len));
-    DO(ba_swap(*zx));
+    if (params->is_onb) {
+        DO(pb_to_onb(params, z->x));
+        DO(pb_to_onb(params, z->y));
+    }
+
+    CHECK_NOT_NULL(*zx = wa_to_be(z->x, ec_field_bytes(params)));
     if (zy != NULL) {
-        CHECK_NOT_NULL(*zy = wa_to_ba(r->y));
-        DO(ba_change_len(*zy, len));
-        DO(ba_swap(*zy));
+        CHECK_NOT_NULL(*zy = wa_to_be(z->y, ec_field_bytes(params)));
     }
-
-    ret = RET_OK;
 
 cleanup:
 
-    wa_free_private(x);
+    wa_free_private(wd);
     wa_free(cofactor);
-    ec_point_free(r);
-    ec_point_free(rq);
+    ec_point_free(q);
+    ec_point_free(z);
 
     return ret;
 }
 
-int ec_dh_self_test(void)
-{
-    //test vectors from https://csrc.nist.gov/Projects/Cryptographic-Algorithm-Validation-Program/Component-Testing
-    // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/components/ecccdhtestvectors.zip
-    int ret = RET_OK;
-    ByteArray* d = NULL;
-    ByteArray* qx = NULL;
-    ByteArray* qy = NULL;
-    ByteArray* zx = NULL;
-    ByteArray* zy = NULL;
-    ByteArray* expected = NULL;
-    EcCtx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = ec_alloc_default(EC_PARAMS_ID_NIST_B163));
-
-    CHECK_NOT_NULL(d = ba_alloc_from_hex("03edae173de8fa0cf0412d6a7bdc81fdbd0617adf8"));
-    CHECK_NOT_NULL(qx = ba_alloc_from_hex("03a647ba32dac71ec6780b0638a70cd24fc3bd4c8e"));
-    CHECK_NOT_NULL(qy = ba_alloc_from_hex("02e69e961541844a4aa33769a7bce710f6640a560c"));
-    CHECK_NOT_NULL(expected = ba_alloc_from_hex("0100fb42d177ffe6c31378e2e04e0da7376ffe8765"));
-    
-    DO(ec_dh(ctx, true, d, qx, qy, &zx, &zy));
-
-    if (ba_cmp(zx, expected) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ec_free(ctx); ctx = NULL;
-    ba_free(d); d = NULL;
-    ba_free(qx); qx = NULL;
-    ba_free(qy); qy = NULL;
-    ba_free(expected); expected = NULL;
-    ba_free(zx); zx = NULL;
-    ba_free(zy); zy = NULL;
-
-    CHECK_NOT_NULL(ctx = ec_alloc_default(EC_PARAMS_ID_NIST_P192));
-
-    CHECK_NOT_NULL(d = ba_alloc_from_hex("f17d3fea367b74d340851ca4270dcb24c271f445bed9d527"));
-    CHECK_NOT_NULL(qx = ba_alloc_from_hex("42ea6dd9969dd2a61fea1aac7f8e98edcc896c6e55857cc0"));
-    CHECK_NOT_NULL(qy = ba_alloc_from_hex("dfbe5d7c61fac88b11811bde328e8a0d12bf01a9d204b523"));
-    CHECK_NOT_NULL(expected = ba_alloc_from_hex("803d8ab2e5b6e6fca715737c3a82f7ce3c783124f6d51cd0"));
-    
-    DO(ec_dh(ctx, true, d, qx, qy, &zx, &zy));
-
-    if (ba_cmp(zx, expected) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ec_free(ctx);
-    ba_free(d);
-    ba_free(qx);
-    ba_free(qy);
-    ba_free(expected);
-    ba_free(zx);
-    ba_free(zy);
-    return ret;
-}
+#include "self-test/ec.inc"

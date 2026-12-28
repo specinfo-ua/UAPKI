@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -33,30 +33,8 @@
 #include <windows.h>
 #include <errno.h>
 
-#define PTHREAD_CANCEL_ASYNCHRONOUS 1
-#define PTHREAD_CANCEL_ENABLE       2
-#define PTHREAD_CANCEL_DEFERRED     3
-#define PTHREAD_CANCEL_DISABLE      4
-#define PTHREAD_CANCELED            5
-#define PTHREAD_COND_INITIALIZER    {0}
 #define PTHREAD_CREATE_DETACHED     6
-#define PTHREAD_CREATE_JOINABLE     7
-#define PTHREAD_EXPLICIT_SCHED      8
-#define PTHREAD_INHERIT_SCHED       9
-#define PTHREAD_MUTEX_DEFAULT       {0}
-#define PTHREAD_MUTEX_ERRORCHECK    {0}
-#define PTHREAD_MUTEX_NORMAL        {0}
 #define PTHREAD_MUTEX_INITIALIZER   { SRWLOCK_INIT }
-#define PTHREAD_MUTEX_RECURSIVE     {0}
-#define PTHREAD_ONCE_INIT           10
-#define PTHREAD_PRIO_INHERIT        11
-#define PTHREAD_PRIO_NONE           12
-#define PTHREAD_PRIO_PROTECT        13
-#define PTHREAD_PROCESS_SHARED      14
-#define PTHREAD_PROCESS_PRIVATE     15
-#define PTHREAD_RWLOCK_INITIALIZER  {0}
-#define PTHREAD_SCOPE_PROCESS       16
-#define PTHREAD_SCOPE_SYSTEM        17
 
 typedef struct {
     HANDLE handle;
@@ -80,20 +58,8 @@ typedef struct {
     SRWLOCK lock;
 } pthread_mutex_t;
 
-typedef struct {
-    int protocol;
-    int pShared;
-    int prioCeiling;
-    int type;
-} pthread_mutexattr_t;
-
 int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
-int pthread_cancel(pthread_t);
-int pthread_detach(pthread_t);
-void pthread_exit(void *);
 int pthread_join(pthread_t, void **);
-int pthread_mutex_destroy(pthread_mutex_t *);
-int pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
 int pthread_mutex_lock(pthread_mutex_t *);
 int pthread_mutex_unlock(pthread_mutex_t *);
 int pthread_attr_init(pthread_attr_t* attr);

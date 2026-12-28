@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -51,22 +51,6 @@ typedef struct HmacCtx_st HmacCtx;
 UAPKIC_EXPORT HmacCtx *hmac_alloc(HashAlg alg);
 
 /**
- * Створює контекст HMAC на базі ГОСТ 34.311 зі стандартним ДКЕ.
- *
- * @param sbox_id ідентифікатор стандартного ДКЕ для ГОСТ 34.311
- * @return контекст HMAC
- */
-UAPKIC_EXPORT HmacCtx* hmac_alloc_gost34311_with_sbox_id(Gost28147SboxId sbox_id);
-
-/**
- * Створює контекст HMAC на базі ГОСТ 34.311 з ДКЕ, заданим користувачем.
- *
- * @param sbox ДКЕ для ГОСТ 34.311
- * @return контекст HMAC
- */
-UAPKIC_EXPORT HmacCtx* hmac_alloc_gost34311_with_sbox(const ByteArray* sbox);
-
-/**
  * Ініціалізує контекст для обчислення HMAC із заданим ключем.
  *
  * @param ctx контекст HMAC
@@ -107,13 +91,6 @@ UAPKIC_EXPORT int hmac_reset(HmacCtx* ctx);
  * @param ctx контекст HMAC
  */
 UAPKIC_EXPORT void hmac_free(HmacCtx *ctx);
-
-/**
- * Виконує самотестування реалізації HMAC.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int hmac_self_test(void);
 
 #ifdef  __cplusplus
 }

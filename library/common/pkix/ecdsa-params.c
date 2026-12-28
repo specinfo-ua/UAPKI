@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -34,6 +34,8 @@
 
 static const uint8_t NIST_P256_OID[] = { 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07 };
 static const uint8_t NIST_P384_OID[] = { 0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x22 };
+//  1.2.156.10197.1.301 - the curve SM2
+static const uint8_t SM2_P256_OID[] = { 0x06, 0x08, 0x2A, 0x81, 0x1C, 0xCF, 0x55, 0x01, 0x82, 0x2D };
 static const uint8_t NIST_P521_OID[] = { 0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x23 };
 
 static const uint8_t NIST_P256[] = {
@@ -265,6 +267,9 @@ uint32_t ecdsa_ecparams_get_ecid (
     }
     else if ((len == sizeof(NIST_P521_OID)) && (memcmp(NIST_P521_OID, buf, sizeof(NIST_P521_OID)) == 0)) {
         rv_ecid = EC_PARAMS_ID_NIST_P521;
+    }
+    else if ((len == sizeof(SM2_P256_OID)) && (memcmp(SM2_P256_OID, buf, sizeof(SM2_P256_OID)) == 0)) {
+        rv_ecid = EC_PARAMS_ID_SM2_P256;
     }
     //  by ECParameters
     else if ((len == sizeof(NIST_P256)) && (memcmp(NIST_P256, buf, sizeof(NIST_P256)) == 0)) {

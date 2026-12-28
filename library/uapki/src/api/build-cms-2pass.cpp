@@ -30,6 +30,7 @@
 #include "api-json-internal.h"
 #include "cms-augment.h"
 #include "cert-validator.h"
+#include "doc-json.h"
 #include "doc-sign.h"
 #include "oid-utils.h"
 #include "parson-helper.h"
@@ -79,8 +80,8 @@ static int parse_docattrs_from_json (
     }
 
 cleanup:
-    return RET_OK;
-}   //  parse_docattr_from_json
+    return ret;
+}   //  parse_docattrs_from_json
 
 static int step1_encodesa (
         Context& context,
@@ -134,7 +135,7 @@ static int step1_encodesa (
     }
     if (ParsonHelper::jsonObjectGetBoolean(joStep1Params, "includeSigningCert", false)) {
         //  is CAdES-signature
-        if (!shared_data.cerSigner->keyUsageByBit(KeyUsage_digitalSignature)) {
+        if (!CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner)) {
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
         }
         DO(shared_data.encodeSigningCertificate());
@@ -228,11 +229,21 @@ static int step2_encodesd (
         shared_data.options.ignoreCertStatus = ParsonHelper::jsonObjectGetBoolean(json_object_get_object(joStep2Params, "options"), "ignoreCertStatus", false);
     }
     shared_data.options.checkTrustedRoot = ParsonHelper::jsonObjectGetBoolean(json_object_get_object(joStep2Params, "options"), "checkTrustedRoot", false);
+    DO(revocationFreshnessFromJson(json_object_get_object(joStep2Params, "options"), shared_data.options.hasRevocationFreshness, shared_data.options.revocationFreshness));
     if (sba_encodedsa.empty() || !shared_data.aidSignature.isPresent() || sba_signvalue.empty() || !shared_data.aidDigest.isPresent()) return RET_UAPKI_INVALID_PARAMETER;
 
-    shared_data.hashSignature = hash_from_oid(shared_data.aidSignature.algorithm.c_str());
-    if (shared_data.hashSignature == HashAlg::HASH_ALG_UNDEFINED) {
+    //  The identifier of the signature algorithm names its hash; RSASSA-PSS and the algorithms that sign the message
+    //  itself (EdDSA, ML-DSA, SLH-DSA, DSTU 9212) do not
+    if (
+        (hash_from_oid(shared_data.aidSignature.algorithm.c_str()) == HashAlg::HASH_ALG_UNDEFINED) &&
+        !oid_is_equal(OID_RSA_PSS, shared_data.aidSignature.algorithm.c_str()) &&
+        !signature_signs_message(shared_data.aidSignature.algorithm.c_str())
+    ) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+    //  RSASSA-PSS: the parameters are present with a signature value (RFC 4055, 3.1)
+    if (oid_is_equal(OID_RSA_PSS, shared_data.aidSignature.algorithm.c_str()) && (ba_get_len(shared_data.aidSignature.baParameters) == 0)) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
     shared_data.hashDigest = hash_from_oid(shared_data.aidDigest.algorithm.c_str());
     if (shared_data.hashDigest == HashAlg::HASH_ALG_UNDEFINED) {
@@ -272,10 +283,14 @@ static int step2_encodesd (
         DO(shared_data.setupTsp(config.getTsp()));
     }
 
+    //  As SIGN: the freshness is of the status of the signer certificate
+    if (shared_data.options.hasRevocationFreshness && (shared_data.options.ignoreCertStatus || !shared_data.cerSigner)) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
     if (shared_data.cerSigner) {
         if (!shared_data.options.ignoreCertStatus) {
             const Cert::ValidationType validation_type = (
-                ((shared_data.signatureFormat == SignatureFormat::CADES_BES) && config.getOffline())
+                ((shared_data.signatureFormat == SignatureFormat::CMS_SID_KEYID) || (shared_data.signatureFormat == SignatureFormat::CADES_BES)) && config.getOffline()
                 ) ? Cert::ValidationType::CRL : Cert::ValidationType::OCSP;
             cert_validator.setValidationType(validation_type);
             cert_validator.setCheckTrustedRoot(shared_data.options.checkTrustedRoot);
@@ -294,12 +309,14 @@ static int step2_encodesd (
     }
     DO(sdoc.setupSignerIdentifier());
     DO(sdoc.importSignedAttributes(sba_encodedsa.get()));
-    DO(sdoc.digestSignedAttributes());
     DO(sdoc.setSignature(sba_signvalue.pop()));
 
     //  Add unsigned attrs before call buildSignedData
     if (shared_data.includeSignatureTS) {
         DO(sdoc.addTimestamp(Doc::Sign::TsAttr::TIMESTAMP_TOKEN));
+    }
+    if (shared_data.options.hasRevocationFreshness) {
+        DO(sdoc.obtainFreshStatus());
     }
 
     DO(parse_docattrs_from_json(sdoc, joStep2Params, string("unsignedAttributes")));
@@ -329,6 +346,8 @@ static int step2_encodesd (
         augment_params.signatureFormat = shared_data.signatureFormat;
         augment_params.signerInfoIndex = 0;
         augment_params.verifyOptions.onlyCrl = config.getValidationByCrl();
+        augment_params.revocationFreshness = shared_data.options.revocationFreshness;
+        augment_params.msFreshnessTime = sdoc.freshnessTime;
         ret = Doc::Augment::augmentCms(
             &config,
             cert_validator.getCerStore(),

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -51,49 +51,27 @@ cleanup:
     return NULL;
 }
 
-static void ec_point_init(ECPoint *p, const WordArray *px, const WordArray *py, const WordArray *pz)
-{
-    int ret = RET_OK;
-
-    if (p != NULL) {
-        CHECK_NOT_NULL(p->x = wa_copy_with_alloc(px));
-        CHECK_NOT_NULL(p->y = wa_copy_with_alloc(py));
-        p->z = (pz != NULL) ? wa_copy_with_alloc(pz) : wa_alloc_with_one(px->len);
-        CHECK_NOT_NULL(p->z);
-        return;
-    }
-cleanup:
-    return;
-}
-
 ECPoint *ec_point_aff_alloc(const WordArray *px, const WordArray *py)
 {
-    ECPoint *p = NULL;
     int ret = RET_OK;
+    ECPoint *p = NULL;
 
-    if (px != NULL && py != NULL) {
-        CALLOC_CHECKED(p, sizeof(ECPoint));
-        ec_point_init(p, px, py, NULL);
-    }
+    CHECK_PARAM(px != NULL);
+    CHECK_PARAM(py != NULL);
+
+    CALLOC_CHECKED(p, sizeof(ECPoint));
+
+    CHECK_NOT_NULL(p->x = wa_copy_with_alloc(px));
+    CHECK_NOT_NULL(p->y = wa_copy_with_alloc(py));
+    CHECK_NOT_NULL(p->z = wa_alloc_with_one(px->len));
+
+    return p;
 
 cleanup:
 
-    return p;
-}
+    ec_point_free(p);
 
-ECPoint *ec_point_proj_alloc(const WordArray *px, const WordArray *py, const WordArray *pz)
-{
-    ECPoint *p = NULL;
-    int ret = RET_OK;
-
-    if (px != NULL && py != NULL && pz != NULL) {
-        CALLOC_CHECKED(p, sizeof(ECPoint));
-        ec_point_init(p, px, py, pz);
-    }
-
-cleanup:
-
-    return p;
+    return NULL;
 }
 
 void ec_point_zero(ECPoint *p)
@@ -120,32 +98,12 @@ cleanup:
     return;
 }
 
-ECPoint *ec_point_copy_with_alloc(const ECPoint *a)
-{
-    ECPoint *out = NULL;
-    int ret = RET_OK;
-
-    CALLOC_CHECKED(out, sizeof(ECPoint));
-
-    CHECK_NOT_NULL(out->x = wa_copy_with_alloc(a->x));
-    CHECK_NOT_NULL(out->y = wa_copy_with_alloc(a->y));
-    CHECK_NOT_NULL(out->z = wa_copy_with_alloc(a->z));
-
-    return out;
-
-cleanup:
-
-    ec_point_free(out);
-
-    return NULL;
-}
-
 void ec_point_free(ECPoint *p)
 {
     if (p != NULL) {
-        wa_free(p->x);
-        wa_free(p->y);
-        wa_free(p->z);
+        wa_free_private(p->x);
+        wa_free_private(p->y);
+        wa_free_private(p->z);
         free(p);
     }
 }

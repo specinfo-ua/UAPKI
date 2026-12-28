@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -31,17 +31,12 @@
 #include <stddef.h>
 
 #include "hash.h"
-#include "md5.h"
-#include "ripemd.h"
 #include "sha1.h"
 #include "sha2.h"
 #include "sha3.h"
-#include "whirlpool.h"
 #include "sm3.h"
 #include "gost34311.h"
 #include "dstu7564.h"
-#include "whirlpool.h"
-#include "gostr3411-2012.h"
 #include "byte-array-internal.h"
 #include "macros-internal.h"
 
@@ -60,6 +55,33 @@ struct HashCtx_st {
     f_get_block_size get_block_size;
     f_copy_with_alloc copy_with_alloc;
 };
+
+/* SHAKE з фіксованим виходом (RFC 8702): 32 байти для SHAKE128, 64 байти для SHAKE256 */
+static int shake_final(Sha3Ctx* ctx, size_t len, ByteArray** out)
+{
+    int ret = RET_OK;
+    ByteArray* digest = NULL;
+
+    CHECK_PARAM(out != NULL);
+    CHECK_NOT_NULL(digest = ba_alloc_by_len(len));
+    DO(sha3_shake_final(ctx, digest));
+    *out = digest;
+    digest = NULL;
+
+cleanup:
+    ba_free(digest);
+    return ret;
+}
+
+static int shake128_final(Sha3Ctx* ctx, ByteArray** out)
+{
+    return shake_final(ctx, 32, out);
+}
+
+static int shake256_final(Sha3Ctx* ctx, ByteArray** out)
+{
+    return shake_final(ctx, 64, out);
+}
 
 HashCtx* hash_alloc(HashAlg alg)
 {
@@ -153,7 +175,10 @@ HashCtx* hash_alloc(HashAlg alg)
         break;
 
     case HASH_ALG_SHA512:
-        CHECK_NOT_NULL(ctx->ctx = sha2_alloc(SHA2_VARIANT_512));
+    case HASH_ALG_SHA512_224:
+    case HASH_ALG_SHA512_256:
+        CHECK_NOT_NULL(ctx->ctx = sha2_alloc((alg == HASH_ALG_SHA512) ? SHA2_VARIANT_512
+                : (alg == HASH_ALG_SHA512_224) ? SHA2_VARIANT_512_224 : SHA2_VARIANT_512_256));
         ctx->update = (f_update)sha2_update;
         ctx->final = (f_final)sha2_final;
         ctx->free = (f_free)sha2_free;
@@ -197,13 +222,22 @@ HashCtx* hash_alloc(HashAlg alg)
         ctx->copy_with_alloc = (f_copy_with_alloc)sha3_copy_with_alloc;
         break;
 
-    case HASH_ALG_WHIRLPOOL:
-        CHECK_NOT_NULL(ctx->ctx = whirlpool_alloc());
-        ctx->update = (f_update)whirlpool_update;
-        ctx->final = (f_final)whirlpool_final;
-        ctx->free = (f_free)whirlpool_free;
-        ctx->get_block_size = (f_get_block_size)whirlpool_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)whirlpool_copy_with_alloc;
+    case HASH_ALG_SHAKE128:
+        CHECK_NOT_NULL(ctx->ctx = sha3_alloc(SHA3_VARIANT_SHAKE128));
+        ctx->update = (f_update)sha3_update;
+        ctx->final = (f_final)shake128_final;
+        ctx->free = (f_free)sha3_free;
+        ctx->get_block_size = (f_get_block_size)sha3_get_block_size;
+        ctx->copy_with_alloc = (f_copy_with_alloc)sha3_copy_with_alloc;
+        break;
+
+    case HASH_ALG_SHAKE256:
+        CHECK_NOT_NULL(ctx->ctx = sha3_alloc(SHA3_VARIANT_SHAKE256));
+        ctx->update = (f_update)sha3_update;
+        ctx->final = (f_final)shake256_final;
+        ctx->free = (f_free)sha3_free;
+        ctx->get_block_size = (f_get_block_size)sha3_get_block_size;
+        ctx->copy_with_alloc = (f_copy_with_alloc)sha3_copy_with_alloc;
         break;
 
     case HASH_ALG_SM3:
@@ -215,103 +249,10 @@ HashCtx* hash_alloc(HashAlg alg)
         ctx->copy_with_alloc = (f_copy_with_alloc)sm3_copy_with_alloc;
         break;
 
-    case HASH_ALG_GOSTR3411_2012_256:
-        CHECK_NOT_NULL(ctx->ctx = gostr3411_alloc(GOSTR3411_2012_VARIANT_256));
-        ctx->update = (f_update)gostr3411_update;
-        ctx->final = (f_final)gostr3411_final;
-        ctx->free = (f_free)gostr3411_free;
-        ctx->get_block_size = (f_get_block_size)gostr3411_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)gostr3411_copy_with_alloc;
-        break;
-
-    case HASH_ALG_GOSTR3411_2012_512:
-        CHECK_NOT_NULL(ctx->ctx = gostr3411_alloc(GOSTR3411_2012_VARIANT_512));
-        ctx->update = (f_update)gostr3411_update;
-        ctx->final = (f_final)gostr3411_final;
-        ctx->free = (f_free)gostr3411_free;
-        ctx->get_block_size = (f_get_block_size)gostr3411_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)gostr3411_copy_with_alloc;
-        break;
-
-    case HASH_ALG_RIPEMD128:
-        CHECK_NOT_NULL(ctx->ctx = ripemd_alloc(RIPEMD_VARIANT_128));
-        ctx->update = (f_update)ripemd_update;
-        ctx->final = (f_final)ripemd_final;
-        ctx->free = (f_free)ripemd_free;
-        ctx->get_block_size = (f_get_block_size)ripemd_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)ripemd_copy_with_alloc;
-        break;
-
-    case HASH_ALG_RIPEMD160:
-        CHECK_NOT_NULL(ctx->ctx = ripemd_alloc(RIPEMD_VARIANT_160));
-        ctx->update = (f_update)ripemd_update;
-        ctx->final = (f_final)ripemd_final;
-        ctx->free = (f_free)ripemd_free;
-        ctx->get_block_size = (f_get_block_size)ripemd_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)ripemd_copy_with_alloc;
-        break;
-
-    case HASH_ALG_MD5:
-        CHECK_NOT_NULL(ctx->ctx = md5_alloc());
-        ctx->update = (f_update)md5_update;
-        ctx->final = (f_final)md5_final;
-        ctx->free = (f_free)md5_free;
-        ctx->get_block_size = (f_get_block_size)md5_get_block_size;
-        ctx->copy_with_alloc = (f_copy_with_alloc)md5_copy_with_alloc;
-        break;
-
     default:
         SET_ERROR(RET_UNSUPPORTED);
     }
 
-cleanup:
-    if (ret != RET_OK) {
-        free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
-HashCtx* hash_alloc_gost34311_with_sbox_id(Gost28147SboxId sbox_id)
-{
-    int ret = RET_OK;
-    HashCtx* ctx = NULL;
-
-    MALLOC_CHECKED(ctx, sizeof(HashCtx));
-    ctx->alg = HASH_ALG_GOST34311;
-
-    CHECK_NOT_NULL(ctx->ctx = gost34311_alloc(sbox_id, NULL));
-    ctx->update = (f_update)gost34311_update;
-    ctx->final = (f_final)gost34311_final;
-    ctx->free = (f_free)gost34311_free;
-    ctx->get_block_size = (f_get_block_size)gost34311_get_block_size;
-    ctx->copy_with_alloc = (f_copy_with_alloc)gost34311_copy_with_alloc;
-
-cleanup:
-    if (ret != RET_OK) {
-        free(ctx);
-        ctx = NULL;
-    }
-
-    return ctx;
-}
-
-HashCtx* hash_alloc_gost34311_with_sbox(const ByteArray *sbox)
-{
-    int ret = RET_OK;
-    HashCtx* ctx = NULL;
-
-    MALLOC_CHECKED(ctx, sizeof(HashCtx));
-    ctx->alg = HASH_ALG_GOST34311;
-
-    CHECK_NOT_NULL(ctx->ctx = gost34311_alloc_user_sbox(sbox, NULL));
-    ctx->update = (f_update)gost34311_update;
-    ctx->final = (f_final)gost34311_final;
-    ctx->free = (f_free)gost34311_free;
-    ctx->get_block_size = (f_get_block_size)gost34311_get_block_size;
-    ctx->copy_with_alloc = (f_copy_with_alloc)gost34311_copy_with_alloc;
-    
 cleanup:
     if (ret != RET_OK) {
         free(ctx);
@@ -386,7 +327,8 @@ size_t hash_get_size(HashAlg alg)
     case HASH_ALG_SHA256:
     case HASH_ALG_SHA3_256:
     case HASH_ALG_SM3:
-    case HASH_ALG_GOSTR3411_2012_256:
+    case HASH_ALG_SHAKE128:
+    case HASH_ALG_SHA512_256:
         return 32;
 
     case HASH_ALG_DSTU7564_384:
@@ -397,21 +339,16 @@ size_t hash_get_size(HashAlg alg)
     case HASH_ALG_DSTU7564_512:
     case HASH_ALG_SHA512:
     case HASH_ALG_SHA3_512:
-    case HASH_ALG_WHIRLPOOL:
-    case HASH_ALG_GOSTR3411_2012_512:
+    case HASH_ALG_SHAKE256:
         return 64;
 
     case HASH_ALG_SHA1:
-    case HASH_ALG_RIPEMD160:
         return 20;
 
     case HASH_ALG_SHA224:
     case HASH_ALG_SHA3_224:
+    case HASH_ALG_SHA512_224:
         return 28;
-
-    case HASH_ALG_RIPEMD128:
-    case HASH_ALG_MD5:
-        return 16;
 
     default:
         return 0;

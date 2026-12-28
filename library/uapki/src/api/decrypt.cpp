@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -30,8 +30,10 @@
 #include "api-json-internal.h"
 #include "cert-validator.h"
 #include "cipher-helper.h"
+#include "data-io.h"
 #include "envelopeddata-helper.h"
 #include "iso15946.h"
+#include "key-wrap.h"
 #include "oid-utils.h"
 #include "parson-helper.h"
 #include "store-json.h"
@@ -143,42 +145,19 @@ public:
 static int decrypt_content (
         const Pkcs7::EncryptedContentInfo& eContentInfo,
         const ByteArray* baSecretKey,
-        ByteArray** baDecryptedContent
+        DataOutput& output
 )
 {
     int ret = RET_OK;
-    const UapkiNS::AlgorithmIdentifier& algo = eContentInfo.contentEncryptionAlgo;
+    Cipher::Content cipher(Cipher::Direction::DECRYPT, [&output](const uint8_t* data, const size_t size) {
+        return output.write(data, size);
+    });
 
-    if (algo.algorithm == string(OID_DSTU7624_256_CFB)) {
-        DO(Cipher::Dstu7624::cryptData(
-            algo,
-            baSecretKey,
-            Cipher::Direction::DECRYPT,
-            eContentInfo.baEncryptedContent,
-            baDecryptedContent
-        ));
-    }
-    else if (algo.algorithm == string(OID_GOST28147_CFB)) {
-        DO(Cipher::Gost28147::cryptData(
-            algo,
-            baSecretKey,
-            Cipher::Direction::DECRYPT,
-            eContentInfo.baEncryptedContent,
-            baDecryptedContent
-        ));
-    }
-    else if (Cipher::Aes::keySize(algo.algorithm) > 0) {
-        DO(Cipher::Aes::cryptData(
-            algo,
-            baSecretKey,
-            Cipher::Direction::DECRYPT,
-            eContentInfo.baEncryptedContent,
-            baDecryptedContent
-        ));
-    }
-    else {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
+    DO(cipher.init(eContentInfo.contentEncryptionAlgo, baSecretKey));
+    DO(Der::portionsBer(eContentInfo.encryptedContent, [&cipher](const uint8_t* data, const size_t size) {
+        return cipher.update(data, size);
+    }));
+    DO(cipher.final());
 
 cleanup:
     return ret;
@@ -316,19 +295,20 @@ static int parse_keyencryption_algo (
                 SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
             }
         }
-        else {
+        else if (!key_wrap_is_kw(oidWrapAlgo.c_str())) {
             SET_ERROR(RET_UAPKI_NOT_SUPPORTED);
         }
     }
     else if (iso15946_hash_from_oid_dhkdf(oidDhKdf.c_str(), nullptr) != HASH_ALG_UNDEFINED) {
-        //  dhSinglePass-(std|cofactor)DH-sha*kdf-scheme, its parameters are the key wrap algorithm (RFC 5753, 3.1.1)
+        //  dhSinglePass-(std|cofactor)DH-sha*kdf-scheme (RFC 5753, 3.1.1) and dhSinglePass-stdDH-hkdf-sha*-scheme
+        //  (RFC 8418, 7): the parameters are the key wrap algorithm
         if (!aidKeyEncryptionAlgo.baParameters) {
             SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
         }
 
         CHECK_NOT_NULL(aid = (AlgorithmIdentifier_t*)asn_decode_ba_with_alloc(get_AlgorithmIdentifier_desc(), aidKeyEncryptionAlgo.baParameters));
         DO(Util::oidFromAsn1(&aid->algorithm, oidWrapAlgo));
-        if ((oidWrapAlgo != string(OID_AES128_WRAP)) && (oidWrapAlgo != string(OID_AES192_WRAP)) && (oidWrapAlgo != string(OID_AES256_WRAP))) {
+        if (!key_wrap_is_kw(oidWrapAlgo.c_str())) {
             SET_ERROR(RET_UAPKI_NOT_SUPPORTED);
         }
     }
@@ -384,8 +364,7 @@ static int use_sessionkey (
         const Pkcs7::EnvelopedDataParser& envDataParser,
         const ByteArray* baSessionKey,
         JSON_Object* joResult,
-        JSON_Object* joContent,
-        ByteArray** baDecrypted
+        DataOutput& output
 )
 {
     int ret = RET_OK;
@@ -398,9 +377,8 @@ static int use_sessionkey (
         }
         DO(json_object_set_base64(jo_econtent, "dataEncryptionKey", baSessionKey));
     }
-    if (envDataParser.getEncryptedContentInfo().baEncryptedContent) {
-        DO(decrypt_content(envDataParser.getEncryptedContentInfo(), baSessionKey, baDecrypted));
-        DO(json_object_set_base64(joContent, "bytes", *baDecrypted));
+    if (envDataParser.getEncryptedContentInfo().encryptedContent.ptr) {
+        DO(decrypt_content(envDataParser.getEncryptedContentInfo(), baSessionKey, output));
     }
 
 cleanup:
@@ -471,18 +449,22 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
     const ByteArray* rba_keyids[2] = { nullptr, nullptr };
     Pkcs7::EnvelopedDataParser envdata_parser;
     ExpectedCerts expected_certs;
-    SmartBA sba_data, sba_decrypted, sba_sessionkey;
+    DataInput input;
+    DataOutput output;
+    SmartBA sba_sessionkey;
     vector<RecipientInfo_PR> recipinfo_types;
     JSON_Array* ja_recipkeys = nullptr;
     JSON_Object* jo_content = nullptr;
     JSON_Object* jo_econtent = nullptr;
     size_t idx_recipkey = 0;
+    bool has_content = false;
     bool is_decrypted = false;
 
     if (!cer_store) return RET_UAPKI_GENERAL_ERROR;
 
     const DecryptOptions options = options_from_json(joParams);
-    if (!sba_data.set(json_object_get_base64(joParams, "bytes"))) {
+    DO(input.open(joParams));
+    if (!input.isPresent()) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
@@ -500,7 +482,11 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
         }
     }
 
-    DO(envdata_parser.parse(sba_data.get()));
+    DO(envdata_parser.parse(input.getData(), input.getSize()));
+    has_content = (envdata_parser.getEncryptedContentInfo().encryptedContent.ptr != nullptr);
+    if (has_content && !options.noDecrypt) {
+        DO(output.open(json_object_get_object(joParams, "output"), envdata_parser.getEncryptedContentInfo().encryptedContent.lenBody, input));
+    }
 
     DO_JSON(json_object_set_value(joResult, "content", json_value_init_object()));
     jo_content = json_object_get_object(joResult, "content");
@@ -509,8 +495,15 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
         const Pkcs7::EncryptedContentInfo& econtent_info = envdata_parser.getEncryptedContentInfo();
         DO_JSON(json_object_set_value(joResult, "encryptedContent", json_value_init_object()));
         jo_econtent = json_object_get_object(joResult, "encryptedContent");
-        if (econtent_info.baEncryptedContent) {
-            DO(json_object_set_base64(jo_econtent, "bytes", econtent_info.baEncryptedContent));
+        if (has_content) {
+            vector<uint8_t> octets;
+            octets.reserve(econtent_info.encryptedContent.lenBody);
+            DO(Der::portionsBer(econtent_info.encryptedContent, [&octets](const uint8_t* data, const size_t size) {
+                octets.insert(octets.end(), data, data + size);
+                return RET_OK;
+            }));
+            const CM_BYTEARRAY bytes = { octets.data(), octets.size() };
+            DO(json_object_set_base64(jo_econtent, "bytes", (const ByteArray*)&bytes));
         }
         DO_JSON(json_object_set_string(jo_econtent, "algorithm", econtent_info.contentEncryptionAlgo.algorithm.c_str()));
         if (econtent_info.contentEncryptionAlgo.baParameters) {
@@ -604,7 +597,7 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
                             ));
                             DEBUG_OUTCON(printf("storage->keyDhUnwrapKey(), vba_SessionKeys, hex: "); ba_print(stdout, sba_sessionkey.get()));
 
-                            DO(use_sessionkey(options, envdata_parser, sba_sessionkey.get(), joResult, jo_content, &sba_decrypted));
+                            DO(use_sessionkey(options, envdata_parser, sba_sessionkey.get(), joResult, output));
                             is_decrypted = true;
                         }
                     }
@@ -638,7 +631,56 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
                     sba_sessionkey.clear();
                     DO(storage->keyDecrypt(sba_algid.get(), ktr_info.baEncryptedKey, &sba_sessionkey));
 
-                    DO(use_sessionkey(options, envdata_parser, sba_sessionkey.get(), joResult, jo_content, &sba_decrypted));
+                    DO(use_sessionkey(options, envdata_parser, sba_sessionkey.get(), joResult, output));
+                    is_decrypted = true;
+                }
+                DO(json_object_set_hex(joResult, "recipientKeyId", sba_recipkeyid.get()));
+            }
+        }
+        else if (envdata_parser.getRecipientInfoTypes()[idx_recip] == RecipientInfo_PR_ori) {
+            //  KEMRecipientInfo (RFC 9629). OtherRecipientInfo of another type is skipped
+            Pkcs7::EnvelopedDataParser::KemRecipientInfo kemr_info;
+            SmartBA sba_recipkeyid;
+
+            ret = envdata_parser.parseKemRecipientInfo(idx_recip, kemr_info);
+            if (ret == RET_UAPKI_NOT_SUPPORTED) {
+                ret = RET_OK;
+                continue;
+            }
+            DO(ret);
+
+            DO_JSON(json_array_append_value(ja_recipkeys, json_value_init_object()));
+            DO(get_ktri_recipient(
+                *cer_store,
+                kemr_info,
+                expected_certs,
+                json_array_get_object(ja_recipkeys, idx_recipkey++),
+                &sba_recipkeyid
+            ));
+
+            if (!sba_recipkeyid.empty() && equal_recipekeyid(sba_recipkeyid.get(), rba_keyids[0], rba_keyids[1])) {
+                if (!options.noDecrypt && !is_decrypted) {
+                    SmartBA sba_kdf, sba_kem, sba_wrap;
+                    DO(Util::encodeAlgorithmIdentifier(kemr_info.kem.algorithm, kemr_info.kem.baParameters, &sba_kem));
+                    DO(Util::encodeAlgorithmIdentifier(kemr_info.kdf.algorithm, kemr_info.kdf.baParameters, &sba_kdf));
+                    DO(Util::encodeAlgorithmIdentifier(
+                        kemr_info.keyEncryptionAlgorithm.algorithm,
+                        kemr_info.keyEncryptionAlgorithm.baParameters,
+                        &sba_wrap
+                    ));
+                    sba_sessionkey.clear();
+                    DO(storage->keyKemUnwrapKey(
+                        sba_kem.get(),
+                        kemr_info.baKemCt,
+                        sba_kdf.get(),
+                        sba_wrap.get(),
+                        kemr_info.kekLength,
+                        kemr_info.baUkm,
+                        kemr_info.baEncryptedKey,
+                        &sba_sessionkey
+                    ));
+
+                    DO(use_sessionkey(options, envdata_parser, sba_sessionkey.get(), joResult, output));
                     is_decrypted = true;
                 }
                 DO(json_object_set_hex(joResult, "recipientKeyId", sba_recipkeyid.get()));
@@ -648,10 +690,13 @@ int uapki_decrypt (Context& context, JSON_Object* joParams, JSON_Object* joResul
 
     DO(expected_certs.toJson(joResult, "expectedCerts"));
 
-    if (!options.noDecrypt) {
-        if (envdata_parser.getEncryptedContentInfo().baEncryptedContent && !is_decrypted) {
-            ret = expected_certs.isPresent() ? RET_UAPKI_CERT_NOT_FOUND : RET_UAPKI_OTHER_RECIPIENT;
+    if (!options.noDecrypt && has_content) {
+        if (!is_decrypted) {
+            SET_ERROR(expected_certs.isPresent() ? RET_UAPKI_CERT_NOT_FOUND : RET_UAPKI_OTHER_RECIPIENT);
         }
+        //  The file of the envelope may be replaced with the content: it is closed before that
+        input.close();
+        DO(output.finish(jo_content));
     }
 
 cleanup:

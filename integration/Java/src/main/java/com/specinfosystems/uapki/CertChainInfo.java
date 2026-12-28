@@ -31,6 +31,9 @@ import com.google.gson.annotations.SerializedName;
 
 /**
  * Сертифікат ланцюжка перевірки підпису
+ *
+ * @param validateByCrl  статус за СВС або null
+ * @param validateByOcsp статус за OCSP або null
  */
 public record CertChainInfo(
         String subjectCertId,
@@ -43,7 +46,9 @@ public record CertChainInfo(
         boolean trusted,
         String issuerCertId,
         String statusSignature,
-        String statusValidation) {
+        String statusValidation,
+        @SerializedName("validateByCRL") ChainCrlInfo validateByCrl,
+        @SerializedName("validateByOCSP") ChainOcspInfo validateByOcsp) {
 
     public CertChainInfo {
         subjectCertId = Util.str(subjectCertId);

@@ -39,7 +39,7 @@
       "parameters": {
         "provider": "PKCS12" // Обов'язкове (ідентифікатор провайдера зі списку що повертає метод PROVIDERS)
       },
-      "skip": false
+      "expectedError": "UNSUPPORTED_CMAPI" // файлове сховище переліку носіїв не має
     },
     {
       "comment": "Отримання переліку носіїв ключів для заданого провайдера та їх властивостей",
@@ -48,7 +48,7 @@
         "provider": "PKCS12", // Опціональне, по замовчанню PKCS12
         "storage": "storage-id" // Для PKCS12-provider обов'язкове, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
       },
-      "skip": false
+      "expectedError": "UNSUPPORTED_CMAPI" // для файлового сховища - метод OPEN
     },
     {
       "comment": "Створення нового сховища ключів (OPENSSL сумісний варіант)",
@@ -69,12 +69,12 @@
       }
     },
     {
-      "comment": "Створення нового ключа за алгоритмом RSA з параметром 1024 bits",
+      "comment": "Створення нового ключа за алгоритмом RSA з параметром 3072 bits",
       "method": "CREATE_KEY",
       "parameters": {
         "mechanismId": "1.2.840.113549.1.1.1",
-        "parameterId": "1024",
-        "label": "Key-1 RSA 1024 bits"
+        "parameterId": "3072",
+        "label": "Key-1 RSA 3072 bits"
       }
     },
     {

@@ -25,8 +25,6 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-using System.Text.Json;
-
 namespace UapkiNet;
 
 public partial class Uapki
@@ -78,13 +76,6 @@ public partial class Uapki
         public bool ReturnEncodedSignerInfo { get; set; }
     }
 
-    private class ModifyCmsResponse
-    {
-        public int ErrorCode { get; set; }
-        public string? Method { get; set; }
-        public ModifyCmsResult? Result { get; set; }
-    }
-
     public class ModifyCmsResult
     {
         public int Version { get; set; }
@@ -123,21 +114,13 @@ public partial class Uapki
     /// </summary>
     public ModifyCmsResult ModifyCms(byte[] cmsBytes, AddSignature? add, ModifyCmsRemove? remove = null, ModifyCmsOptions? options = null)
     {
-        var parameters = new ModifyCmsParameters
+        return Call(Request("MODIFY_CMS", new ModifyCmsParameters
         {
             Bytes = cmsBytes,
             Add = add,
             Remove = remove,
             Options = options
-        };
-
-        string modify_cms_cmd = Request("MODIFY_CMS", parameters, jsonCtx.ModifyCmsParameters);
-
-        var ret = JsonSerializer.Deserialize(Process(modify_cms_cmd), jsonCtx.ModifyCmsResponse) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result ?? throw new UapkiException(0x2001);
+        }, jsonCtx.ModifyCmsParameters), jsonCtx.ModifyCmsResult);
     }
 
     /// <summary>

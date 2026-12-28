@@ -223,10 +223,10 @@ int trustToJson (
                 DO_JSON(json_object_set_string(jo_service, "tspId", it.tspId.c_str()));
             }
             DO_JSON(json_object_set_string(jo_service, "serviceName", it.serviceName.c_str()));
-            if (it.forESignatures) {
+            if (!it.periods.empty() && it.periods.front().forESignatures) {
                 DO_JSON(ParsonHelper::jsonObjectSetBoolean(jo_service, "forESignatures", true));
             }
-            if (it.forESeals) {
+            if (!it.periods.empty() && it.periods.front().forESeals) {
                 DO_JSON(ParsonHelper::jsonObjectSetBoolean(jo_service, "forESeals", true));
             }
             //  The status of the service in time, the current one first
@@ -304,7 +304,7 @@ int extensionsToJson (
         DO(Util::oidFromAsn1(&extn->extnID, s_extnid));
         DO_JSON(json_object_set_string(jo_extn, "extnId", s_extnid.c_str()));
 
-        if (extn->critical) {
+        if (extn->critical && *extn->critical) {
             DO_JSON(ParsonHelper::jsonObjectSetBoolean(jo_extn, "critical", true));
         }
 

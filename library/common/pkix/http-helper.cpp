@@ -25,27 +25,31 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-  #define CURL_STATICLIB
-  #include "curl/curl.h"
-#else
-  #if defined(ANDROID) || defined(__ANDROID__)
-    #include <jni.h>
-    #include <unistd.h>
-    #include "uapki-export.h"
-  #elif defined(__EMSCRIPTEN__)
-    #include <emscripten.h>
-  #endif
-#endif
-
 #include "ba-utils.h"
 #include "http-helper.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#else
+#include "http-client.h"
+#include "tcp-socket.h"
+#endif
 #include "uapkic.h"
 #include "uapki-errors.h"
 #include "uapki-ns.h"
+#include <ctype.h>
 #include <string.h>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <map>
 #include <mutex>
+#include <queue>
+#include <system_error>
+#include <thread>
+#ifdef __ANDROID__
+#include <jni.h>
+#include "uapki-export.h"
+#endif
 
 
 #define DEBUG_OUTCON(expression)
@@ -55,9 +59,11 @@
 
 
 using namespace std;
+using namespace UapkiNS;
 
 
 const char* HttpHelper::CONTENT_TYPE_APP_JSON       = "Content-Type:application/json";
+const char* HttpHelper::CONTENT_TYPE_CMP_REQUEST    = "Content-Type:application/cmp-request";
 const char* HttpHelper::CONTENT_TYPE_OCSP_REQUEST   = "Content-Type:application/ocsp-request";
 const char* HttpHelper::CONTENT_TYPE_TSP_REQUEST    = "Content-Type:application/timestamp-query";
 
@@ -79,212 +85,153 @@ struct HTTP_HELPER {
 static HTTP_HELPER http_helper;
 
 
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-//  The largest answer that is taken (the biggest CRLs are tens of megabytes): a server cannot fill the memory
-static const size_t HTTP_MAX_RESPONSE_SIZE = 256 * 1024 * 1024;
+#ifndef __EMSCRIPTEN__
+//  A request cannot be interrupted by the caller, so its time is always limited
+static const int HTTP_TIMEOUT_MS = 60000;
+static const int HTTP_SEARCH_TIMEOUT_MS = 10000;    //  a request to several servers: the slow ones are not waited for
+static const size_t HTTP_MAX_THREADS = HttpHelper::MAX_SERVERS_AT_ONCE;
+//  The answers of OCSP, TSP and CMP servers take kilobytes; only a file (a CRL) may be as large as the client allows
+static const size_t HTTP_MAX_POST_ANSWER_SIZE = 1024 * 1024;
 
-static size_t cb_curlwrite (
-        void* dataIn,
-        size_t size,
-        size_t nmemb,
-        void* userp
+//  The certificates of the servers are not checked. RFC 9846, C.5 allows it only to an application with a reason, which
+//  is here: everything the library asks for (CRL, OCSP, TSP, CMP, trusted lists) is signed and checked by itself, the
+//  same is asked over http://, and https:// is needed only because some CAs give their files no other way. Nothing
+//  secret may be sent to such a server
+static bool accept_any_server (
+        const Net::ServerProof& proof
 )
 {
-    size_t realsize = size * nmemb;
-    ByteArray* data = (ByteArray*)userp;
-    size_t old_len = ba_get_len(data);
-    uint8_t* buf;
+    (void)proof;
+    return true;
+}   //  accept_any_server
 
-    //  Returning another number than realsize stops the transfer with an error
-    if (realsize == 0) return 0;
-    if ((old_len > HTTP_MAX_RESPONSE_SIZE) || (realsize > HTTP_MAX_RESPONSE_SIZE - old_len)) return 0;
-    if (ba_change_len(data, old_len + realsize) != RET_OK) return 0;
-    buf = (uint8_t*)ba_get_buf(data);
-    if (!buf) return 0;
-    memcpy(&(buf[old_len]), dataIn, realsize);
-
-    return realsize;
-}   //  cb_curlwrite
-
-//  In-process callers (Go sessions) cannot interrupt a request: bound every transfer and never let
-//  libcurl install SIGALRM handlers in a multithreaded process
-static const long CURL_CONNECT_TIMEOUT_MS = 10000;
-static const long CURL_TOTAL_TIMEOUT_MS = 60000;
-static const long CURL_MAX_REDIRECTS = 5;
-
-static bool curl_set_url_and_proxy (
-        CURL* curl,
+static Net::HttpRequest make_request (
         const HttpHelper::Params& params,
         const string& uri
 )
 {
-    CURLcode rv_ccode = curl_easy_setopt(curl, CURLOPT_URL, uri.c_str());
-    if (rv_ccode != CURLE_OK) return false;
+    Net::HttpRequest rv;
+    rv.url = uri;
+    rv.proxyUrl = params.proxyUrl;
+    rv.proxyCredentials = params.proxyCredentials;
+    rv.headers.push_back("User-Agent: UAPKI/" UAPKI_VERSION_STRING);
+    rv.timeoutMs = HTTP_TIMEOUT_MS;
+    return rv;
+}   //  make_request
 
-    //  Only http and https are requested: a URL comes from a certificate, a CRL, a signature or a parameter
-    //  (file://, ftp://, gopher:// and the others of libcurl are not for it)
-    if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK) {
-        //  A libcurl built without TLS knows no https
-        if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http") != CURLE_OK) return false;
-    }
-
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, CURL_CONNECT_TIMEOUT_MS);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, CURL_TOTAL_TIMEOUT_MS);
-    //  Redirects are followed (a CA moves its CRLs from http:// to https://), only to http and https and not
-    //  endlessly; a POST (OCSP, TSP) stays a POST after 301/302/303
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, CURL_MAX_REDIRECTS);
-    if (curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") != CURLE_OK) {
-        //  A libcurl built without TLS knows no https: redirects within http only
-        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http");
-    }
-    curl_easy_setopt(curl, CURLOPT_POSTREDIR, (long)CURL_REDIR_POST_ALL);
-    //  https (Schannel on Windows): a revoked server certificate is refused, but revocation data that cannot be
-    //  obtained (offline, a closed network) does not fail the connection
-    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_REVOKE_BEST_EFFORT);
-
-    if (!params.proxyUrl.empty()) {
-        rv_ccode = curl_easy_setopt(curl, CURLOPT_PROXY, params.proxyUrl.c_str());
-        if (rv_ccode != CURLE_OK) return false;
-
-        curl_easy_setopt(curl, CURLOPT_PROXYAUTH, CURLAUTH_ANY);
-
-        if (!params.proxyCredentials.empty()) {
-            rv_ccode = curl_easy_setopt(curl, CURLOPT_PROXYUSERPWD, params.proxyCredentials.c_str());
-            if (rv_ccode != CURLE_OK) return false;
-        }
-    }
-
-    return true;
-}   //  curl_set_url_and_proxy
-#elif defined(ANDROID) || defined(__ANDROID__)
-struct JniHelper {
-    JNIEnv*     env;
-    time_t      sleepMs;
-    //  assigned class
-    jclass      clazz;
-    //  assigned methods
-    jmethodID   midDoGet;
-    jmethodID   midDoPost;
-    jmethodID   midIsBusy;
-    jmethodID   midGetStatusCode;
-    jmethodID   midResponseBytes;
-//    jmethodID   midGetMessage;
-//    jmethodID   midClear;
-
-public:
-    JniHelper ()
-        : env(nullptr)
-        , sleepMs(0)
-        , clazz(nullptr)
-        , midDoGet(nullptr)
-        , midDoPost(nullptr)
-        , midIsBusy(nullptr)
-        , midGetStatusCode(nullptr)
-        , midResponseBytes(nullptr)
-        //, midGetMessage(nullptr)
-        //, midClear(nullptr)
-    {}
-
-    void Init (const char* className) {
-        // if class not found to throw exception
-        clazz = env->FindClass(className);
-
-        // if method not found to throw exception
-        midDoGet = env->GetStaticMethodID(clazz, "doGet", "(Ljava/lang/String;)Z");
-        midDoPost = env->GetStaticMethodID(clazz, "doPost", "(Ljava/lang/String;Ljava/lang/String;[B)Z");
-        midIsBusy = env->GetStaticMethodID(clazz, "isBusy", "()Z");
-        midGetStatusCode = env->GetStaticMethodID(clazz, "getStatusCode", "()I");
-        midResponseBytes = env->GetStaticMethodID(clazz, "getResponseBytes", "()[B");
-//        midGetMessage = env->GetStaticMethodID(clazz, "getMessage", "()Ljava/lang/String;");
-//        midClear = env->GetStaticMethodID(clazz, "clear", "()V");
-    }
-
-    bool DoGet (const std::string& uri) const {
-        if (uri.empty()) return false;
-        jstring jUri = env->NewStringUTF(uri.c_str());
-        return env->CallStaticBooleanMethod(clazz, midDoGet, jUri);
-    }
-
-    bool DoPost (const std::string& uri, const char* contentType, const ByteArray* baBody) const {
-        if (uri.empty()) return false;
-        jstring jUri = env->NewStringUTF(uri.c_str());
-        jstring jContentType = env->NewStringUTF((contentType) ? contentType : "");
-        jsize len_body = (jsize)ba_get_len(baBody);
-        jbyteArray jBody = env->NewByteArray(len_body);
-        if ((len_body > 0) && baBody) {
-            env->SetByteArrayRegion(jBody, 0, len_body, (const jbyte*)ba_get_buf_const(baBody));
-        }
-        return env->CallStaticBooleanMethod(clazz, midDoPost, jUri, jContentType, jBody);
-    }
-
-    bool IsBusy () const {
-        return (env->CallStaticBooleanMethod(clazz, midIsBusy) == JNI_TRUE);
-    }
-
-    void Sleep () const {
-        if (sleepMs > 0) {
-            (void)usleep(sleepMs);
-        }
-    }
-
-    int StatusCode () const {
-        return env->CallStaticIntMethod(clazz, midGetStatusCode);
-    }
-
-    size_t ResponseBytes (ByteArray** baBody) const {
-        jbyteArray jba_value = (jbyteArray)env->CallStaticObjectMethod(clazz, midResponseBytes);
-        jsize len_data = env->GetArrayLength(jba_value);
-        jbyte* buf_data = env->GetByteArrayElements(jba_value, nullptr);
-        ByteArray* ba_out = ba_alloc_by_len((size_t)len_data);
-        if (ba_out && buf_data) {
-            memcpy((void* const)ba_get_buf(ba_out), buf_data, ba_get_len(ba_out));
-        }
-        *baBody = ba_out;
-        env->ReleaseByteArrayElements(jba_value, buf_data, 0);
-        return ba_get_len(ba_out);
-    }
-
-//    std::string Message () const {
-//        std::string rv_s;
-//        auto js_value = (jstring)env->CallStaticObjectMethod(clazz, midGetMessage);
-//        const char* s_message = env->GetStringUTFChars(js_value, nullptr);
-//        if (s_message) {
-//            rv_s.resize(strlen(s_message) + 1);
-//            memcpy((void* const)rv_s.data(), s_message, rv_s.size());
-//            rv_s.resize(rv_s.size() - 1);
-//        }
-//        env->ReleaseStringUTFChars(js_value, s_message);
-//        return rv_s;
-//    }
-
-//    void Clear () const {
-//        env->CallStaticVoidMethod(clazz, midClear);
-//    }
-
-};
-
-static JniHelper g_JniHelper = JniHelper();
-
-extern "C" UAPKI_EXPORT int set_jni (
-        JNIEnv* env,
-        const char* className,
-        int sleepMs,
-        void* paramPtr
+static Net::HttpRequest make_post_request (
+        const HttpHelper::Params& params,
+        const string& uri,
+        const char* contentType,
+        const uint8_t* body,
+        const size_t bodySize
 )
 {
-    (void)paramPtr;
-    if (!env) return RET_UAPKI_INVALID_PARAMETER;
+    Net::HttpRequest rv = make_request(params, uri);
+    rv.headers.push_back(contentType);
+    rv.isPost = true;
+    rv.body.assign(body, body + bodySize);
+    rv.maxBodySize = HTTP_MAX_POST_ANSWER_SIZE;
+    return rv;
+}   //  make_post_request
 
-    g_JniHelper.env = env;
-    g_JniHelper.sleepMs = (sleepMs > 0) ? (time_t)sleepMs : 0;
-    g_JniHelper.Init(className);
+static int perform_request (
+        const Net::HttpRequest& request,
+        ByteArray** baResponse
+)
+{
+    *baResponse = ba_alloc();
+    if (!*baResponse) return RET_UAPKI_GENERAL_ERROR;
 
-    return RET_OK;
+    int status = 0;
+    const Net::Error error = Net::requestHttp(request, accept_any_server, status, *baResponse);
+    DEBUG_OUTCON(printf("perform_request(url='%s'), status: %d, error: %s\n", request.url.c_str(), status, Net::errorToStr(error)));
+    if (error != Net::Error::OK) return RET_UAPKI_CONNECTION_ERROR;
+
+    return (status == 200) ? RET_OK : RET_UAPKI_HTTP_STATUS_NOT_OK;
+}   //  perform_request
+
+//  The value of a validator is kept and sent back as it is: one with a control character (a line break in a file or in a
+//  request) is taken as absent
+static string validator_value (
+        const string& value
+)
+{
+    for (const char it : value) {
+        if (((uint8_t)it < 0x20) || (it == 0x7F)) return string();
+    }
+    return value;
+}   //  validator_value
+
+//  Several servers are asked at once, each one in its own thread. The end of the search, with an accepted answer or
+//  without it, stops the requests that still work
+struct ServerSearch {
+    atomic<bool>        isStopped;
+    vector<Net::HttpRequest>
+                        requests;
+    vector<int>         results;
+    VectorBA            responses;
+
+    explicit ServerSearch (const size_t count)
+        : isStopped(false), results(count), responses(count), m_NextRequest(0)
+    {}
+    ~ServerSearch (void) {
+        isStopped = true;
+        for (auto& it : m_Threads) {
+            it.join();
+        }
+    }
+
+    bool start (void);
+    //  Waits for a request that has finished with any result
+    size_t nextFinished (void);
+
+private:
+    mutex               m_Mutex;
+    condition_variable  m_Changed;
+    size_t              m_NextRequest;
+    queue<size_t>       m_Finished;
+    vector<thread>      m_Threads;
+
+    void work (void);
+};  //  end struct ServerSearch
+
+bool ServerSearch::start (void)
+{
+    try {
+        while (m_Threads.size() < min(requests.size(), HTTP_MAX_THREADS)) {
+            m_Threads.push_back(thread(&ServerSearch::work, this));
+        }
+    }
+    catch (const system_error&) {
+        //  No more threads: those that have started ask all the servers
+    }
+    return !m_Threads.empty() || requests.empty();
 }
-#elif defined(__EMSCRIPTEN__)
-//  WASM build: libcurl is not available in the browser sandbox, so HTTP goes
+
+void ServerSearch::work (void)
+{
+    unique_lock<mutex> lock(m_Mutex);
+    while (!isStopped && (m_NextRequest < requests.size())) {
+        const size_t index = m_NextRequest++;
+        lock.unlock();
+        results[index] = perform_request(requests[index], &responses[index]);
+        lock.lock();
+        m_Finished.push(index);
+        m_Changed.notify_one();
+    }
+}
+
+size_t ServerSearch::nextFinished (void)
+{
+    unique_lock<mutex> lock(m_Mutex);
+    m_Changed.wait(lock, [this]() { return !m_Finished.empty(); });
+    const size_t rv = m_Finished.front();
+    m_Finished.pop();
+    return rv;
+}
+#else
+//  WASM build: there are no sockets in the browser sandbox, so HTTP goes
 //  through the browser's fetch(). The library expects synchronous requests -
 //  the gap is bridged by Asyncify (-sASYNCIFY, see library/wasm/CMakeLists.txt):
 //  EM_ASYNC_JS suspends the WASM stack until the fetch promise settles.
@@ -293,7 +240,9 @@ extern "C" UAPKI_EXPORT int set_jni (
 //  blocks the request and RET_UAPKI_CONNECTION_ERROR is reported.
 //  Performs one HTTP request via fetch(). Returns a malloc'ed response body
 //  (caller frees), *outLen = body size, *outStatus = HTTP status
-//  (0 = network/CORS failure).
+//  (0 = network/CORS failure, also a request longer than 60 seconds, a body
+//  greater than 256 MB or one that has no place in the memory).
+//  The cookies of the page are not sent (credentials: "omit").
 EM_ASYNC_JS(uint8_t*, em_fetch_request, (
         const char* url,
         const char* method,
@@ -306,27 +255,35 @@ EM_ASYNC_JS(uint8_t*, em_fetch_request, (
 ), {
     HEAP32[outLen >> 2] = 0;
     HEAP32[outStatus >> 2] = 0;
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 60000);
     try {
-        const opts = { method: UTF8ToString(method), headers: {} };
+        const opts = { method: UTF8ToString(method), headers: {}, credentials: "omit", signal: stop.signal };
         const contentTypeStr = UTF8ToString(contentType);
         const authorizationStr = UTF8ToString(authorization);
         if (contentTypeStr) opts.headers["Content-Type"] = contentTypeStr;
         if (authorizationStr) opts.headers["Authorization"] = authorizationStr;
         if (bodyLen > 0) opts.body = HEAPU8.slice(body, body + bodyLen);
         const resp = await fetch(UTF8ToString(url), opts);
-        HEAP32[outStatus >> 2] = resp.status;
         const buf = new Uint8Array(await resp.arrayBuffer());
-        if (buf.length === 0) return 0;
-        const ptr = _malloc(buf.length);
-        HEAPU8.set(buf, ptr);
+        if (buf.length > 256 * 1024 * 1024) return 0;
+        let ptr = 0;
+        if (buf.length > 0) {
+            ptr = _malloc(buf.length);
+            if (!ptr) return 0;
+            HEAPU8.set(buf, ptr);
+        }
         HEAP32[outLen >> 2] = buf.length;
+        HEAP32[outStatus >> 2] = resp.status;
         return ptr;
     } catch (e) {
         return 0;
+    } finally {
+        clearTimeout(timer);
     }
 });
 
-//  "Content-Type:application/json" (curl header line) -> "application/json"
+//  "Content-Type:application/json" (header line) -> "application/json"
 static string header_value (
         const char* headerLine
 )
@@ -338,6 +295,18 @@ static string header_value (
     return string(p);
 }   //  header_value
 
+//  Only a full address of http or https: a relative one would be a request to the server of the page itself
+static bool is_http_address (
+        const string& uri
+)
+{
+    string start = uri.substr(0, 8);
+    for (char& it : start) {
+        it = (char)tolower((unsigned char)it);
+    }
+    return (start.compare(0, 7, "http://") == 0) || (start == "https://");
+}   //  is_http_address
+
 static int em_http_request (
         const string& uri,
         const char* method,
@@ -348,6 +317,8 @@ static int em_http_request (
         ByteArray** baResponse
 )
 {
+    if (!is_http_address(uri)) return RET_UAPKI_CONNECTION_ERROR;
+
     int out_len = 0, out_status = 0;
     uint8_t* buf = em_fetch_request(
         uri.c_str(),
@@ -373,13 +344,32 @@ static int em_http_request (
 #endif
 
 
+#ifdef __ANDROID__
+//  The library asked servers through a Java class of the application before. Now it does it itself, the function stays
+//  for the applications that call it
+extern "C" UAPKI_EXPORT int set_jni (
+        JNIEnv* env,
+        const char* className,
+        int sleepMs,
+        void* paramPtr
+)
+{
+    (void)env;
+    (void)className;
+    (void)sleepMs;
+    (void)paramPtr;
+    return RET_OK;
+}   //  set_jni
+#endif
+
+
 int HttpHelper::init (void)
 {
     lock_guard<mutex> lock(http_helper.mtxGlobal);
 
     if (http_helper.countGlobalRefs == 0) {
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-        if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) return RET_UAPKI_GENERAL_ERROR;
+#ifndef __EMSCRIPTEN__
+        if (!Net::startSockets()) return RET_UAPKI_GENERAL_ERROR;
 #endif
     }
     http_helper.countGlobalRefs++;
@@ -416,8 +406,8 @@ void HttpHelper::deinit (void)
     http_helper.countGlobalRefs--;
     if (http_helper.countGlobalRefs == 0) {
         http_helper.defaultParams = Params();
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-        curl_global_cleanup();
+#ifndef __EMSCRIPTEN__
+        Net::stopSockets();
 #endif
     }
 }
@@ -476,58 +466,9 @@ int HttpHelper::get (
 
     int ret;
 
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-    // get a curl handle 
-    CURL* curl = nullptr;
-    if ((curl = curl_easy_init()) == nullptr) {
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    // First set the URL that is about to receive our POST. This URL can
-    // just as well be a https:// URL if that is what should receive the data.
-    if (!curl_set_url_and_proxy(curl, params, uri)) {
-        curl_easy_cleanup(curl);
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    // send all data to this function
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb_curlwrite);
-
-    *baResponse = ba_alloc();
-    // we pass our 'chunk' struct to the callback function
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, *baResponse);
-
-    // Perform the request, res will get the return code
-    CURLcode curl_code = curl_easy_perform(curl);
-    if (curl_code == CURLE_OK) {
-        long http_code = 0;
-        curl_code = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-        ret = (http_code == 200) ? RET_OK : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-    else {
-        ret = RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    // always cleanup
-    curl_easy_cleanup(curl);
-#elif defined(ANDROID) || defined(__ANDROID__)
-    if (!g_JniHelper.env) return RET_UAPKI_NOT_INITIALIZED;
-
-    if (!g_JniHelper.DoGet(uri)) return RET_UAPKI_INVALID_PARAMETER;
-
-    while (g_JniHelper.IsBusy()) {
-        g_JniHelper.Sleep();
-    }
-
-    const int http_code = g_JniHelper.StatusCode();
-    if (http_code == 200) {
-        (void)g_JniHelper.ResponseBytes(baResponse);
-        ret = (*baResponse) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
-    }
-    else {
-        ret = (http_code < 0) ? RET_UAPKI_CONNECTION_ERROR : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-#elif defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
+    ret = perform_request(make_request(params, uri), baResponse);
+#else
     DEBUG_OUTCON(printf("HttpHelper::get(uri='%s'), fetch\n", uri.c_str()));
     ret = em_http_request(
         uri,
@@ -541,6 +482,58 @@ int HttpHelper::get (
 #endif
 
     return ret;
+}
+
+int HttpHelper::getIfModified (
+        const Params& params,
+        const string& uri,
+        const size_t maxSize,
+        const int noAnswerTimeoutMs,
+        Validators& validators,
+        bool& isNotModified,
+        ByteArray** baResponse
+)
+{
+    isNotModified = false;
+    if (params.offline) {
+        return RET_UAPKI_OFFLINE_MODE;
+    }
+
+#ifndef __EMSCRIPTEN__
+    Net::HttpRequest request = make_request(params, uri);
+    request.headersTimeoutMs = noAnswerTimeoutMs;
+    request.maxBodySize = maxSize;
+    const string s_etag = validator_value(validators.etag), s_modified = validator_value(validators.lastModified);
+    if (!s_etag.empty()) {
+        request.headers.push_back("If-None-Match: " + s_etag);
+    }
+    if (!s_modified.empty()) {
+        request.headers.push_back("If-Modified-Since: " + s_modified);
+    }
+
+    *baResponse = ba_alloc();
+    if (!*baResponse) return RET_UAPKI_GENERAL_ERROR;
+
+    int status = 0;
+    Net::HttpFields fields;
+    if (Net::requestHttp(request, accept_any_server, status, *baResponse, &fields) != Net::Error::OK) return RET_UAPKI_CONNECTION_ERROR;
+
+    //  RFC 9110, 15.4.5: 304 is an answer to a conditional request only
+    isNotModified = (status == 304) && (!s_etag.empty() || !s_modified.empty());
+    if (isNotModified) return RET_OK;
+    if (status != 200) return RET_UAPKI_HTTP_STATUS_NOT_OK;
+
+    validators.etag = validator_value(fields["etag"]);
+    validators.lastModified = validator_value(fields["last-modified"]);
+    return RET_OK;
+#else
+    //  Header fields of a script make a request to another origin a preflighted one; the cache of the browser sends them itself
+    (void)noAnswerTimeoutMs;
+    validators = Validators();
+    const int ret = em_http_request(uri, "GET", string(), string(), nullptr, 0, baResponse);
+    if (ret != RET_OK) return ret;
+    return (ba_get_len(*baResponse) <= maxSize) ? RET_OK : RET_UAPKI_CONNECTION_ERROR;
+#endif
 }
 
 int HttpHelper::post (
@@ -562,75 +555,12 @@ int HttpHelper::post (
 
     int ret;
 
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-    // get a curl handle 
-    CURL* curl = nullptr;
-    if ((curl = curl_easy_init()) == nullptr) {
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    struct curl_slist* chunk = NULL;
-
-    // Add a custom header 
-    chunk = curl_slist_append(chunk, contentType);
-
-    // set our custom set of headers
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
-
-    // First set the URL that is about to receive our POST. This URL can
-    // just as well be a https:// URL if that is what should receive the data.
-    if (!curl_set_url_and_proxy(curl, params, uri)) {
-        curl_easy_cleanup(curl);
-        curl_slist_free_all(chunk);
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-
-    // Now specify the POST data
-    // binary data
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, ba_get_buf_const(baRequest));
-    // size of the POST data
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)ba_get_len(baRequest));
-
-    // send all data to this function
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb_curlwrite);
-
-    *baResponse = ba_alloc();
-    // we pass our 'chunk' struct to the callback function
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, *baResponse);
-
-    // Perform the request, res will get the return code
-    CURLcode curl_code = curl_easy_perform(curl);
-    if (curl_code == CURLE_OK) {
-        long http_code = 0;
-        curl_code = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-        ret = (http_code == 200) ? RET_OK : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-    else {
-        ret = RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    // always cleanup
-    curl_easy_cleanup(curl);
-    curl_slist_free_all(chunk);
-#elif defined(ANDROID) || defined(__ANDROID__)
-    if (!g_JniHelper.env) return RET_UAPKI_NOT_INITIALIZED;
-
-    if (!g_JniHelper.DoPost(uri, contentType, baRequest)) return RET_UAPKI_INVALID_PARAMETER;
-
-    while (g_JniHelper.IsBusy()) {
-        g_JniHelper.Sleep();
-    }
-
-    const int http_code = g_JniHelper.StatusCode();
-    if (http_code == 200) {
-        (void)g_JniHelper.ResponseBytes(baResponse);
-        ret = (*baResponse) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
-    }
-    else {
-        ret = (http_code < 0) ? RET_UAPKI_CONNECTION_ERROR : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-#elif defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
+    ret = perform_request(
+        make_post_request(params, uri, contentType, ba_get_buf_const(baRequest), ba_get_len(baRequest)),
+        baResponse
+    );
+#else
     ret = em_http_request(
         uri,
         "POST",
@@ -666,94 +596,18 @@ int HttpHelper::post (
 
     int ret;
 
-#if !defined(ANDROID) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
-    // get a curl handle 
-    CURL* curl = nullptr;
-    if ((curl = curl_easy_init()) == nullptr) {
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
+#ifndef __EMSCRIPTEN__
+    //  The server is not checked, so a password or a token may get to a stranger
+    const bool has_secret = userPwd || !authorizationBearer.empty();
+    if (has_secret && (Net::toLower(uri.substr(0, 8)) == "https://")) return RET_UAPKI_NOT_ALLOWED;
 
+    Net::HttpRequest http_request = make_post_request(params, uri, contentType, (const uint8_t*)request.data(), request.size());
     if (userPwd) {
-        curl_easy_setopt(curl, CURLOPT_USERPWD, userPwd);
+        http_request.credentials = userPwd;
     }
-
-#ifdef HTTP_HELPER_DISABLE_VERIFYSSL
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0);
-#endif
-
-    struct curl_slist* chunk = NULL;
-
-    // Add a custom header 
-    chunk = curl_slist_append(chunk, contentType);
-    if (!authorizationBearer.empty()) {
-        chunk = curl_slist_append(chunk, authorizationBearer.c_str());
-    }
-
-    // set our custom set of headers
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
-
-    // First set the URL that is about to receive our POST. This URL can
-    // just as well be a https:// URL if that is what should receive the
-    // data.
-    if (!curl_set_url_and_proxy(curl, params, uri)) {
-        curl_easy_cleanup(curl);
-        curl_slist_free_all(chunk);
-        return RET_UAPKI_CONNECTION_ERROR;
-    }
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-
-    // Now specify the POST data
-    // binary data
-    if (!request.empty()) {
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, request.c_str());
-    }
-    // size of the POST data
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)request.length());
-
-    // send all data to this function
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb_curlwrite);
-
-    *baResponse = ba_alloc();
-    // we pass our 'chunk' struct to the callback function
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, *baResponse);
-
-    // Perform the request, res will get the return code
-    CURLcode curl_code = curl_easy_perform(curl);
-    if (curl_code == CURLE_OK) {
-        long http_code = 0;
-        curl_code = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-        ret = (http_code == 200) ? RET_OK : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-    else {
-        ret = RET_UAPKI_CONNECTION_ERROR;
-    }
-
-    // always cleanup
-    curl_easy_cleanup(curl);
-    curl_slist_free_all(chunk);
-#elif defined(ANDROID) || defined(__ANDROID__)
-    (void)userPwd;
-    (void)authorizationBearer;
-    if (!g_JniHelper.env) return RET_UAPKI_NOT_INITIALIZED;
-
-    UapkiNS::SmartBA sba_request;
-    if (!sba_request.set(ba_alloc_from_str(request.c_str()))) return RET_UAPKI_GENERAL_ERROR;
-
-    if (!g_JniHelper.DoPost(uri, contentType, sba_request.get())) return RET_UAPKI_INVALID_PARAMETER;
-
-    while (g_JniHelper.IsBusy()) {
-        g_JniHelper.Sleep();
-    }
-
-    const int http_code = g_JniHelper.StatusCode();
-    if (http_code == 200) {
-        (void)g_JniHelper.ResponseBytes(baResponse);
-        ret = (*baResponse) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
-    }
-    else {
-        ret = (http_code < 0) ? RET_UAPKI_CONNECTION_ERROR : RET_UAPKI_HTTP_STATUS_NOT_OK;
-    }
-#elif defined(__EMSCRIPTEN__)
+    http_request.authorization = authorizationBearer;
+    ret = perform_request(http_request, baResponse);
+#else
     //  basic-auth (userPwd) is not supported in the browser build
     (void)userPwd;
     ret = em_http_request(
@@ -768,6 +622,43 @@ int HttpHelper::post (
 #endif
 
     return ret;
+}
+
+int HttpHelper::postToAll (
+        const Params& params,
+        const vector<string>& uris,
+        const char* contentType,
+        const ByteArray* baRequest,
+        const function<bool(const size_t, const ByteArray*)>& accept
+)
+{
+    if (params.offline) return RET_UAPKI_OFFLINE_MODE;
+
+#ifndef __EMSCRIPTEN__
+    ServerSearch search(uris.size());
+    for (const auto& it : uris) {
+        Net::HttpRequest request = make_post_request(params, it, contentType, ba_get_buf_const(baRequest), ba_get_len(baRequest));
+        request.timeoutMs = HTTP_SEARCH_TIMEOUT_MS;
+        request.stop = &search.isStopped;
+        search.requests.push_back(request);
+    }
+    if (!search.start()) return RET_UAPKI_GENERAL_ERROR;
+
+    for (size_t i = 0; i < uris.size(); i++) {
+        const size_t index = search.nextFinished();
+        if ((search.results[index] == RET_OK) && accept(index, search.responses[index])) break;
+        //  An answer that is not accepted is not kept until the end of the search
+        ba_free(search.responses[index]);
+        search.responses[index] = nullptr;
+    }
+#else
+    for (size_t i = 0; i < uris.size(); i++) {
+        SmartBA sba_response;
+        if ((post(params, uris[i], contentType, baRequest, &sba_response) == RET_OK) && accept(i, sba_response.get())) break;
+    }
+#endif
+
+    return RET_OK;
 }
 
 mutex& HttpHelper::lockUri (
@@ -785,7 +676,7 @@ vector<string> HttpHelper::randomURIs (
 {
     if (uris.size() < 2) return uris;
 
-    UapkiNS::SmartBA sba_randoms;
+    SmartBA sba_randoms;
     if (!sba_randoms.set(ba_alloc_by_len(uris.size() - 1))) return uris;
 
     if (drbg_random(sba_randoms.get()) != RET_OK) return uris;

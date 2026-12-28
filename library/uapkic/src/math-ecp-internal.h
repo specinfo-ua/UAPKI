@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -32,116 +32,45 @@
 #include <stdbool.h>
 
 #include "math-ec-point-internal.h"
-#include "math-ec-precomp-internal.h"
 #include "math-gfp-internal.h"
 
 #ifdef  __cplusplus
 extern "C" {
 #endif
 
-/** Контекст для роботи з групою точок еліптичної кривої. */
+/* Крива y^2 = x^3 + a * x + b над GF(p) */
 typedef struct EcGfpCtx_st {
-    GfpCtx *gfp;            /* Контекст поля GF(p). */
-    WordArray *a;              /* коефіцієнт еліптичної кривої a. */
-    WordArray *b;           /* коефіцієнт еліптичної кривої b. */
-    bool a_equal_minus_3;   /* Визначає, чи виконується рівність a == -3. */
-    size_t len;
+    GfpCtx *gfp;
+    WordArray *a;
+    WordArray *b;
+    WordArray *a_mont;      /* a * R mod p */
+    bool a_equal_minus_3;
+    size_t len;             /* Довжина координати в словах */
 } EcGfpCtx;
 
+/* p, a, b - однакової довжини, не більше 521 біта */
 EcGfpCtx *ecp_alloc(const WordArray *p, const WordArray *a, const WordArray *b);
+void ecp_free(EcGfpCtx *ctx);
 
-/**
- * Ініціалізує контекст еліптичної кривої.
- *
- * @param ctx контекст еліптичної кривої
- * @param p порядок скінченного простого поля
- * @param a коефіцієнт a еліптичної кривої
- * @param b коефіцієнт b еліптичної кривої
- */
-void ecp_init(EcGfpCtx *ctx, const WordArray *p, const WordArray *a, const WordArray *b);
-
-EcGfpCtx *ecp_copy_with_alloc(EcGfpCtx *ctx);
-
-/**
- * Перевіряє належність точки еліптичній кривій.
- *
- * @param ctx контекст еліптичної кривої
- * @param px x-координата точки еліптичної кривої
- * @param py y-координата точки еліптичної кривої
- *
- * @return true - точка лежить на кривій,
- *         false - точка не лежить на кривій
- */
 bool ecp_is_on_curve(const EcGfpCtx *ctx, const WordArray *px, const WordArray *py);
 
-/**
- * Множить точку еліптичної кривої на число.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param k ціле число
- * @param r результат скалярного множення
+/*
+ * Точки у функціях нижче - у координатах Якобі (x = X / Z^2, y = Y / Z^3), координати помножені на R (поле у поданні
+ * Монтгомері). Точка на нескінченності: X = Y = 0. ecp_point_load переводить афінну точку в це подання,
+ * ecp_point_store - назад, якщо Z = 1.
  */
-void ecp_mul(EcGfpCtx *ctx, const ECPoint *p, const WordArray *k, ECPoint *r);
+void ecp_point_load(const EcGfpCtx *ctx, const ECPoint *p, ECPoint *r);
+void ecp_point_store(const EcGfpCtx *ctx, ECPoint *r);
 
+/* r = 2 * r */
+void ecp_point_double(const EcGfpCtx *ctx, ECPoint *r);
 
-/**
- * Множить точку (одночасно дві точки) еліптичної кривої на число.
- *
- * Заздалегідь мають бути розраховані попередні обчислення для
- * методу гребеня або ковзного вікна для кожної точки P і Q.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param k ціле число
- * @param q точка Q
- * @param n число, на яке множиться q
- * @param r = k * P + n * Q
- */
-void ecp_dual_mul(EcGfpCtx *ctx, const ECPoint *p, const WordArray *k,
-        const ECPoint *q, const WordArray *n, ECPoint *r);
+/* r = r + (qx, qy) */
+void ecp_point_add(const EcGfpCtx *ctx, ECPoint *r, const WordArray *qx, const WordArray *qy);
 
-/**
- * Виконує попередні обчислення для віконного методу множення точки на число.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param width ширина вікна
- * @param precomp1 попередні обчислення розміром 2^(width - 2) * 2 * sizeof(p)
- *
- * @return код помилки
- */
-int ecp_calc_win_precomp(EcGfpCtx *ctx, const ECPoint *p, int width, EcPrecomp **precomp1);
-
-/**
- * Виконує попередні обчислення для методу гребеня.
- *
- * @param ctx контекст еліптичної кривої
- * @param p точка еліптичної кривої
- * @param width ширина вікна
- * @param precomp1 попередні обчислення
- *
- * @return код помилки
- */
-int ecp_calc_comb_precomp(EcGfpCtx *ctx, const ECPoint *p, int width, EcPrecomp **precomp1);
-
-/**
- * Множить точку (одночасно дві точки) еліптичної кривої на число.
- *
- * Заздалегідь мають бути розраховані попередні обчислення для
- * методу гребеня або ковзного вікна для кожної точки P і Q.
- *
- * @param ctx контекст еліптичної кривої
- * @param p_precomp попередні обчислення для точки P
- * @param m число, на яке множиться p
- * @param q_precomp попередні обчислення для точки Q
- * @param n число, на яке множиться q
- * @param r = m * P + n * Q
- */
-int ecp_dual_mul_opt(EcGfpCtx *ctx, const EcPrecomp *p_precomp, const WordArray *m,
-        const EcPrecomp *q_precomp, const WordArray *n, ECPoint *r);
-
-void ecp_free(EcGfpCtx *ctx);
+/* Приводить до Z = 1 від однієї до ECP_MAX_POINTS точок з одним оберненням у полі */
+#define ECP_MAX_POINTS 8
+void ecp_points_to_affine(const EcGfpCtx *ctx, ECPoint *const *points, size_t count);
 
 #ifdef  __cplusplus
 }

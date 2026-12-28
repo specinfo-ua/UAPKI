@@ -47,6 +47,7 @@ public record DecodedExtensionValue(
         Boolean decipherOnly,
         //  subjectKeyIdentifier and authorityKeyIdentifier
         String keyIdentifier,
+        String authorityCertSerialNumber,
         //  basic constraints
         @SerializedName("cA") Boolean ca,
         Integer pathLenConstraint,
@@ -63,5 +64,8 @@ public record DecodedExtensionValue(
         //  CA info access descriptions
         List<CaInfoAccessDescriptor> accessDescriptions,
         //  subject directory attributes
-        List<Attribute> attributes) {
+        List<Attribute> attributes,
+        @SerializedName("DRFO") String drfo,
+        @SerializedName("EDRPOU") String edrpou,
+        @SerializedName("EDDR") String eddr) {
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -28,7 +28,7 @@
 #ifndef UAPKIC_ENTROPY_INTERNAL_H
 #define UAPKIC_ENTROPY_INTERNAL_H
 
-#include "entropy.h"
+#include "byte-array.h"
 
 #ifdef  __cplusplus
 extern "C" {

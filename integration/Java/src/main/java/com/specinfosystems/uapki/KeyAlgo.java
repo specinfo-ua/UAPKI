@@ -34,6 +34,41 @@ public enum KeyAlgo {
     DSTU4145("1.2.804.2.1.1.1.1.3.1"),
     ECDSA("1.2.840.10045.2.1"),
     RSA("1.2.840.113549.1.1.1"),
+    //  ML-DSA (FIPS 204): the parameter set is a part of the algorithm, the key has no parameter
+    ML_DSA_44("2.16.840.1.101.3.4.3.17"),
+    ML_DSA_65("2.16.840.1.101.3.4.3.18"),
+    ML_DSA_87("2.16.840.1.101.3.4.3.19"),
+    //  SLH-DSA (FIPS 205): the same
+    SLH_DSA_SHA2_128S("2.16.840.1.101.3.4.3.20"),
+    SLH_DSA_SHA2_128F("2.16.840.1.101.3.4.3.21"),
+    SLH_DSA_SHA2_192S("2.16.840.1.101.3.4.3.22"),
+    SLH_DSA_SHA2_192F("2.16.840.1.101.3.4.3.23"),
+    SLH_DSA_SHA2_256S("2.16.840.1.101.3.4.3.24"),
+    SLH_DSA_SHA2_256F("2.16.840.1.101.3.4.3.25"),
+    SLH_DSA_SHAKE_128S("2.16.840.1.101.3.4.3.26"),
+    SLH_DSA_SHAKE_128F("2.16.840.1.101.3.4.3.27"),
+    SLH_DSA_SHAKE_192S("2.16.840.1.101.3.4.3.28"),
+    SLH_DSA_SHAKE_192F("2.16.840.1.101.3.4.3.29"),
+    SLH_DSA_SHAKE_256S("2.16.840.1.101.3.4.3.30"),
+    SLH_DSA_SHAKE_256F("2.16.840.1.101.3.4.3.31"),
+    //  The key of SM2 is on its own curve, KeyParameter.SM2
+    SM2("1.0.14888.3.0.14"),
+    //  EdDSA (RFC 8410), DSTU 9212 "Vershyna": signature keys, without a parameter
+    ED25519("1.3.101.112"),
+    ED448("1.3.101.113"),
+    DSTU9212_128_64("1.2.804.2.1.1.1.1.3.9.1"),
+    DSTU9212_256_128("1.2.804.2.1.1.1.1.3.9.2"),
+    DSTU9212_384_192("1.2.804.2.1.1.1.1.3.9.3"),
+    DSTU9212_512_256("1.2.804.2.1.1.1.1.3.9.4"),
+    //  X25519, X448 (RFC 8410): key agreement; ML-KEM (FIPS 203), DSTU 8961 "Skelya": key encapsulation
+    X25519("1.3.101.110"),
+    X448("1.3.101.111"),
+    ML_KEM_512("2.16.840.1.101.3.4.4.1"),
+    ML_KEM_768("2.16.840.1.101.3.4.4.2"),
+    ML_KEM_1024("2.16.840.1.101.3.4.4.3"),
+    DSTU8961_256_128("1.2.804.2.1.1.1.1.3.10.1"),
+    DSTU8961_384_192("1.2.804.2.1.1.1.1.3.10.2"),
+    DSTU8961_512_256("1.2.804.2.1.1.1.1.3.10.3"),
     UNSUPPORTED(null);
 
     private final String oid;
@@ -48,7 +83,7 @@ public enum KeyAlgo {
      */
     public String oid() {
         if (oid == null)
-            throw new UapkiException("Непідтримуваний алгоритм ключа");
+            throw new UapkiException(0x100E, "UNSUPPORTED_ALG");
         return oid;
     }
 
@@ -73,8 +108,59 @@ public enum KeyAlgo {
         switch (oid) {
             case "1.2.840.10045.2.1": return ECDSA;
             case "1.2.840.113549.1.1.1": return RSA;
+            case "2.16.840.1.101.3.4.3.17": return ML_DSA_44;
+            case "2.16.840.1.101.3.4.3.18": return ML_DSA_65;
+            case "2.16.840.1.101.3.4.3.19": return ML_DSA_87;
+            case "2.16.840.1.101.3.4.3.20": return SLH_DSA_SHA2_128S;
+            case "2.16.840.1.101.3.4.3.21": return SLH_DSA_SHA2_128F;
+            case "2.16.840.1.101.3.4.3.22": return SLH_DSA_SHA2_192S;
+            case "2.16.840.1.101.3.4.3.23": return SLH_DSA_SHA2_192F;
+            case "2.16.840.1.101.3.4.3.24": return SLH_DSA_SHA2_256S;
+            case "2.16.840.1.101.3.4.3.25": return SLH_DSA_SHA2_256F;
+            case "2.16.840.1.101.3.4.3.26": return SLH_DSA_SHAKE_128S;
+            case "2.16.840.1.101.3.4.3.27": return SLH_DSA_SHAKE_128F;
+            case "2.16.840.1.101.3.4.3.28": return SLH_DSA_SHAKE_192S;
+            case "2.16.840.1.101.3.4.3.29": return SLH_DSA_SHAKE_192F;
+            case "2.16.840.1.101.3.4.3.30": return SLH_DSA_SHAKE_256S;
+            case "2.16.840.1.101.3.4.3.31": return SLH_DSA_SHAKE_256F;
+            case "1.0.14888.3.0.14": return SM2;
+            case "1.3.101.112": return ED25519;
+            case "1.3.101.113": return ED448;
+            case "1.3.101.110": return X25519;
+            case "1.3.101.111": return X448;
+            case "1.2.804.2.1.1.1.1.3.9.1": return DSTU9212_128_64;
+            case "1.2.804.2.1.1.1.1.3.9.2": return DSTU9212_256_128;
+            case "1.2.804.2.1.1.1.1.3.9.3": return DSTU9212_384_192;
+            case "1.2.804.2.1.1.1.1.3.9.4": return DSTU9212_512_256;
+            case "2.16.840.1.101.3.4.4.1": return ML_KEM_512;
+            case "2.16.840.1.101.3.4.4.2": return ML_KEM_768;
+            case "2.16.840.1.101.3.4.4.3": return ML_KEM_1024;
+            case "1.2.804.2.1.1.1.1.3.10.1": return DSTU8961_256_128;
+            case "1.2.804.2.1.1.1.1.3.10.2": return DSTU8961_384_192;
+            case "1.2.804.2.1.1.1.1.3.10.3": return DSTU8961_512_256;
             default: return UNSUPPORTED;
         }
+    }
+
+    /**
+     * @return true для ML-DSA (усіх наборів параметрів)
+     */
+    public boolean isMlDsa() {
+        return this == ML_DSA_44 || this == ML_DSA_65 || this == ML_DSA_87;
+    }
+
+    /**
+     * @return true для SLH-DSA (усіх наборів параметрів)
+     */
+    public boolean isSlhDsa() {
+        return compareTo(SLH_DSA_SHA2_128S) >= 0 && compareTo(SLH_DSA_SHAKE_256F) <= 0;
+    }
+
+    /**
+     * @return true для ключа інкапсуляції: ML-KEM, ДСТУ 8961
+     */
+    public boolean isKem() {
+        return compareTo(ML_KEM_512) >= 0 && compareTo(DSTU8961_512_256) <= 0;
     }
 
     /**

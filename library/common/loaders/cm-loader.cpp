@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -40,29 +40,11 @@
 using namespace std;
 
 
-void* const CmLoader::STATIC_HANDLE = (void*)1;
-
-
-#ifdef __EMSCRIPTEN__
-//  WASM build has no dynamic loading - the cm-pkcs12 provider is linked
-//  statically and its exported API is referenced directly.
-extern "C" {
-  CM_ERROR provider_info (CM_JSON_PCHAR* providerInfo);
-  CM_ERROR provider_init (CM_JSON_PCHAR providerParams);
-  CM_ERROR provider_deinit (void);
-  CM_ERROR provider_open (const char* uri, uint32_t mode, const CM_JSON_PCHAR openParams, CM_SESSION_API** session);
-  CM_ERROR provider_close (CM_SESSION_API* session);
-  void block_free (void* ptr);
-  void bytearray_free (CM_BYTEARRAY* ba);
-}   //  extern "C"
-
-#endif
-
-
 CmLoader::CmLoader (void)
 {
     DEBUG_OUTCON(puts("CmLoader::CmLoader"));
     memset(&m_Api, 0, sizeof(CM_PROVIDER_API));
+    m_IsStatic = false;
 }
 
 CmLoader::~CmLoader (void)
@@ -94,17 +76,27 @@ bool CmLoader::load (
     DEBUG_OUTCON(printf("CmLoader.load(), m_Api.hlib: %p\n", m_Api.hlib));
 
     if (isLoaded()) {
-        m_Api.info              = (cm_provider_info_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_info");          //  required API
-        m_Api.init              = (cm_provider_init_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_init");          //  required API
-        m_Api.deinit            = (cm_provider_deinit_f)        DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_deinit");        //  required API
-        m_Api.list_storages     = (cm_provider_list_storages_f) DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_list_storages"); //  optional API
-        m_Api.storage_info      = (cm_provider_storage_info_f)  DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_storage_info");  //  optional API
-        m_Api.open              = (cm_provider_open_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_open");          //  required API
-        m_Api.close             = (cm_provider_close_f)         DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_close");         //  required API
-        m_Api.format            = (cm_provider_format_f)        DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_format");        //  optional API
-        m_Api.block_free        = (cm_block_free_f)             DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "block_free");             //  required API
-        m_Api.bytearray_free    = (cm_bytearray_free_f)         DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "bytearray_free");         //  required API
-        DEBUG_OUTCON(printf("CmLoader.load(), m_Api.info: %p\n", m_Api.info));
+        const cm_provider_api_f entry = (cm_provider_api_f)DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, CM_PROVIDER_API_ENTRY);
+        const CM_PROVIDER_API* api = entry ? entry() : nullptr;
+        if (api) {
+            //  The provider gives its table itself
+            void* const hlib = m_Api.hlib;
+            m_Api = *api;
+            m_Api.hlib = hlib;
+        }
+        else {
+            //  A provider without the entry: its functions are found by their names
+            m_Api.info              = (cm_provider_info_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_info");          //  required API
+            m_Api.init              = (cm_provider_init_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_init");          //  required API
+            m_Api.deinit            = (cm_provider_deinit_f)        DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_deinit");        //  required API
+            m_Api.list_storages     = (cm_provider_list_storages_f) DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_list_storages"); //  optional API
+            m_Api.storage_info      = (cm_provider_storage_info_f)  DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_storage_info");  //  optional API
+            m_Api.open              = (cm_provider_open_f)          DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_open");          //  required API
+            m_Api.close             = (cm_provider_close_f)         DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_close");         //  required API
+            m_Api.format            = (cm_provider_format_f)        DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "provider_format");        //  optional API
+            m_Api.block_free        = (cm_block_free_f)             DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "block_free");             //  required API
+            m_Api.bytearray_free    = (cm_bytearray_free_f)         DL_GET_PROC_ADDRESS((HANDLE_DLIB)m_Api.hlib, "bytearray_free");         //  required API
+        }
 
         ok = (m_Api.info && m_Api.init && m_Api.deinit && m_Api.open && m_Api.close
             && m_Api.block_free && m_Api.bytearray_free);
@@ -117,41 +109,27 @@ bool CmLoader::load (
     return ok;
 
 #else
+    //  No dynamic loading in WASM: the providers are the ones built into the library uapki
     (void)libName;
     (void)dir;
-    const CM_STATIC_PROVIDER_FUNCS funcs = {
-        provider_info, provider_init, provider_deinit,
-        nullptr, nullptr,
-        (cm_provider_open_f)provider_open, provider_close,
-        block_free, bytearray_free
-    };
-    return loadStatic(funcs);
+    return false;
 #endif
 }
 
 bool CmLoader::loadStatic (
-        const CM_STATIC_PROVIDER_FUNCS& funcs
+        const CM_PROVIDER_API* api
 )
 {
     unload();
 
-    const bool ok = (funcs.info && funcs.init && funcs.deinit && funcs.open && funcs.close
-        && funcs.block_free && funcs.bytearray_free);
+    const bool ok = (api && api->info && api->init && api->deinit && api->open && api->close
+        && api->block_free && api->bytearray_free);
     DEBUG_OUTCON(printf("CmLoader.loadStatic(), ok: %d\n", ok));
     if (!ok) return false;
 
-    memset(&m_Api, 0, sizeof(CM_PROVIDER_API));
-    m_Api.hlib           = STATIC_HANDLE;
-    m_Api.info           = funcs.info;
-    m_Api.init           = funcs.init;
-    m_Api.deinit         = funcs.deinit;
-    m_Api.list_storages  = funcs.list_storages;
-    m_Api.storage_info   = funcs.storage_info;
-    m_Api.open           = funcs.open;
-    m_Api.close          = funcs.close;
-    m_Api.format         = nullptr;
-    m_Api.block_free     = funcs.block_free;
-    m_Api.bytearray_free = funcs.bytearray_free;
+    m_Api = *api;
+    m_Api.hlib = (void*)api;
+    m_IsStatic = true;
     return true;
 }
 
@@ -162,6 +140,7 @@ void CmLoader::unload (void)
             DL_FREE_LIBRARY(m_Api.hlib);
         }
         memset(&m_Api, 0, sizeof(CM_PROVIDER_API));
+        m_IsStatic = false;
     }
 }
 

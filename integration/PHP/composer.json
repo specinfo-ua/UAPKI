@@ -1,0 +1,22 @@
+{
+    "name": "specinfosystems/uapki",
+    "description": "Electronic signatures (CAdES, XAdES, CMS), encryption and certificates with Ukrainian and international algorithms",
+    "keywords": ["signature", "cades", "xades", "cms", "pki", "certificate", "dstu", "post-quantum"],
+    "type": "library",
+    "license": "BSD-2-Clause",
+    "homepage": "https://github.com/specinfo-ua/UAPKI",
+    "require": {
+        "php": "^8.3",
+        "ext-ffi": "*",
+        "ext-json": "*"
+    },
+    "autoload": {
+        "psr-4": { "Uapki\\": "src/" }
+    },
+    "autoload-dev": {
+        "psr-4": { "Uapki\\Tests\\": "tests/" }
+    },
+    "archive": {
+        "exclude": ["/tests"]
+    }
+}

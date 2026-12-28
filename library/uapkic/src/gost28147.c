@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -31,7 +31,8 @@
 #include <string.h>
 #include <stdbool.h>
 
-#include "gost28147.h"
+#include "gost28147-internal.h"
+#include "self-test-internal.h"
 #include "drbg.h"
 #include "byte-array-internal.h"
 #include "byte-utils-internal.h"
@@ -57,7 +58,6 @@ typedef struct Gost28147CtrCtx_st {
 typedef struct Gost28147CfbCtx_st {
     size_t offset;
     uint8_t gamma[8];
-    uint8_t feed[8];
 } Gost28147CfbCtx;
 
 typedef struct Gost28147MacCtx_st {
@@ -68,7 +68,6 @@ typedef struct Gost28147MacCtx_st {
 struct Gost28147Ctx_st {
     Gost28147Mode mode_id;
     bool inited;
-    ByteArray *sbox128;
     uint32_t sbox[1024];
     uint32_t key[KEY_LEN / UINT32_LEN];
 
@@ -297,13 +296,14 @@ static const uint8_t MAC_KEY_ORDER[16] = {
 };
 
 #define SBOX_TRANSFORM(sbox0, sbox1, sbox2, sbox3, x) (sbox0[(x) & 0xff] | sbox1[((x) >> 8) & 0xff] | sbox2[((x) >> 16) & 0xff] | sbox3[((x) >> 24) & 0xff])
-#define FAST_XOR4N(_a, _b, _len, _c)                                                     \
-        {                                                                                \
-            int _i;                                                                      \
-            for (_i = ((_len) >> 2) - 1; _i >= 0; _i--) {                                \
-                ((uint32_t *)_c)[_i] = ((uint32_t *)_a)[_i] ^ ((uint32_t *)_b)[_i];      \
-            }                                                                            \
-        }
+static void xor_bytes(uint8_t *x, const uint8_t *a, const uint8_t *b, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        x[i] = a[i] ^ b[i];
+    }
+}
 
 #define C1 0x01010101
 #define C2 0x01010104
@@ -470,196 +470,82 @@ static __inline void ctr_next_feed(uint32_t *feed)
 }
 
 /*Використовується в ДСТУ 4145 і ГОСТ 28147.*/
-int  gost28147_ecb_core(Gost28147Ctx *ctx, const uint8_t *src, size_t len, bool is_encrypt, uint8_t *dst)
+/* Проста заміна; len кратне 8. Три блоки обробляються разом. */
+static void gost28147_ecb_core(Gost28147Ctx *ctx, const uint8_t *src, size_t len, bool is_encrypt, uint8_t *dst)
 {
-    uint32_t block24[6] = {0};
-    int part_block24_len;
-    size_t i;
-    int ret = RET_OK;
+    uint32_t blocks[6] = {0};
+    size_t off, part_len;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    /* Шифруємо фрагментами по 24 байти. */
-    for (i = len / 24; i > 0; i--) {
-        DO(uint8_to_uint32(src, 24, block24, 6));
-        base_cycle24(block24, ctx->key, is_encrypt ? ENCRYPT_KEY_ORDER : DECRYPT_KEY_ORDER, ctx->sbox);
-        DO(uint32_to_uint8(block24, 6, dst, 24));
-        src += 24;
-        dst += 24;
+    for (off = 0; off < len; off += part_len) {
+        part_len = (len - off < sizeof(blocks)) ? len - off : sizeof(blocks);
+        uint8_to_uint32(&src[off], part_len, blocks, part_len / 4);
+        base_cycle24(blocks, ctx->key, is_encrypt ? ENCRYPT_KEY_ORDER : DECRYPT_KEY_ORDER, ctx->sbox);
+        uint32_to_uint8(blocks, part_len / 4, &dst[off], part_len);
     }
-
-    /* Шифруємо решту 8 або 16 байт. */
-    part_block24_len = len % 24;
-
-    if (part_block24_len != 0) {
-        DO(uint8_to_uint32(src, part_block24_len, block24, part_block24_len / 4));
-        base_cycle24(block24, ctx->key, is_encrypt ? ENCRYPT_KEY_ORDER : DECRYPT_KEY_ORDER, ctx->sbox);
-        DO(uint32_to_uint8(block24, part_block24_len / 4, dst, part_block24_len));
-    }
-
-cleanup:
-    return ret;
 }
 
-static int gost28147_ctr_crypt(Gost28147Ctx *ctx, const uint8_t *src, uint8_t *dst, size_t len)
+/* Гамування. Гама виробляється одразу по три блоки, її залишок йде на дані наступного виклику. */
+static void gost28147_ctr_crypt(Gost28147Ctx *ctx, const uint8_t *src, uint8_t *dst, size_t len)
 {
-    Gost28147CtrCtx *ctr_ctx = &ctx->mode.ctr;
-    size_t ctx_off = ctr_ctx->offset;
-    size_t data_off = 0;
-    uint32_t feed[6];
-    int ret = RET_OK;
+    Gost28147CtrCtx *ctr = &ctx->mode.ctr;
+    uint32_t gamma[6];
+    size_t off, part_len;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    /* Якщо залишилася невикористана частина гами. */
-    if (ctx_off != 0) {
-        while (ctx_off < 24 && data_off < len) {
-            dst[data_off] = src[data_off] ^ ctr_ctx->gamma[ctx_off++];
-            data_off++;
+    for (off = 0; off < len; off += part_len) {
+        if (ctr->offset == sizeof(ctr->gamma)) {
+            ctr_next_feed(ctr->feed);
+            memcpy(gamma, ctr->feed, sizeof(gamma));
+            base_cycle24(gamma, ctx->key, ENCRYPT_KEY_ORDER, ctx->sbox);
+            uint32_to_uint8(gamma, 6, ctr->gamma, sizeof(ctr->gamma));
+            ctr->offset = 0;
         }
-
-        if (ctx_off == 24) {
-            ctr_next_feed(ctr_ctx->feed);
-            memcpy(feed, ctr_ctx->feed, 24);
-            base_cycle24(feed, ctx->key, ENCRYPT_KEY_ORDER, ctx->sbox);
-            DO(uint32_to_uint8(feed, 6, ctr_ctx->gamma, 24));
-            ctx_off = 0;
+        part_len = sizeof(ctr->gamma) - ctr->offset;
+        if (part_len > len - off) {
+            part_len = len - off;
         }
+        xor_bytes(&dst[off], &src[off], &ctr->gamma[ctr->offset], part_len);
+        ctr->offset += part_len;
     }
-
-    if (data_off < len) {
-        /* Шифрування блоками по 24 байти. */
-        for (; data_off + 24 <= len; data_off += 24) {
-            FAST_XOR4N(&src[data_off], ctr_ctx->gamma, 24, &dst[data_off]);
-            ctr_next_feed(ctr_ctx->feed);
-            memcpy(feed, ctr_ctx->feed, 24);
-            base_cycle24(feed, ctx->key, ENCRYPT_KEY_ORDER, ctx->sbox);
-            DO(uint32_to_uint8(feed, 6, ctr_ctx->gamma, 24));
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < len; data_off++) {
-            dst[data_off] = src[data_off] ^ ctr_ctx->gamma[ctx_off++];
-        }
-    }
-
-    ctr_ctx->offset = ctx_off;
-
-cleanup:
-
-    return ret;
 }
 
-static int gost28147_cfb_core(Gost28147Ctx *ctx, const uint8_t *src, size_t len, bool is_encrypt, uint8_t *dst)
+/* Гамування зі зворотним зв'язком: прочитані байти гами замінюються шифротекстом і дають наступну гаму. */
+static void gost28147_cfb_core(Gost28147Ctx *ctx, const uint8_t *src, size_t len, bool is_encrypt, uint8_t *dst)
 {
-    Gost28147CfbCtx *cfb_ctx = &ctx->mode.cfb;
-    uint8_t *gamma = cfb_ctx->gamma;
-    uint8_t *feed = cfb_ctx->feed;
-    size_t ctx_off = cfb_ctx->offset;
-    size_t data_off = 0;
-    uint32_t gamma32[2] = {0, 0};
-    int ret = RET_OK;
+    Gost28147CfbCtx *cfb = &ctx->mode.cfb;
+    const uint8_t *cipher = is_encrypt ? dst : src;
+    uint32_t gamma[2];
+    size_t off, part_len;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    if (is_encrypt) {
-        /* Використання залишку гами. */
-        if (ctx_off != 0) {
-            while (ctx_off < 8 && data_off < len) {
-                dst[data_off] = src[data_off] ^ gamma[ctx_off];
-                feed[ctx_off++] = dst[data_off++];
-            }
-
-            if (ctx_off == 8) {
-                DO(uint8_to_uint32(feed, 8, gamma32, 2));
-                base_cycle8(gamma32, ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
-                DO(uint32_to_uint8(gamma32, 2, gamma, 8));
-                ctx_off = 0;
-            }
+    for (off = 0; off < len; off += part_len) {
+        if (cfb->offset == sizeof(cfb->gamma)) {
+            uint8_to_uint32(cfb->gamma, sizeof(cfb->gamma), gamma, 2);
+            base_cycle8(gamma, ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
+            uint32_to_uint8(gamma, 2, cfb->gamma, sizeof(cfb->gamma));
+            cfb->offset = 0;
         }
-
-        if (data_off < len) {
-            /* Шифрування блоками по 8 байт. */
-            for (; data_off + 8 <= len; data_off += 8) {
-                FAST_XOR4N(&src[data_off], gamma, 8, &dst[data_off]);
-                memcpy(feed, &dst[data_off], 8);
-
-                DO(uint8_to_uint32(feed, 8, gamma32, 2));
-                base_cycle8(gamma32, ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
-                DO(uint32_to_uint8(gamma32, 2, gamma, 8));
-            }
-            /* Шифрування останнього неповного блока. */
-            for (; data_off < len; data_off++) {
-                dst[data_off] = src[data_off] ^ gamma[ctx_off];
-                feed[ctx_off++] = dst[data_off];
-            }
+        part_len = sizeof(cfb->gamma) - cfb->offset;
+        if (part_len > len - off) {
+            part_len = len - off;
         }
-    } else {
-        /* Використання залишку гами. */
-        if (ctx_off != 0) {
-            while (ctx_off < 8 && data_off < len) {
-                feed[ctx_off] = src[data_off];
-                dst[data_off] = src[data_off] ^ gamma[ctx_off++];
-                data_off++;
-            }
-
-            if (ctx_off == 8) {
-                DO(uint8_to_uint32(feed, 8, gamma32, 2));
-                base_cycle8(gamma32, ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
-                DO(uint32_to_uint8(gamma32, 2, gamma, 8));
-
-                ctx_off = 0;
-            }
-        }
-
-        if (data_off < len) {
-            /* Розшифрування блоками по 8 байт. */
-            for (; data_off + 8 <= len; data_off += 8) {
-                memcpy(feed, &src[data_off], 8);
-                FAST_XOR4N(&src[data_off], gamma, 8, &dst[data_off]);
-
-                DO(uint8_to_uint32(feed, 8, gamma32, 2));
-                base_cycle8(gamma32, ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
-                DO(uint32_to_uint8(gamma32, 2, gamma, 8));
-            }
-
-            /* Розшифрування останнього неповного блока. */
-            for (; data_off < len; data_off++) {
-                feed[ctx_off] = src[data_off];
-                dst[data_off] = src[data_off] ^ gamma[ctx_off++];
-            }
-        }
+        xor_bytes(&dst[off], &src[off], &cfb->gamma[cfb->offset], part_len);
+        memcpy(&cfb->gamma[cfb->offset], &cipher[off], part_len);
+        cfb->offset += part_len;
     }
-
-    cfb_ctx->offset = ctx_off;
-
-cleanup:
-
-    return ret;
 }
 
-static Gost28147Ctx *gost28147_alloc_user_sbox_core(const uint8_t *sbox, size_t sbox_len)
+static Gost28147Ctx *gost28147_alloc_core(const uint8_t *sbox)
 {
     Gost28147Ctx *ctx = NULL;
     int i;
     int ret = RET_OK;
 
-    CHECK_PARAM(sbox != NULL);
-    CHECK_PARAM(sbox_len == SBOX_LEN);
-
-    CALLOC_CHECKED(ctx, sizeof (Gost28147Ctx));
+    CALLOC_CHECKED(ctx, sizeof(Gost28147Ctx));
 
     for (i = 0; i < 256; i++) {
         ctx->sbox[i] = sbox[16 + (i >> 4)] << 4 | sbox[i & 0xf];
         ctx->sbox[256 + i] = (sbox[48 + (i >> 4)] << 4 | sbox[32 + (i & 0xf)]) << 8;
         ctx->sbox[512 + i] = (sbox[80 + (i >> 4)] << 4 | sbox[64 + (i & 0xf)]) << 16;
-        ctx->sbox[768 + i] = (sbox[112 + (i >> 4)] << 4 | sbox[96 + (i & 0xf)]) << 24;
+        ctx->sbox[768 + i] = (uint32_t)(sbox[112 + (i >> 4)] << 4 | sbox[96 + (i & 0xf)]) << 24;
 
         ctx->sbox[i] = (ctx->sbox[i] << 11) | (ctx->sbox[i] >> 21);
         ctx->sbox[256 + i] = (ctx->sbox[256 + i] << 11) | (ctx->sbox[256 + i] >> 21);
@@ -667,22 +553,17 @@ static Gost28147Ctx *gost28147_alloc_user_sbox_core(const uint8_t *sbox, size_t 
         ctx->sbox[768 + i] = (ctx->sbox[768 + i] << 11) | (ctx->sbox[768 + i] >> 21);
     }
 
-    CHECK_NOT_NULL(ctx->sbox128 = ba_alloc_from_uint8(sbox, sbox_len));
-
-    ctx->inited = false;
-
 cleanup:
-
-    if (ret != RET_OK) {
-        gost28147_free(ctx);
-        ctx = NULL;
-    }
 
     return ctx;
 }
 
 Gost28147Ctx *gost28147_alloc(Gost28147SboxId sbox_id)
 {
+    if (self_test_require(SELF_TEST_ID_GOST28147) != RET_OK) {
+        return NULL;
+    }
+
     Gost28147Ctx *ctx = NULL;
     int ret = RET_OK;
     const uint8_t *sbox = NULL;
@@ -747,7 +628,7 @@ Gost28147Ctx *gost28147_alloc(Gost28147SboxId sbox_id)
         SET_ERROR(RET_INVALID_PARAM);
     }
 
-    CHECK_NOT_NULL(ctx = gost28147_alloc_user_sbox_core(sbox, SBOX_LEN));
+    CHECK_NOT_NULL(ctx = gost28147_alloc_core(sbox));
 
 cleanup:
 
@@ -756,14 +637,21 @@ cleanup:
 
 Gost28147Ctx *gost28147_alloc_user_sbox(const ByteArray *sbox)
 {
-    uint8_t buf[SBOX_LEN];
+    if (self_test_require(SELF_TEST_ID_GOST28147) != RET_OK) {
+        return NULL;
+    }
+
     Gost28147Ctx *ctx = NULL;
+    size_t i;
     int ret = RET_OK;
 
     CHECK_PARAM(sbox != NULL);
+    CHECK_PARAM(sbox->len == SBOX_LEN);
+    for (i = 0; i < SBOX_LEN; i++) {
+        CHECK_PARAM(sbox->buf[i] <= 0xf);
+    }
 
-    DO(ba_to_uint8(sbox, buf, SBOX_LEN));
-    CHECK_NOT_NULL(ctx = gost28147_alloc_user_sbox_core(buf, SBOX_LEN));
+    CHECK_NOT_NULL(ctx = gost28147_alloc_core(sbox->buf));
 
 cleanup:
 
@@ -779,7 +667,6 @@ Gost28147Ctx *gost28147_copy_with_alloc(const Gost28147Ctx *ctx)
 
     CALLOC_CHECKED(out, sizeof(Gost28147Ctx));
     memcpy(out, ctx, sizeof(Gost28147Ctx));
-    CHECK_NOT_NULL(out->sbox128 = ba_copy_with_alloc(ctx->sbox128, 0, 0));
 
 cleanup:
 
@@ -789,43 +676,6 @@ cleanup:
     }
 
     return out;
-}
-
-int gost28147_get_ext_sbox(const Gost28147Ctx *ctx, ByteArray **sbox)
-{
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(sbox != NULL);
-
-    CHECK_NOT_NULL(*sbox = ba_alloc_from_uint8(ctx->sbox128->buf, ctx->sbox128->len));
-
-cleanup:
-
-    return ret;
-}
-
-int gost28147_get_compress_sbox(const Gost28147Ctx *ctx, ByteArray **sbox)
-{
-    int i, j, ret = RET_OK;
-    uint8_t compress_sbox[64];
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(sbox != NULL);
-
-    memset(compress_sbox, 0, sizeof(compress_sbox));
-
-    for (i = 0; i < 8; i++) {
-        for (j = 0; j < 16; j++) {
-            compress_sbox[(i << 3) + (j >> 1)] |= ((ctx->sbox128->buf[16 * i + j] << ((~j & 1) << 2)));
-        }
-    }
-
-    CHECK_NOT_NULL(*sbox = ba_alloc_from_uint8(compress_sbox, sizeof(compress_sbox)));
-
-cleanup:
-
-    return ret;
 }
 
 int gost28147_generate_key(ByteArray **key)
@@ -852,7 +702,7 @@ int gost28147_init_ecb(Gost28147Ctx *ctx, const ByteArray *key)
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
-    CHECK_PARAM(ba_get_len(key) == KEY_LEN);
+    CHECK_PARAM(key->len == KEY_LEN);
 
     ctx->mode_id = GOST28147_MODE_ECB;
     DO(ba_to_uint32(key, ctx->key, KEY_LEN / UINT32_LEN));
@@ -865,20 +715,19 @@ cleanup:
 
 int gost28147_init_ctr(Gost28147Ctx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    Gost28147CtrCtx *ctr_ctx = &ctx->mode.ctr;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
-    CHECK_PARAM(iv != NULL);
     CHECK_PARAM(key->len == KEY_LEN);
+    CHECK_PARAM(iv != NULL);
     CHECK_PARAM(iv->len == IV_LEN);
 
     ctx->mode_id = GOST28147_MODE_CTR;
     DO(ba_to_uint32(key, ctx->key, KEY_LEN / UINT32_LEN));
-    DO(uint8_to_uint32(ba_get_buf_const(iv), IV_LEN, &ctr_ctx->feed[4], 2));
-    base_cycle8(&ctr_ctx->feed[4], ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
-    ctr_ctx->offset = 24;
+    DO(uint8_to_uint32(iv->buf, IV_LEN, &ctx->mode.ctr.feed[4], 2));
+    base_cycle8(&ctx->mode.ctr.feed[4], ctx->key, ENCRYPT_KEY_ORDER, 32, ctx->sbox);
+    ctx->mode.ctr.offset = sizeof(ctx->mode.ctr.gamma);
     ctx->inited = true;
 
 cleanup:
@@ -888,19 +737,18 @@ cleanup:
 
 int gost28147_init_cfb(Gost28147Ctx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    Gost28147CfbCtx *cfb_ctx = &ctx->mode.cfb;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
-    CHECK_PARAM(iv != NULL);
     CHECK_PARAM(key->len == KEY_LEN);
+    CHECK_PARAM(iv != NULL);
     CHECK_PARAM(iv->len == IV_LEN);
 
     ctx->mode_id = GOST28147_MODE_CFB;
     DO(ba_to_uint32(key, ctx->key, KEY_LEN / UINT32_LEN));
-    DO(ba_to_uint8(iv, cfb_ctx->feed, IV_LEN));
-    cfb_ctx->offset = 8;
+    memcpy(ctx->mode.cfb.gamma, iv->buf, IV_LEN);
+    ctx->mode.cfb.offset = sizeof(ctx->mode.cfb.gamma);
     ctx->inited = true;
 
 cleanup:
@@ -910,7 +758,6 @@ cleanup:
 
 int gost28147_init_mac(Gost28147Ctx *ctx, const ByteArray *key)
 {
-    Gost28147MacCtx *mac_ctx = &ctx->mode.mac;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
@@ -919,9 +766,42 @@ int gost28147_init_mac(Gost28147Ctx *ctx, const ByteArray *key)
 
     ctx->mode_id = GOST28147_MODE_MAC;
     DO(ba_to_uint32(key, ctx->key, KEY_LEN / UINT32_LEN));
-    memset(mac_ctx->mac, 0, 8);
-    mac_ctx->offset = 0;
+    memset(&ctx->mode.mac, 0, sizeof(ctx->mode.mac));
     ctx->inited = true;
+
+cleanup:
+
+    return ret;
+}
+
+static int crypt(Gost28147Ctx *ctx, const ByteArray *in, bool is_encrypt, ByteArray **out)
+{
+    ByteArray *data = NULL;
+    int ret = RET_OK;
+
+    CHECK_PARAM(ctx != NULL);
+    CHECK_PARAM(in != NULL);
+    CHECK_PARAM(out != NULL);
+
+    if (!ctx->inited) {
+        SET_ERROR(RET_CONTEXT_NOT_READY);
+    }
+    if (ctx->mode_id == GOST28147_MODE_MAC) {
+        SET_ERROR(RET_INVALID_CTX_MODE);
+    }
+    CHECK_PARAM(ctx->mode_id != GOST28147_MODE_ECB || in->len % 8 == 0);
+
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+
+    if (ctx->mode_id == GOST28147_MODE_ECB) {
+        gost28147_ecb_core(ctx, in->buf, in->len, is_encrypt, data->buf);
+    } else if (ctx->mode_id == GOST28147_MODE_CTR) {
+        gost28147_ctr_crypt(ctx, in->buf, data->buf, in->len);
+    } else {
+        gost28147_cfb_core(ctx, in->buf, in->len, is_encrypt, data->buf);
+    }
+
+    *out = data;
 
 cleanup:
 
@@ -930,150 +810,51 @@ cleanup:
 
 int gost28147_encrypt(Gost28147Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    size_t len;
-    uint8_t *out_buf = NULL;
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(in != NULL);
-    CHECK_PARAM(out != NULL);
-
-    len = in->len;
-
-    if (!ctx->inited) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
-
-    switch (ctx->mode_id) {
-    case GOST28147_MODE_ECB:
-        CHECK_PARAM((len & 0x7) == 0);
-
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_ecb_core(ctx, ba_get_buf_const(in), len, true, out_buf));
-        break;
-    case GOST28147_MODE_CTR:
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_ctr_crypt(ctx, ba_get_buf_const(in), out_buf, len));
-        break;
-    case GOST28147_MODE_CFB:
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_cfb_core(ctx, ba_get_buf_const(in), len, true, out_buf));
-        break;
-    case GOST28147_MODE_MAC:
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-    }
-
-    CHECK_NOT_NULL(*out = ba_alloc());
-    (*out)->buf = out_buf;
-    (*out)->len = len;
-    out_buf = NULL;
-
-cleanup:
-    free(out_buf);
-    return ret;
+    return crypt(ctx, in, true, out);
 }
 
 int gost28147_decrypt(Gost28147Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    size_t len;
-    uint8_t *out_buf = NULL;
-    int ret = RET_OK;
+    return crypt(ctx, in, false, out);
+}
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(in != NULL);
-    CHECK_PARAM(out != NULL);
+/* 16 циклів простої заміни над накопиченим блоком. */
+static void mac_transform(Gost28147Ctx *ctx)
+{
+    Gost28147MacCtx *mac = &ctx->mode.mac;
+    uint32_t block[2];
 
-    len = ba_get_len(in);
-
-    if (!ctx->inited) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
-
-    switch (ctx->mode_id) {
-    case GOST28147_MODE_ECB:
-        CHECK_PARAM((len & 0x7) == 0);
-
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_ecb_core(ctx, ba_get_buf_const(in), len, false, out_buf));
-        break;
-    case GOST28147_MODE_CTR:
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_ctr_crypt(ctx, ba_get_buf_const(in), out_buf, len));
-        break;
-    case GOST28147_MODE_CFB:
-        MALLOC_CHECKED(out_buf, len);
-        DO(gost28147_cfb_core(ctx, ba_get_buf_const(in), len, false, out_buf));
-        break;
-    case GOST28147_MODE_MAC:
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-    }
-
-    CHECK_NOT_NULL(*out = ba_alloc());
-    (*out)->buf = out_buf;
-    (*out)->len = len;
-    out_buf = NULL;
-
-cleanup:
-    free(out_buf);
-    return ret;
+    uint8_to_uint32(mac->mac, sizeof(mac->mac), block, 2);
+    base_cycle8(block, ctx->key, MAC_KEY_ORDER, 16, ctx->sbox);
+    uint32_to_uint8(block, 2, mac->mac, sizeof(mac->mac));
+    mac->offset = 0;
 }
 
 int gost28147_update_mac(Gost28147Ctx *ctx, const ByteArray *in)
 {
-    const uint8_t *src;
-    size_t len;
-    uint32_t mac32[2];
-    Gost28147MacCtx *mac_ctx = NULL;
-    size_t ctx_off;
-    size_t data_off = 0;
+    Gost28147MacCtx *mac;
+    size_t off, part_len;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(in != NULL);
 
-    len = ba_get_len(in);
-
-    if (ctx->mode_id != GOST28147_MODE_MAC) {
+    if (!ctx->inited || ctx->mode_id != GOST28147_MODE_MAC) {
         SET_ERROR(RET_INVALID_CTX_MODE);
     }
 
-    if (!ctx->inited) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
-
-    mac_ctx = &ctx->mode.mac;
-    ctx_off = mac_ctx->offset;
-    src = ba_get_buf_const(in);
-
-    if (ctx_off != 0) {
-        while (ctx_off < 8 && data_off < len) {
-            mac_ctx->mac[ctx_off++] ^= src[data_off++];
+    mac = &ctx->mode.mac;
+    for (off = 0; off < in->len; off += part_len) {
+        part_len = sizeof(mac->mac) - mac->offset;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
         }
-
-        if (ctx_off == 8) {
-            DO(uint8_to_uint32(mac_ctx->mac, 8, mac32, 2));
-            base_cycle8(mac32, ctx->key, MAC_KEY_ORDER, 16, ctx->sbox);
-            DO(uint32_to_uint8(mac32, 2, mac_ctx->mac, 8));
-            ctx_off = 0;
+        xor_bytes(&mac->mac[mac->offset], &mac->mac[mac->offset], &in->buf[off], part_len);
+        mac->offset += part_len;
+        if (mac->offset == sizeof(mac->mac)) {
+            mac_transform(ctx);
         }
     }
-
-    if (data_off < len) {
-        for (; data_off + 8 <= len; data_off += 8) {
-            FAST_XOR4N(&src[data_off], mac_ctx->mac, 8, mac_ctx->mac);
-            DO(uint8_to_uint32(mac_ctx->mac, 8, mac32, 2));
-            base_cycle8(mac32, ctx->key, MAC_KEY_ORDER, 16, ctx->sbox);
-            DO(uint32_to_uint8(mac32, 2, mac_ctx->mac, 8));
-        }
-
-        while (data_off < len) {
-            mac_ctx->mac[ctx_off++] ^= src[data_off++];
-        }
-    }
-
-    mac_ctx->offset = ctx_off;
 
 cleanup:
 
@@ -1082,66 +863,23 @@ cleanup:
 
 int gost28147_final_mac(Gost28147Ctx *ctx, ByteArray **out)
 {
-    Gost28147MacCtx *mac_ctx = NULL;
-    uint32_t mac32[2];
+    Gost28147MacCtx *mac;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(out != NULL);
 
-    if (ctx->mode_id != GOST28147_MODE_MAC) {
+    if (!ctx->inited || ctx->mode_id != GOST28147_MODE_MAC) {
         SET_ERROR(RET_INVALID_CTX_MODE);
     }
 
-    if (!ctx->inited) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
+    mac = &ctx->mode.mac;
+    if (mac->offset != 0) {
+        mac_transform(ctx);
     }
 
-    mac_ctx = &ctx->mode.mac;
-
-    if (mac_ctx->offset != 0) {
-        DO(uint8_to_uint32(mac_ctx->mac, 8, mac32, 2));
-        base_cycle8(mac32, ctx->key, MAC_KEY_ORDER, 16, ctx->sbox);
-        DO(uint32_to_uint8(mac32, 2, mac_ctx->mac, 8));
-        mac_ctx->offset = 0;
-    }
-
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(mac_ctx->mac, 4));
-    memset(mac_ctx->mac, 0, 8);
-
-cleanup:
-
-    return ret;
-}
-
-int gost28147_final_mac8(Gost28147Ctx *ctx, ByteArray **out)
-{
-    Gost28147MacCtx *mac_ctx;
-    uint32_t mac32[2];
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(out != NULL);
-
-    if (ctx->mode_id != GOST28147_MODE_MAC) {
-        SET_ERROR(RET_INVALID_CTX_MODE);
-    }
-
-    if (!ctx->inited) {
-        SET_ERROR(RET_CONTEXT_NOT_READY);
-    }
-
-    mac_ctx = &ctx->mode.mac;
-
-    if (mac_ctx->offset != 0) {
-        DO(uint8_to_uint32(mac_ctx->mac, 8, mac32, 2));
-        base_cycle8(mac32, ctx->key, MAC_KEY_ORDER, 16, ctx->sbox);
-        DO(uint32_to_uint8(mac32, 2, mac_ctx->mac, 8));
-        mac_ctx->offset = 0;
-    }
-
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(mac_ctx->mac, 8));
-    memset(mac_ctx->mac, 0, 8);
+    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(mac->mac, 4));
+    memset(mac->mac, 0, sizeof(mac->mac));
 
 cleanup:
 
@@ -1151,145 +889,9 @@ cleanup:
 void gost28147_free(Gost28147Ctx *ctx)
 {
     if (ctx != NULL) {
-        ba_free_private(ctx->sbox128);
         secure_zero(ctx, sizeof(Gost28147Ctx));
         free(ctx);
     }
 }
 
-static int gost28147_ecb_self_test(void)
-{
-    int ret = RET_OK;
-    Gost28147Ctx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("348724a4c1a67667153dde5933884250e3248c657d413b8c1c9ca09a56d968cf");
-    ByteArray* data = ba_alloc_from_hex("34c01533e37d1c56e9431604f57e37a18f90eb0333a33362");
-    ByteArray* enc_expected = ba_alloc_from_hex("863e78dd2d60d13ce38f0f691f68f7feb99bb76c3073142d");
-    ByteArray* enc_actual = NULL;
-    ByteArray* dec_actual = NULL;
-
-    CHECK_NOT_NULL(ctx = gost28147_alloc(GOST28147_SBOX_ID_11));
-
-    DO(gost28147_init_ecb(ctx, key));
-    DO(gost28147_encrypt(ctx, data, &enc_actual));
-    if (ba_cmp(enc_expected, enc_actual) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    DO(gost28147_decrypt(ctx, enc_actual, &dec_actual));
-    if (ba_cmp(data, dec_actual) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(data);
-    ba_free(enc_expected);
-    ba_free(enc_actual);
-    ba_free(dec_actual);
-    gost28147_free(ctx);
-    return ret;
-}
-
-static int gost28147_ctr_self_test(void)
-{
-    int ret = RET_OK;
-    Gost28147Ctx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("0100000002000000030000000400000005000000060000000700000008000000");
-    ByteArray* iv = ba_alloc_from_hex("0300000003000000");
-    ByteArray* data = ba_alloc_from_hex("0102030405060708090a0b0c0d0e0f101112131415161718");
-    ByteArray* enc_expected = ba_alloc_from_hex("da21005efbea34aa48d17ebf1c4f52a18eca42d3ff4b46f4");
-    ByteArray* enc_actual = NULL;
-
-    CHECK_NOT_NULL(ctx = gost28147_alloc(GOST28147_SBOX_ID_11));
-
-    DO(gost28147_init_ctr(ctx, key, iv));
-    DO(gost28147_encrypt(ctx, data, &enc_actual));
-    if (ba_cmp(enc_expected, enc_actual) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(data);
-    ba_free(iv);
-    ba_free(enc_expected);
-    ba_free(enc_actual);
-    gost28147_free(ctx);
-    return ret;
-}
-
-static int gost28147_cfb_self_test(void)
-{
-    int ret = RET_OK;
-    Gost28147Ctx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("0100000002000000030000000400000005000000060000000700000008000000");
-    ByteArray* iv = ba_alloc_from_hex("0300000003000000");
-    ByteArray* data = ba_alloc_from_hex("0102030405060708090a0b0c0d0e0f101112131415161718");
-    ByteArray* enc_expected = ba_alloc_from_hex("d1ce841aa50de523b0ab76646f0d1ee8ae02aa0c4e8eafb3");
-    ByteArray* enc_actual = NULL;
-    ByteArray* dec_actual = NULL;
-
-    CHECK_NOT_NULL(ctx = gost28147_alloc(GOST28147_SBOX_ID_11));
-
-    DO(gost28147_init_cfb(ctx, key, iv));
-    DO(gost28147_encrypt(ctx, data, &enc_actual));
-    if (ba_cmp(enc_expected, enc_actual) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    DO(gost28147_init_cfb(ctx, key, iv));
-    DO(gost28147_decrypt(ctx, enc_actual, &dec_actual));
-    if (ba_cmp(data, dec_actual) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(data);
-    ba_free(iv);
-    ba_free(enc_expected);
-    ba_free(enc_actual);
-    ba_free(dec_actual);
-    gost28147_free(ctx);
-    return ret;
-}
-
-static int gost28147_mac_self_test(void)
-{
-    int ret = RET_OK;
-    Gost28147Ctx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("0100000002000000030000000400000005000000060000000700000008000000");
-    ByteArray* data = ba_alloc_from_hex("d1ce841aa50de523b0ab76646f0d1ee8ae02aa0c4e8eafb3");
-    ByteArray* mac_exp = ba_alloc_from_hex("7e4a9667");
-    ByteArray* mac_act = NULL;
-
-    CHECK_NOT_NULL(ctx = gost28147_alloc(GOST28147_SBOX_ID_11));
-    DO(gost28147_init_mac(ctx, key));
-    DO(gost28147_update_mac(ctx, data));
-    DO(gost28147_final_mac(ctx, &mac_act));
-    if (ba_cmp(mac_exp, mac_act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-
-    ba_free(key);
-    ba_free(data);
-    ba_free(mac_exp);
-    ba_free(mac_act);
-    gost28147_free(ctx);
-    return ret;
-}
-
-int gost28147_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(gost28147_ecb_self_test());
-    DO(gost28147_ctr_self_test());
-    DO(gost28147_cfb_self_test());
-    DO(gost28147_mac_self_test());
-
-cleanup:
-    return ret;
-}
+#include "self-test/gost28147.inc"

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,6 +29,7 @@
 #include "cm-errors.h"
 #include "cm-pkcs12.h"
 #include "cm-pkcs12-ctx.h"
+#include "key-encap.h"
 #include "key-wrap.h"
 #include "oid-utils.h"
 #include "parson-helper.h"
@@ -250,8 +251,12 @@ static CM_ERROR cm_key_sign_init (
     );
     if (ret != RET_OK) return ret;
 
-    ss_ctx->ctxHash = hash_alloc(hash_algo);
-    if (!ss_ctx->ctxHash) return RET_UNSUPPORTED;
+    //  An algorithm that signs the message itself (ML-DSA, SLH-DSA): the data are collected, there is no hash
+    ss_ctx->signsMessage = signature_signs_message((const char*)signAlgo);
+    if (!ss_ctx->signsMessage) {
+        ss_ctx->ctxHash = hash_alloc(hash_algo);
+        if (!ss_ctx->ctxHash) return RET_UNSUPPORTED;
+    }
 
     ss_ctx->hashAlgo = hash_algo;
     ss_ctx->aidSignAlgo.algorithm = string((const char*)signAlgo);
@@ -276,7 +281,13 @@ static CM_ERROR cm_key_sign_update (
     if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
 
     StoreBag* selected_key = storage.selectedKey();
-    if (!selected_key || !ss_ctx->activeBag || !ss_ctx->ctxHash) return RET_CM_KEY_NOT_SELECTED;
+    if (!selected_key || !ss_ctx->activeBag || (!ss_ctx->ctxHash && !ss_ctx->signsMessage)) return RET_CM_KEY_NOT_SELECTED;
+
+    if (ss_ctx->signsMessage) {
+        const uint8_t* buf = ba_get_buf_const((const ByteArray*)baData);
+        ss_ctx->signData.insert(ss_ctx->signData.end(), buf, buf + ba_get_len((const ByteArray*)baData));
+        return RET_OK;
+    }
 
     const int ret = hash_update(ss_ctx->ctxHash, (const ByteArray*)baData);
     return ret;
@@ -298,7 +309,22 @@ static CM_ERROR cm_key_sign_final (
     if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
 
     StoreBag* selected_key = storage.selectedKey();
-    if (!selected_key || !ss_ctx->activeBag || !ss_ctx->ctxHash) return RET_CM_KEY_NOT_SELECTED;
+    if (!selected_key || !ss_ctx->activeBag || (!ss_ctx->ctxHash && !ss_ctx->signsMessage)) return RET_CM_KEY_NOT_SELECTED;
+
+    if (ss_ctx->signsMessage) {
+        SmartBA sba_data;
+        int ret_data = RET_CM_GENERAL_ERROR;
+        if (sba_data.set(ba_alloc_from_uint8(ss_ctx->signData.data(), ss_ctx->signData.size()))) {
+            ret_data = private_key_sign_data(
+                ss_ctx->activeBag->bagValue(),
+                (const char*)ss_ctx->aidSignAlgo.algorithm.c_str(),
+                sba_data.get(),
+                (ByteArray**) baSignature
+            );
+        }
+        ss_ctx->resetSignLong();
+        return ret_data;
+    }
 
     SmartBA sba_hash;
     int ret = hash_final(ss_ctx->ctxHash, &sba_hash);
@@ -314,6 +340,64 @@ static CM_ERROR cm_key_sign_final (
     ss_ctx->resetSignLong();
     return ret;
 }   //  cm_key_sign_final
+
+static CM_ERROR cm_key_sign_buffers (
+        CM_SESSION_API* session,
+        const CM_UTF8_CHAR* signAlgo,
+        const CM_BYTEARRAY* baSignAlgoParams,
+        const CM_SIGN_TYPE type,
+        const uint32_t count,
+        const CM_BYTEARRAY** abaData,
+        CM_BYTEARRAY*** abaSignatures
+)
+{
+    DEBUG_OUTPUT("cm_key_sign_buffers()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (type == SIGN_TYPE_HASH) return cm_key_sign(session, signAlgo, baSignAlgoParams, count, abaData, abaSignatures);
+    if (!signAlgo || (type != SIGN_TYPE_DATA) || (count == 0) || !abaData || !abaSignatures) return RET_CM_INVALID_PARAMETER;
+
+    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    FileStorage& storage = ss_ctx->fileStorage;
+    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
+
+    StoreBag* selected_key = storage.selectedKey();
+    if (!selected_key) return RET_CM_KEY_NOT_SELECTED;
+
+    HashAlg hash_algo = HASH_ALG_UNDEFINED;
+    int ret = private_key_sign_check(
+        selected_key->bagValue(),
+        (const char*) signAlgo,
+        (const ByteArray*) baSignAlgoParams,
+        &hash_algo
+    );
+    if (ret != RET_OK) return ret;
+
+    if (signature_signs_message((const char*)signAlgo)) {
+        return private_key_sign_messages(
+            selected_key->bagValue(),
+            (const ByteArray**) abaData,
+            count,
+            (const char*) signAlgo,
+            (ByteArray***) abaSignatures
+        );
+    }
+
+    VectorBA vba_hashes(count);
+    for (uint32_t i = 0; i < count; i++) {
+        ret = ::hash(hash_algo, (const ByteArray*)abaData[i], &vba_hashes[i]);
+        if (ret != RET_OK) return ret;
+    }
+    return cm_key_sign(
+        session,
+        signAlgo,
+        baSignAlgoParams,
+        count,
+        (const CM_BYTEARRAY**)vba_hashes.data(),
+        abaSignatures
+    );
+}   //  cm_key_sign_buffers
 
 static CM_ERROR cm_key_dh_wrap_key (
         CM_SESSION_API* session,
@@ -441,11 +525,96 @@ static CM_ERROR cm_key_decrypt (
     return RET_CM_INVALID_WRAPPED_KEY;
 }   //  cm_key_decrypt
 
+static CM_ERROR cm_key_kem_unwrap_key (
+        CM_SESSION_API* session,
+        const CM_BYTEARRAY* baKem,
+        const CM_BYTEARRAY* baKemCt,
+        const CM_BYTEARRAY* baKdf,
+        const CM_BYTEARRAY* baWrap,
+        const uint32_t kekLength,
+        const CM_BYTEARRAY* baUkm,
+        const CM_BYTEARRAY* baWrappedKey,
+        CM_BYTEARRAY** baSessionKey
+)
+{
+    DEBUG_OUTPUT("cm_key_kem_unwrap_key()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baKem || !baKemCt || !baKdf || !baWrap || !baWrappedKey || !baSessionKey) return RET_CM_INVALID_PARAMETER;
+
+    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    FileStorage& storage = ss_ctx->fileStorage;
+    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
+
+    StoreBag* selected_key = storage.selectedKey();
+    if (!selected_key) return RET_CM_KEY_NOT_SELECTED;
+
+    ByteArray* ba_secret = nullptr;
+    int ret = private_key_decapsulate(
+        selected_key->bagValue(),
+        (const ByteArray*)baKem,
+        (const ByteArray*)baKemCt,
+        &ba_secret
+    );
+    if (ret == RET_OK) {
+        ret = key_encap_unwrap(
+            (const ByteArray*)baKdf,
+            (const ByteArray*)baWrap,
+            kekLength,
+            (const ByteArray*)baUkm,
+            ba_secret,
+            (const ByteArray*)baWrappedKey,
+            (ByteArray**)baSessionKey
+        );
+    }
+    ba_free_private(ba_secret);
+
+    switch (ret) {
+    case RET_OK:
+    case RET_CM_UNSUPPORTED_ALG:
+    case RET_CM_UNSUPPORTED_CIPHER_ALG:
+    case RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG:
+    case RET_CM_INVALID_PARAMETER:
+        return ret;
+    default:
+        return RET_CM_INVALID_WRAPPED_KEY;
+    }
+}   //  cm_key_kem_unwrap_key
+
+
+//  The selected key as PKCS #8 PrivateKeyInfo, not encrypted: an interface between the components of the library,
+//  the password is not used. The session that imports the key (cm-pkcs11) takes exactly this
+static CM_ERROR cm_key_export (
+        CM_SESSION_API* session,
+        const CM_UTF8_CHAR* password,
+        CM_BYTEARRAY** baP8container
+)
+{
+    DEBUG_OUTPUT("cm_key_export()");
+    (void)password;
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baP8container) return RET_CM_INVALID_PARAMETER;
+
+    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    FileStorage& storage = ss_ctx->fileStorage;
+    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
+
+    StoreBag* selected_key = storage.selectedKey();
+    if (!selected_key) return RET_CM_KEY_NOT_SELECTED;
+
+    *baP8container = (CM_BYTEARRAY*)ba_copy_with_alloc(selected_key->bagValue(), 0, 0);
+    return (*baP8container) ? RET_OK : RET_CM_GENERAL_ERROR;
+}   //  cm_key_export
+
 
 void CmPkcs12::assignKeyFunc (
         CM_KEY_API& key
 )
 {
+    key.version = CM_API_VERSION;
     key.getInfo         = cm_key_get_info;
     key.getPublicKey    = cm_key_get_public_key;
     key.initKeyUsage    = nullptr;
@@ -463,5 +632,8 @@ void CmPkcs12::assignKeyFunc (
     key.decrypt         = cm_key_decrypt;
     key.encrypt         = nullptr;
     key.setInfo         = nullptr;
-    key.exportKey       = nullptr;
+    key.exportKey       = cm_key_export;
+    key.getState        = nullptr;
+    key.signBuffers     = cm_key_sign_buffers;
+    key.kemUnwrapKey    = cm_key_kem_unwrap_key;
 }   //  CmPkcs12::assignKeyFunc

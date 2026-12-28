@@ -46,11 +46,16 @@ public enum KeyParameter {
     RSA2048("2048"),
     RSA3072("3072"),
     RSA4096("4096"),
+    //  The curve of SM2
+    SM2("1.2.156.10197.1.301"),
+    //  The key algorithm has no parameter (ML-DSA, SLH-DSA, EdDSA, DSTU 9212, ...)
+    NONE(""),
     UNSUPPORTED(null);
 
     private static final byte[] P256_OID = { 0x06, 0x08, 0x2A, (byte) 0x86, 0x48, (byte) 0xCE, 0x3D, 0x03, 0x01, 0x07 };
     private static final byte[] P384_OID = { 0x06, 0x05, 0x2B, (byte) 0x81, 0x04, 0x00, 0x22 };
     private static final byte[] P521_OID = { 0x06, 0x05, 0x2B, (byte) 0x81, 0x04, 0x00, 0x23 };
+    private static final byte[] SM2_OID = { 0x06, 0x08, 0x2A, (byte) 0x81, 0x1C, (byte) 0xCF, 0x55, 0x01, (byte) 0x82, 0x2D };
 
     private final String oid;
 
@@ -64,7 +69,7 @@ public enum KeyParameter {
      */
     public String oid() {
         if (oid == null)
-            throw new UapkiException("Непідтримуваний параметр ключа");
+            throw new UapkiException(0x0407, "UNSUPPORTED_PARAMETER");
         return oid;
     }
 
@@ -78,7 +83,7 @@ public enum KeyParameter {
             if (p.oid != null && p.oid.equals(value))
                 return p;
         }
-        throw new UapkiException("Непідтримуваний параметр ключа");
+        throw new UapkiException(0x0407, "UNSUPPORTED_PARAMETER");
     }
 
     /**
@@ -93,10 +98,11 @@ public enum KeyParameter {
         if (algo == KeyAlgo.DSTU4145)
             return DstuParameters.getKeyParameterByValue(value);
 
-        if (algo == KeyAlgo.ECDSA) {
+        if (algo == KeyAlgo.ECDSA || algo == KeyAlgo.SM2) {
             if (Arrays.equals(value, P256_OID)) return P256;
             if (Arrays.equals(value, P384_OID)) return P384;
             if (Arrays.equals(value, P521_OID)) return P521;
+            if (Arrays.equals(value, SM2_OID)) return SM2;
         }
 
         return UNSUPPORTED;

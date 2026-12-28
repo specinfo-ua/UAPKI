@@ -26,72 +26,95 @@
  */
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace UapkiNet;
 
 public partial class Uapki
 {
-    private class Signature
+    /// <summary>
+    /// Data to sign: Bytes, a file or memory of this process
+    /// </summary>
+    public class SignSource : DataSource
     {
-        public string Id { get; init; } = string.Empty;
-        public byte[] Bytes { get; init; } = Array.Empty<byte>();
-    }
-
-    private class SignaturesList
-    {
-        public List<Signature> Signatures { get; init; } = new List<Signature>();
-    }
-
-    private class SignResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public SignaturesList? Result { get; init; }
-    }
-
-    private class SignFormat
-    {
-        public string SignatureFormat { get; init; } = string.Empty;
-        public bool DetachedData { get; init; }
-        public bool IncludeCert { get; init; }
-        public bool IncludeTime { get; init; }
-        public string SignAlgo { get; init; } = string.Empty;
-    }
-
-    private class DataTbs
-    {
-        public string Id { get; init; } = string.Empty;
-        public byte[]? Bytes { get; init; }
-        public string? File { get; init; }
-        public bool? IsDigest { get; init; }
-        // Content in the memory of this process: address (hex, big-endian) and size
-        public string? Ptr { get; init; }
-        public ulong? Size { get; init; }
+        /// <summary>Bytes is the hash of the data; for a detached signature or the format RAW</summary>
+        public bool IsDigest { get; init; }
+        /// <summary>The type of the content (OID); null - data (1.2.840.113549.1.7.1)</summary>
+        public string? ContentType { get; init; }
+        /// <summary>Additional attributes of the signature; Bytes is the DER encoding of the value</summary>
+        public List<AttributeInfo>? SignedAttributes { get; init; }
+        public List<AttributeInfo>? UnsignedAttributes { get; init; }
     }
 
     /// <summary>
-    /// Data to sign: a file (read by the library in blocks) or content in the memory of this process
-    /// (hashed by the library in place). The memory must stay valid for the duration of the call
+    /// The parameters of a CAdES, CMS or RAW signature (XAdES: XadesSignParams)
     /// </summary>
-    public class SignSource
+    public class SignParams
     {
-        public string? File { get; init; }
-        public IntPtr Ptr { get; init; }
-        public ulong Size { get; init; }
-    }
-
-    private class SignOptions
-    {
+        public SignAlgo SignAlgo { get; init; }
+        public SignatureFormat SignatureFormat { get; init; } = SignatureFormat.CAdES_BES;
+        /// <summary>The hash of the data; null - the hash of the signature algorithm</summary>
+        public HashAlgo? DigestAlgo { get; init; }
+        /// <summary>The data are not in the signature</summary>
+        public bool DetachedData { get; init; } = true;
+        /// <summary>The certificate of the signer is in the signature</summary>
+        public bool IncludeCert { get; init; } = true;
+        /// <summary>The signature has the signing time - the time of this computer</summary>
+        public bool IncludeTime { get; init; } = true;
+        /// <summary>The signature has a time-stamp of the data</summary>
+        public bool IncludeContentTS { get; init; }
+        /// <summary>The identifier (OID) of the signature policy</summary>
+        public string? SigPolicyId { get; init; }
+        /// <summary>Do not check the status of the signer certificate</summary>
         public bool IgnoreCertStatus { get; init; }
-        //  Sent only when true: the chain of the signer must end in a trusted root (SIGN options.checkTrustedRoot)
-        public bool? CheckTrustedRoot { get; init; }
+        /// <summary>The chain of the signer certificate must end in a trusted root (with the certificate status check)</summary>
+        public bool CheckTrustedRoot { get; init; }
+        /// <summary>Freshness of the data on the status of the certificates for the time of the signature time-stamp obtained in
+        /// the call (without one - for the time of the call), seconds 0-86400; null - not checked. Not with IgnoreCertStatus and
+        /// not for a signature without the certificate (RAW, CMS without the certificate)</summary>
+        public uint? RevocationFreshness { get; init; }
     }
 
-    private class SignParameters
+    /// <summary>
+    /// One of the signatures made by a call of Sign
+    /// </summary>
+    public class SignedDocument
     {
-        public SignFormat? SignParams { get; init; }
-        public List<DataTbs>? DataTbs { get; init; }
-        public SignOptions? Options { get; init; }
+        /// <summary>The number of the data in the request, the first is 0</summary>
+        public string Id { get; init; } = string.Empty;
+        public byte[] Bytes { get; init; } = Array.Empty<byte>();
+        public string? ContentType { get; init; }
+        public byte[]? MessageDigest { get; init; }
+        /// <summary>Remarks, e.g. the CRL of an OCSP responder not embedded (size limit)</summary>
+        public List<string>? Warnings { get; init; }
+
+        [JsonPropertyName("signingTime")]
+        public string? SigningTimeRaw { get; init; }
+        [JsonPropertyName("contentTimeStamp")]
+        public string? ContentTimeStampRaw { get; init; }
+        [JsonPropertyName("signatureTimeStamp")]
+        public string? SignatureTimeStampRaw { get; init; }
+        [JsonPropertyName("archiveTimeStamp")]
+        public string? ArchiveTimeStampRaw { get; init; }
+
+        [JsonIgnore]
+        public DateTime? SigningTime => SigningTimeRaw != null ? ConvertUtcTimeToDateTime(SigningTimeRaw) : null;
+        [JsonIgnore]
+        public DateTime? ContentTimeStamp => ContentTimeStampRaw != null ? ConvertUtcTimeToDateTime(ContentTimeStampRaw) : null;
+        [JsonIgnore]
+        public DateTime? SignatureTimeStamp => SignatureTimeStampRaw != null ? ConvertUtcTimeToDateTime(SignatureTimeStampRaw) : null;
+        [JsonIgnore]
+        public DateTime? ArchiveTimeStamp => ArchiveTimeStampRaw != null ? ConvertUtcTimeToDateTime(ArchiveTimeStampRaw) : null;
+    }
+
+    public class SignResult
+    {
+        [JsonPropertyName("digestAlgo")]
+        public string DigestAlgoOid { get; init; } = string.Empty;
+        /// <summary>null - signed without a certificate</summary>
+        public string? SignerCertId { get; init; }
+        /// <summary>In the order of the data</summary>
+        public List<SignedDocument> Signatures { get; init; } = new List<SignedDocument>();
     }
 
     private static string SignatureFormatString(SignatureFormat signFormat)
@@ -109,45 +132,73 @@ public partial class Uapki
             SignatureFormat.CAdES_B_LTA => "CAdES-B-LTA",
             SignatureFormat.CMS => "CMS",
             SignatureFormat.RAW => "RAW",
-            _ => "CAdES-T",
+            _ => throw new ArgumentException("CAdES, CMS or RAW (XAdES: SignXades)", nameof(signFormat)),
         };
+    }
+
+    /// <summary>
+    /// Signs the data by the selected key: a signature for each of the sources (the method SIGN). If a certificate or a
+    /// CRL is missing, the exception has it in Details
+    /// </summary>
+    public SignResult Sign(IReadOnlyList<SignSource> sources, SignParams parameters)
+    {
+        var result = Call(Request("SIGN", p =>
+        {
+            p.WriteStartObject("signParams");
+            p.WriteString("signatureFormat", SignatureFormatString(parameters.SignatureFormat));
+            p.WriteString("signAlgo", parameters.SignAlgo.Oid());
+            WriteOptional(p, "digestAlgo", parameters.DigestAlgo?.Oid());
+            p.WriteBoolean("detachedData", parameters.DetachedData);
+            p.WriteBoolean("includeCert", parameters.IncludeCert);
+            p.WriteBoolean("includeTime", parameters.IncludeTime);
+            p.WriteBoolean("includeContentTS", parameters.IncludeContentTS);
+            if (parameters.SigPolicyId is not null)
+            {
+                p.WriteStartObject("signaturePolicy");
+                p.WriteString("sigPolicyId", parameters.SigPolicyId);
+                p.WriteEndObject();
+            }
+            p.WriteEndObject();
+
+            WriteSignOptions(p, parameters.IgnoreCertStatus, parameters.CheckTrustedRoot, parameters.RevocationFreshness);
+
+            p.WriteStartArray("dataTbs");
+            for (int i = 0; i < sources.Count; i++)
+            {
+                p.WriteStartObject();
+                p.WriteString("id", i.ToString());
+                WriteData(p, sources[i]);
+                p.WriteBoolean("isDigest", sources[i].IsDigest);
+                WriteOptional(p, "type", sources[i].ContentType);
+                WriteAttributes(p, "signedAttributes", sources[i].SignedAttributes);
+                WriteAttributes(p, "unsignedAttributes", sources[i].UnsignedAttributes);
+                p.WriteEndObject();
+            }
+            p.WriteEndArray();
+        }), jsonCtx.SignResult);
+
+        if (result.Signatures.Count != sources.Count)
+            throw UnexpectedResponse();
+        result.Signatures.Sort((a, b) => int.Parse(a.Id).CompareTo(int.Parse(b.Id)));
+        return result;
+    }
+
+    private static void WriteSignOptions(Utf8JsonWriter p, bool ignoreCertStatus, bool checkTrustedRoot, uint? revocationFreshness)
+    {
+        p.WriteStartObject("options");
+        if (ignoreCertStatus)
+            p.WriteBoolean("ignoreCertStatus", true);
+        if (checkTrustedRoot)
+            p.WriteBoolean("checkTrustedRoot", true);
+        if (revocationFreshness is not null)
+            p.WriteNumber("revocationFreshness", revocationFreshness.Value);
+        p.WriteEndObject();
     }
 
     /// <param name="checkTrustedRoot">the chain of the signer certificate must end in a trusted root (with the certificate status check)</param>
     public List<byte[]> Sign(List<byte[]> datas, SignAlgo algo, SignatureFormat signFormat, bool detachedData, bool includeCert = true, bool ignoreCertStatus = false, bool isDigest = false, bool checkTrustedRoot = false)
     {
-        var dataTbs = new List<DataTbs>();
-
-        for (int i = 0; i < datas.Count; i++)
-            dataTbs.Add(new DataTbs() { Id = i.ToString(), Bytes = datas[i], IsDigest = isDigest });
-
-        var parameters = new SignParameters()
-        {
-            SignParams = new()
-            {
-                SignatureFormat = SignatureFormatString(signFormat),
-                DetachedData = detachedData,
-                IncludeCert = includeCert,
-                IncludeTime = true,
-                SignAlgo = algo.Oid(),
-            },
-            DataTbs = dataTbs,
-            Options = new() { IgnoreCertStatus = ignoreCertStatus, CheckTrustedRoot = checkTrustedRoot ? true : null }
-        };
-
-
-        string sign_cmd = Request("SIGN", parameters, jsonCtx.SignParameters);
-
-        var ret = JsonSerializer.Deserialize(Process(sign_cmd), jsonCtx.SignResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        var signatures = new List<byte[]>();
-
-        foreach (var signature in ret.Result!.Signatures)
-            signatures.Add(signature.Bytes);
-
-        return signatures;
+        return SignForBytes(datas.Select(data => new SignSource() { Bytes = data, IsDigest = isDigest }), algo, signFormat, detachedData, includeCert, ignoreCertStatus, checkTrustedRoot);
     }
 
     /// <summary>
@@ -156,7 +207,7 @@ public partial class Uapki
     /// </summary>
     public List<byte[]> SignFilesDetached(string[] files, SignAlgo algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
     {
-        return SignDetached(files.Select(file => new SignSource() { File = file }).ToList(), algo, signFormat, includeCert, ignoreCertStatus, checkTrustedRoot);
+        return SignForBytes(files.Select(file => new SignSource() { File = file }), algo, signFormat, true, includeCert, ignoreCertStatus, checkTrustedRoot);
     }
 
     /// <summary>
@@ -165,49 +216,19 @@ public partial class Uapki
     /// </summary>
     public List<byte[]> SignDetached(IReadOnlyList<SignSource> sources, SignAlgo algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
     {
-        var dataTbs = new List<DataTbs>();
-        for (int i = 0; i < sources.Count; i++)
+        return SignForBytes(sources, algo, signFormat, true, includeCert, ignoreCertStatus, checkTrustedRoot);
+    }
+
+    private List<byte[]> SignForBytes(IEnumerable<SignSource> sources, SignAlgo algo, SignatureFormat signFormat, bool detachedData, bool includeCert, bool ignoreCertStatus, bool checkTrustedRoot)
+    {
+        return Sign(sources.ToList(), new SignParams()
         {
-            var source = sources[i];
-            if (source.File is not null)
-            {
-                dataTbs.Add(new DataTbs() { Id = i.ToString(), File = source.File });
-            }
-            else
-            {
-                var address = (ulong)source.Ptr.ToInt64();
-                var ptr = IntPtr.Size == 8 ? address.ToString("X16") : ((uint)address).ToString("X8");
-                dataTbs.Add(new DataTbs() { Id = i.ToString(), Ptr = ptr, Size = source.Size });
-            }
-        }
-
-        var parameters = new SignParameters()
-        {
-            SignParams = new()
-            {
-                SignatureFormat = SignatureFormatString(signFormat),
-                DetachedData = true,
-                IncludeCert = includeCert,
-                IncludeTime = true,
-                SignAlgo = algo.Oid(),
-            },
-            DataTbs = dataTbs,
-            Options = new() { IgnoreCertStatus = ignoreCertStatus, CheckTrustedRoot = checkTrustedRoot ? true : null }
-        };
-
-        string sign_cmd = Request("SIGN", parameters, jsonCtx.SignParameters);
-
-        var ret = JsonSerializer.Deserialize(Process(sign_cmd), jsonCtx.SignResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        var signatures = new byte[sources.Count][];
-        foreach (var signature in ret.Result!.Signatures)
-            signatures[Convert.ToInt32(signature.Id)] = signature.Bytes;
-
-        if (signatures.Any(signature => signature is null))
-            throw new UapkiException(0x2001);
-
-        return signatures.ToList();
+            SignAlgo = algo,
+            SignatureFormat = signFormat,
+            DetachedData = detachedData,
+            IncludeCert = includeCert,
+            IgnoreCertStatus = ignoreCertStatus,
+            CheckTrustedRoot = checkTrustedRoot
+        }).Signatures.Select(signature => signature.Bytes).ToList();
     }
 }

@@ -134,8 +134,8 @@ static const char* friendlyname_from_oid (
     else if (type == string(OID_PDS_UKRAINE_NBU)) {
         rv_s = "PDS_UKRAINE_NBU";
     }
-    else if (type == string(OID_PDS_UKRAINE_SPMF)) {
-        rv_s = "PDS_UKRAINE_SPMF";
+    else if (type == string(OID_PDS_UKRAINE_SPFM)) {
+        rv_s = "PDS_UKRAINE_SPFM";
     }
     else if (type == string(OID_PDS_UKRAINE_ORG)) {
         rv_s = "PDS_UKRAINE_ORG";
@@ -276,7 +276,7 @@ int ExtensionHelper::DecodeToJsonObject::basicConstraints (
     CHECK_NOT_NULL(basic_constraints = (BasicConstraints_t*)asn_decode_ba_with_alloc(get_BasicConstraints_desc(), baEncoded));
 
     if (basic_constraints->cA) {
-        const bool is_ca = (basic_constraints->cA != 0);
+        const bool is_ca = (*basic_constraints->cA != 0);
         DO_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "cA", is_ca));
     }
 
@@ -513,7 +513,7 @@ int ExtensionHelper::DecodeToJsonObject::subjectDirectoryAttributes (
         }
         else if (
             (s_type == string(OID_PDS_UKRAINE_NBU)) ||
-            (s_type == string(OID_PDS_UKRAINE_SPMF)) ||
+            (s_type == string(OID_PDS_UKRAINE_SPFM)) ||
             (s_type == string(OID_PDS_UKRAINE_ORG)) ||
             (s_type == string(OID_PDS_UKRAINE_UNIT)) ||
             (s_type == string(OID_PDS_UKRAINE_USER))

@@ -27,6 +27,7 @@
 
 #define FILE_MARKER "common/pkix/ocsp-helper.cpp"
 
+#include <string.h>
 #include "ocsp-helper.h"
 #include "extension-helper.h"
 #include "macros-internal.h"
@@ -110,7 +111,8 @@ int OcspHelper::addCertId (
         const UapkiNS::AlgorithmIdentifier& hashAlgorithm,
         const ByteArray* baIssuerNameHash,
         const ByteArray* baIssuerKeyHash,
-        const ByteArray* baSerialNumber
+        const ByteArray* baSerialNumber,
+        const bool isNegative
 )
 {
     int ret = RET_OK;
@@ -130,6 +132,11 @@ int OcspHelper::addCertId (
     DO(asn_ba2OCTSTRING(baIssuerNameHash, &request->reqCert.issuerNameHash));
     DO(asn_ba2OCTSTRING(baIssuerKeyHash, &request->reqCert.issuerKeyHash));
     DO(asn_ba2INTEGER(baSerialNumber, &request->reqCert.serialNumber));
+    if (isNegative && (request->reqCert.serialNumber.size > 1) && (request->reqCert.serialNumber.buf[0] == 0x00)) {
+        //  The octets of the certificate, without the 0x00 that makes them a positive number
+        request->reqCert.serialNumber.size--;
+        memmove(request->reqCert.serialNumber.buf, request->reqCert.serialNumber.buf + 1, (size_t)request->reqCert.serialNumber.size);
+    }
 
     DO(ASN_SEQUENCE_ADD(&m_OcspRequest->tbsRequest.requestList.list, request));
     request = nullptr;
@@ -143,7 +150,8 @@ int OcspHelper::addIssuerAndSN (
         const HashAlg hashAlgo,
         const ByteArray* baIssuerName,
         const ByteArray* baIssuerPublicKey,
-        const ByteArray* baSerialNumber
+        const ByteArray* baSerialNumber,
+        const bool isNegative
 )
 {
     int ret = RET_OK;
@@ -160,7 +168,8 @@ int OcspHelper::addIssuerAndSN (
         aid_hashalgo,
         sba_issuernamehash.get(),
         sba_issuerkeyhash.get(),
-        baSerialNumber
+        baSerialNumber,
+        isNegative
     ));
 
 cleanup:
@@ -481,11 +490,19 @@ cleanup:
 
 int OcspHelper::getSignatureAlgorithm (
         string& signAlgo
-)
+) const
 {
     if (!m_BasicOcspResp) return RET_UAPKI_INVALID_PARAMETER;
 
     return Util::oidFromAsn1(&m_BasicOcspResp->signatureAlgorithm.algorithm, signAlgo);
+}
+
+HashAlg OcspHelper::getSignatureHashAlgo (void) const
+{
+    UapkiNS::AlgorithmIdentifier algorithm;
+    if (!m_BasicOcspResp || (Util::algorithmIdentifierFromAsn1(m_BasicOcspResp->signatureAlgorithm, algorithm) != RET_OK)) return HASH_ALG_UNDEFINED;
+
+    return Verify::signatureHashAlgo(algorithm.algorithm.c_str(), algorithm.baParameters);
 }
 
 int OcspHelper::getSerialNumberFromCertId (
@@ -507,12 +524,17 @@ int OcspHelper::findSingleResponse (
         const ByteArray* baIssuerKeyId,
         const ByteArray* baIssuerPublicKey,
         const ByteArray* baSerialNumber,
+        const bool isNegative,
         size_t& index
 ) const
 {
     if (!m_BasicOcspResp || !baIssuerName || !baSerialNumber) return RET_UAPKI_INVALID_PARAMETER;
 
+    //  Of several answers about one certificate - the latest issued, "revoked" of the same time (ETSI EN 319 102-1, 5.2.6.4,
+    //  step 4)
     const ResponseData_t* tbs_respdata = &m_BasicOcspResp->tbsResponseData;
+    const bool is_scanned = (m_SingleResponseInfos.size() == (size_t)tbs_respdata->responses.list.count);
+    bool is_found = false;
     for (int i = 0; i < tbs_respdata->responses.list.count; i++) {
         const CertID_t& cert_id = tbs_respdata->responses.list.array[i]->certID;
         SmartBA sba_serialnumber, sba_namehash, sba_keyhash;
@@ -520,6 +542,7 @@ int OcspHelper::findSingleResponse (
 
         if (asn_INTEGER2ba(&cert_id.serialNumber, &sba_serialnumber) != RET_OK) continue;
         if (ba_cmp(sba_serialnumber.get(), baSerialNumber) != 0) continue;
+        if ((cert_id.serialNumber.buf[0] >= 0x80) != isNegative) continue;
 
         if (Util::oidFromAsn1(&cert_id.hashAlgorithm.algorithm, s_hashalgo) != RET_OK) continue;
         const HashAlg hash_alg = hash_from_oid(s_hashalgo.c_str());
@@ -541,11 +564,20 @@ int OcspHelper::findSingleResponse (
         }
         if (!key_matches) continue;
 
+        if (is_found) {
+            const SingleResponseInfo& found = m_SingleResponseInfos[index];
+            const SingleResponseInfo& next = m_SingleResponseInfos[(size_t)i];
+            if (
+                (next.msThisUpdate < found.msThisUpdate) ||
+                ((next.msThisUpdate == found.msThisUpdate) && (next.certStatus != UapkiNS::CertStatus::REVOKED))
+            ) continue;
+        }
         index = (size_t)i;
-        return RET_OK;
+        is_found = true;
+        if (!is_scanned) break;
     }
 
-    return RET_UAPKI_OCSP_RESPONSE_INVALID;
+    return is_found ? RET_OK : RET_UAPKI_OCSP_RESPONSE_INVALID;
 }
 
 int OcspHelper::scanSingleResponses (void)
@@ -562,6 +594,9 @@ int OcspHelper::scanSingleResponses (void)
     if (cnt_responses <= 0) return RET_UAPKI_INVALID_COUNT_ITEMS;
 
     m_SingleResponseInfos.resize((size_t)cnt_responses);
+    if (Util::hasUnknownCriticalExtension(tbs_respdata->responseExtensions, { OID_PKIX_OcspNonce })) {
+        SET_ERROR(RET_UAPKI_OCSP_RESPONSE_INVALID);
+    }
     if (m_OcspRequest) {
         tbs_req = &m_OcspRequest->tbsRequest;
         if (tbs_req->requestList.list.count != cnt_responses) {
@@ -611,6 +646,11 @@ int OcspHelper::scanSingleResponses (void)
             DO(Util::genTimeFromAsn1(resp->nextUpdate, ocsp_item.msNextUpdate));
         }
         if (resp->singleExtensions != nullptr) {
+            if (Util::hasUnknownCriticalExtension(resp->singleExtensions, {
+                OID_PKIX_OcspArchiveCutoff, OID_PKIX_OcspCrl, OID_X509v3_CRLReason, OID_X509v3_InvalidityDate
+            })) {
+                SET_ERROR(RET_UAPKI_OCSP_RESPONSE_INVALID);
+            }
             SmartBA sba_archivecutoff;
             if (Util::extnValueFromExtensions(resp->singleExtensions, OID_PKIX_OcspArchiveCutoff, nullptr, &sba_archivecutoff) == RET_OK) {
                 DO(Util::decodePkixTime(sba_archivecutoff.get(), ocsp_item.msArchiveCutoff));
@@ -620,6 +660,21 @@ int OcspHelper::scanSingleResponses (void)
 
 cleanup:
     return ret;
+}
+
+int OcspHelper::getSignedDataId (
+        ByteArray** baId
+) const
+{
+    if (!m_BasicOcspResp || !m_BaTbsResponseData) return RET_UAPKI_INVALID_PARAMETER;
+
+    const BIT_STRING_t& signature = m_BasicOcspResp->signature;
+    SmartBA sba_data, sba_signature;
+    if (
+        !sba_signature.set(ba_alloc_from_uint8(signature.buf, (size_t)signature.size)) ||
+        !sba_data.set(ba_join(m_BaTbsResponseData, sba_signature.get()))
+    ) return RET_UAPKI_GENERAL_ERROR;
+    return ::hash(HASH_ALG_SHA256, sba_data.get(), baId);
 }
 
 int OcspHelper::verifyTbsResponseData (

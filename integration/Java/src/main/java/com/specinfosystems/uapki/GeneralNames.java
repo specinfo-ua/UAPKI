@@ -29,6 +29,8 @@ package com.specinfosystems.uapki;
 
 /**
  * Загальне ім'я (subjectAltName)
+ *
+ * @param bytes ім'я іншого виду (DER)
  */
-public record GeneralNames(String dns, String email) {
+public record GeneralNames(String dns, String email, String uri, OtherName otherName, byte[] bytes) {
 }

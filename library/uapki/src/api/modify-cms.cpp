@@ -108,7 +108,6 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
     JSON_Object* jo_options = json_object_get_object(joParams, "options");
     JSON_Object* jo_remove = json_object_get_object(joParams, "remove");
     JSON_Object* jo_content = nullptr;
-    uint32_t signerinfo_ver = 1;
     bool need_rebuild = false;
 
     if (!sba_bytes.set(json_object_get_base64(joParams, "bytes"))) {
@@ -147,7 +146,6 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
             DO(parsed2_signerinfo.parse(signer2_info));
             sba_encodedaddsign.set(sba_addbytes.pop());
         }
-        signerinfo_ver = parsed2_signerinfo.getVersion();
         need_rebuild = true;
     }
     if (ParsonHelper::jsonObjectHasValue(jo_add, "content", JSONString)) {
@@ -193,6 +191,18 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
         for (size_t i = 0; i < parsed_signerinfos.size(); i++) {
             DO(sdata_parser.parseSignerInfo(i, parsed_signerinfos[i]));
             DO(sdata_parser.encodeSignerInfo(i, &vba_encodedsignerinfos[i]));
+        }
+    }
+
+    //  An archive-time-stamp of ETSI TS 101 733 covers the certificates and crls of the SignedData as they are: they are
+    //  not changed (ETSI EN 319 122-1, 5.5.3)
+    if (!vba_addcerts.empty() || !vba_addcrls.empty() || remove_params.certs || remove_params.crls) {
+        for (const auto& it : parsed_signerinfos) {
+            for (const auto& it_attr : it.getUnsignedAttrs()) {
+                if (it_attr.type == string(OID_PKCS9_ARCHIVE_TIMESTAMP_V2)) {
+                    SET_ERROR(RET_UAPKI_NOT_SUPPORTED);
+                }
+            }
         }
     }
 
@@ -291,9 +301,6 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
                 DO(sdata_builder.addSignerInfo());
                 Pkcs7::SignedDataBuilder::SignerInfo* signer_info = sdata_builder.getSignerInfo(sdata_builder.getCountSignerInfos() - 1);
                 DO(signer_info->fillFromEncoded(vba_encodedsignerinfos[i]));
-                if (parsed_signerinfos[i].getVersion() > signerinfo_ver) {
-                    signerinfo_ver = parsed_signerinfos[i].getVersion();
-                }
             }
         }
 
@@ -351,7 +358,6 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
             DO(signer_info->fillFromEncoded(sba_encodedaddsign.get()));
         }
 
-        DO(sdata_builder.setVersion(signerinfo_ver));
         if (sdata_builder.getCountSignerInfos() == 0) {
             //  Cert-bundle must be not contain
             refba_content = nullptr;

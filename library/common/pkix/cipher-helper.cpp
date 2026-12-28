@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,12 +29,14 @@
 
 #include "cipher-helper.h"
 #include "aes.h"
+#include "cm-api.h"
 #include "dstu7624.h"
 #include "oids.h"
 #include "gost28147.h"
 #include "macros-internal.h"
 #include "uapki-errors.h"
 #include "uapki-ns.h"
+#include <algorithm>
 
 
 using namespace std;
@@ -50,61 +52,6 @@ size_t Cipher::Aes::keySize (const string& algo)
     if (algo == string(OID_AES192_CBC_PAD)) return 24;
     if (algo == string(OID_AES256_CBC_PAD)) return 32;
     return 0;
-}
-
-int Cipher::Aes::cryptData (const AlgorithmIdentifier& algoId, const ByteArray* baKey,
-    const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut)
-{
-    int ret = RET_OK;
-    SmartBA sba_iv, sba_padded, sba_out;
-    AesCtx* ctx = nullptr;
-    const size_t key_size = keySize(algoId.algorithm);
-    const size_t len_in = ba_get_len(baDataIn);
-
-    if (key_size == 0) {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-    if ((ba_get_len(baKey) != key_size) || !baDataOut) {
-        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-    }
-
-    DO(decodeParams(algoId.baParameters, &sba_iv));
-    CHECK_NOT_NULL(ctx = aes_alloc());
-    DO(aes_init_cbc(ctx, baKey, sba_iv.get()));
-
-    if (direction == Direction::ENCRYPT) {
-        //  The padding: 1..16 bytes with the value of their number
-        const size_t len_pad = SIZE_IV - (len_in % SIZE_IV);
-        if (!sba_padded.set(ba_alloc_by_len(len_in + len_pad))) {
-            SET_ERROR(RET_UAPKI_GENERAL_ERROR);
-        }
-        if (len_in > 0) {
-            memcpy(sba_padded.buf(), ba_get_buf_const(baDataIn), len_in);
-        }
-        memset(sba_padded.buf() + len_in, (int)len_pad, len_pad);
-        DO(aes_encrypt(ctx, sba_padded.get(), baDataOut));
-    }
-    else {
-        if ((len_in == 0) || (len_in % SIZE_IV != 0)) {
-            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-        }
-        DO(aes_decrypt(ctx, baDataIn, &sba_out));
-        const uint8_t* out = sba_out.buf();
-        const size_t len_pad = out[len_in - 1];
-        if ((sba_out.size() != len_in) || (len_pad == 0) || (len_pad > SIZE_IV)) {
-            SET_ERROR(RET_UAPKI_INVALID_STRUCT);
-        }
-        for (size_t i = len_in - len_pad; i < len_in; i++) {
-            if (out[i] != (uint8_t)len_pad) {
-                SET_ERROR(RET_UAPKI_INVALID_STRUCT);
-            }
-        }
-        CHECK_NOT_NULL(*baDataOut = ba_alloc_from_uint8(out, len_in - len_pad));
-    }
-
-cleanup:
-    aes_free(ctx);
-    return ret;
 }
 
 int Cipher::Aes::decodeParams (const ByteArray* baEncoded, ByteArray** baIV)
@@ -148,45 +95,6 @@ cleanup:
     return ret;
 }
 
-
-int Cipher::Dstu7624::cryptData (const AlgorithmIdentifier& algoId, const ByteArray* baKey,
-    const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut)
-{
-    int ret = RET_OK;
-    SmartBA sba_iv;
-    Dstu7624Ctx* ctx = nullptr;
-    int dstu7624_mode = 0;
-
-    if (algoId.algorithm == string(OID_DSTU7624_256_CFB)) {
-        dstu7624_mode = 1;
-    }
-    else {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-
-    DO(decodeParams(algoId.baParameters, &sba_iv));
-    //  Support only DSTU7624_SBOX_1
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    switch (dstu7624_mode) {
-    case 1:
-        DO(dstu7624_init_cfb(ctx, baKey, sba_iv.get(), 32));
-        break;
-    default:
-        break;
-    }
-
-    if (direction == Direction::ENCRYPT) {
-        DO(dstu7624_encrypt(ctx, baDataIn, baDataOut));
-    }
-    else {
-        DO(dstu7624_decrypt(ctx, baDataIn, baDataOut));
-    }
-
-cleanup:
-    dstu7624_free(ctx);
-    return ret;
-}
 
 int Cipher::Dstu7624::decodeParams (const ByteArray* baEncoded, ByteArray** baIV)
 {
@@ -243,55 +151,6 @@ cleanup:
     return ret;
 }
 
-
-int Cipher::Gost28147::cryptData (const AlgorithmIdentifier& algoId, const ByteArray* baKey,
-                    const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut)
-{
-    int ret = RET_OK;
-    SmartBA sba_iv, sba_sbox;
-    Gost28147Ctx* ctx = nullptr;
-    int gost28147_mode = 0;
-
-    if (algoId.algorithm == string(OID_GOST28147_CTR)) {
-        gost28147_mode = 2;
-    }
-    else if (algoId.algorithm == string(OID_GOST28147_CFB)) {
-        gost28147_mode = 3;
-    }
-    else {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-
-    DO(decodeParams(algoId.baParameters, &sba_iv, &sba_sbox, false));
-    if (sba_sbox.size() > 0) {
-        CHECK_NOT_NULL(ctx = gost28147_alloc_user_sbox(sba_sbox.get()));
-    }
-    else {
-        CHECK_NOT_NULL(ctx = gost28147_alloc(GOST28147_SBOX_DEFAULT));
-    }
-
-    switch (gost28147_mode) {
-    case 2:
-        DO(gost28147_init_ctr(ctx, baKey, sba_iv.get()));
-        break;
-    case 3:
-        DO(gost28147_init_cfb(ctx, baKey, sba_iv.get()));
-        break;
-    default:
-        break;
-    }
-
-    if (direction == Direction::ENCRYPT) {
-        DO(gost28147_encrypt(ctx, baDataIn, baDataOut));
-    }
-    else {
-        DO(gost28147_decrypt(ctx, baDataIn, baDataOut));
-    }
-
-cleanup:
-    gost28147_free(ctx);
-    return ret;
-}
 
 int Cipher::Gost28147::decodeParams (const ByteArray* baEncoded, ByteArray** baIV, ByteArray** baDKE, const bool compressed)
 {
@@ -382,4 +241,146 @@ int Cipher::Gost28147::getDKE (const Gost28147SboxId sboxId, ByteArray** baCompr
 
     *baCompressedDKE = ba_alloc_from_hex(s_hex);
     return (*baCompressedDKE != nullptr) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
+}
+
+
+//  A multiple of the block of every cipher
+static const size_t PORTION_SIZE = 1024 * 1024;
+
+
+Cipher::Content::Content (const Direction direction, const Writer& writer)
+    : m_Direction(direction)
+    , m_Writer(writer)
+    , m_Aes(nullptr)
+    , m_Dstu7624(nullptr)
+    , m_Gost28147(nullptr)
+{
+}
+
+Cipher::Content::~Content (void)
+{
+    aes_free(m_Aes);
+    dstu7624_free(m_Dstu7624);
+    gost28147_free(m_Gost28147);
+}
+
+int Cipher::Content::init (const AlgorithmIdentifier& algoId, const ByteArray* baKey)
+{
+    int ret = RET_OK;
+    SmartBA sba_iv, sba_sbox;
+
+    if (Aes::keySize(algoId.algorithm) > 0) {
+        if (ba_get_len(baKey) != Aes::keySize(algoId.algorithm)) {
+            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+        }
+        DO(Aes::decodeParams(algoId.baParameters, &sba_iv));
+        CHECK_NOT_NULL(m_Aes = aes_alloc());
+        DO(aes_init_cbc(m_Aes, baKey, sba_iv.get()));
+    }
+    else if (algoId.algorithm == string(OID_DSTU7624_256_CFB)) {
+        DO(Dstu7624::decodeParams(algoId.baParameters, &sba_iv));
+        //  Support only DSTU7624_SBOX_1
+        CHECK_NOT_NULL(m_Dstu7624 = dstu7624_alloc(DSTU7624_SBOX_1));
+        DO(dstu7624_init_cfb(m_Dstu7624, baKey, sba_iv.get(), 32));
+    }
+    else if (algoId.algorithm == string(OID_GOST28147_CFB)) {
+        DO(Gost28147::decodeParams(algoId.baParameters, &sba_iv, &sba_sbox, false));
+        if (sba_sbox.size() > 0) {
+            CHECK_NOT_NULL(m_Gost28147 = gost28147_alloc_user_sbox(sba_sbox.get()));
+        }
+        else {
+            CHECK_NOT_NULL(m_Gost28147 = gost28147_alloc(GOST28147_SBOX_DEFAULT));
+        }
+        DO(gost28147_init_cfb(m_Gost28147, baKey, sba_iv.get()));
+    }
+    else {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+
+    m_Portion.reserve(PORTION_SIZE);
+
+cleanup:
+    return ret;
+}
+
+int Cipher::Content::update (const uint8_t* data, const size_t len)
+{
+    int ret = RET_OK;
+
+    for (size_t pos = 0; pos < len; ) {
+        //  A full portion is processed when there is something after it: the last one is left for final()
+        if (m_Portion.size() == PORTION_SIZE) {
+            SmartBA sba_out;
+            DO(processPortion(&sba_out));
+            DO(m_Writer(sba_out.buf(), sba_out.size()));
+        }
+        const size_t n = min(len - pos, PORTION_SIZE - m_Portion.size());
+        m_Portion.insert(m_Portion.end(), data + pos, data + pos + n);
+        pos += n;
+    }
+
+cleanup:
+    return ret;
+}
+
+int Cipher::Content::final (void)
+{
+    int ret = RET_OK;
+    SmartBA sba_out;
+    size_t len_out = 0;
+
+    if (m_Aes && (m_Direction == Direction::ENCRYPT)) {
+        //  The padding: 1..16 bytes with the value of their number
+        const size_t len_pad = Aes::SIZE_IV - (m_Portion.size() % Aes::SIZE_IV);
+        m_Portion.insert(m_Portion.end(), len_pad, (uint8_t)len_pad);
+    }
+    if (m_Aes && (m_Portion.empty() || (m_Portion.size() % Aes::SIZE_IV != 0))) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
+    if (m_Portion.empty()) return RET_OK;
+
+    DO(processPortion(&sba_out));
+    len_out = sba_out.size();
+    if (m_Aes && (m_Direction == Direction::DECRYPT)) {
+        const uint8_t* out = sba_out.buf();
+        const size_t len_pad = out[len_out - 1];
+        if ((len_pad == 0) || (len_pad > Aes::SIZE_IV)) {
+            SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+        }
+        for (size_t i = len_out - len_pad; i < len_out; i++) {
+            if (out[i] != (uint8_t)len_pad) {
+                SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+            }
+        }
+        len_out -= len_pad;
+    }
+    DO(m_Writer(sba_out.buf(), len_out));
+
+cleanup:
+    return ret;
+}
+
+size_t Cipher::Content::encryptedSize (const string& algo, const size_t len)
+{
+    return (Aes::keySize(algo) > 0) ? (len + Aes::SIZE_IV - (len % Aes::SIZE_IV)) : len;
+}
+
+int Cipher::Content::processPortion (ByteArray** baOut)
+{
+    const CM_BYTEARRAY portion = { m_Portion.data(), m_Portion.size() };
+    const ByteArray* ba_in = (const ByteArray*)&portion;
+    const bool is_encrypt = (m_Direction == Direction::ENCRYPT);
+    int ret = RET_OK;
+
+    if (m_Aes) {
+        ret = is_encrypt ? aes_encrypt(m_Aes, ba_in, baOut) : aes_decrypt(m_Aes, ba_in, baOut);
+    }
+    else if (m_Dstu7624) {
+        ret = is_encrypt ? dstu7624_encrypt(m_Dstu7624, ba_in, baOut) : dstu7624_decrypt(m_Dstu7624, ba_in, baOut);
+    }
+    else {
+        ret = is_encrypt ? gost28147_encrypt(m_Gost28147, ba_in, baOut) : gost28147_decrypt(m_Gost28147, ba_in, baOut);
+    }
+    m_Portion.clear();
+    return ret;
 }

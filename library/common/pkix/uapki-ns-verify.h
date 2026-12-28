@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -30,6 +30,7 @@
 
 
 #include "uapkic.h"
+#include <vector>
 #include "oid-utils.h"
 
 
@@ -72,6 +73,41 @@ int rsaPssParamsDecode (
     const ByteArray* baEncoded,
     HashAlg& hashAlgo,
     size_t& saltLength
+);
+//  The hash algorithm of a signature algorithm; of RSASSA-PSS - of its parameters, SHA-1 by default (RFC 4055, 3.1)
+HashAlg signatureHashAlgo (
+    const char* signAlgo,
+    const ByteArray* baParameters
+);
+//  The hash algorithm of digestAlgorithm of a CMS SignerInfo. id-shake256-len with the parameter 512 (Ed448: RFC 8419,
+//  2.3, 3.1) is SHAKE256 with the output of 512 bits, as id-shake256 without parameters (RFC 8702, 3.1)
+HashAlg digestHashAlgo (
+    const char* digestAlgo,
+    const ByteArray* baParameters
+);
+//  For a signature algorithm that signs the message itself (ML-DSA): the message representative mu of the data -
+//  the value that takes the place of the hash of the data when the key signs or the signature is verified
+//  (FIPS 204, external mu). It depends on the public key of the signer: baPubkey are the octets of the key. EdDSA and
+//  SLH-DSA have no such value: the message itself is given back, and the functions for parts return an error
+int messageRepresentative (
+    const char* signAlgo,
+    const ByteArray* baPubkey,
+    const ByteArray* baData,
+    ByteArray** baMu
+);
+//  The same for data that are hashed by parts (a file): the hash hashAlgo of prefix || data, where the prefix is made
+//  of the public key of the signer, and messageRepresentativeFinish() of that hash is the message representative
+//  (ML-DSA: SHAKE256, taken as it is; DSTU 9212: DSTU 7564, extended for the modes with a hash of 96 and 128 bytes)
+int messageRepresentativePrefix (
+    const char* signAlgo,
+    const ByteArray* baPubkey,
+    std::vector<uint8_t>& prefix,
+    HashAlg& hashAlgo
+);
+int messageRepresentativeFinish (
+    const char* signAlgo,
+    const ByteArray* baHash,
+    ByteArray** baMu
 );
 int verifySignature (
     const char* signAlgo,

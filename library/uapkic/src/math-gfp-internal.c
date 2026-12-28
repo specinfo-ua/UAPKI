@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -30,499 +30,295 @@
 
 #include "math-gfp-internal.h"
 #include "math-int-internal.h"
+#include "byte-utils-internal.h"
 #include "macros-internal.h"
 
-static WordArray *gfp_mod_inv_ext_euclid(const WordArray *in, const WordArray *p)
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
+
+/*
+ * Множення Монтгомері: добуток за непарним модулем без ділення, R = 2^(бітова довжина слова * n).
+ * Числа зберігаються у звичайному поданні: gfp_mod_mul множить двічі (a * b / R, потім на R^2 mod p).
+ * Додавання, віднімання, множення і піднесення до степеня не мають розгалужень і звернень до пам'яті,
+ * які залежать від значень: серед них є таємні.
+ */
+#define GFP_MONT_MAX_LEN (8192 / WORD_BIT_LENGTH)
+
+/* Добуток двох слів: молодше слово повертається, старше - у hi */
+static word_t mul_wide(word_t a, word_t b, word_t *hi)
 {
-    WordArray *out = NULL;
-    WordArray *a = NULL;
-    WordArray *b = NULL;
-    WordArray *q = NULL;
-    WordArray *r = NULL;
-    WordArray *x1 = NULL;
-    WordArray *x2 = NULL;
-    WordArray *x = NULL;
-    WordArray *tmp = NULL;
-    WordArray *tmp2;
-    size_t len;
-    int ret = RET_OK;
-
-    CHECK_PARAM(in != NULL);
-    CHECK_PARAM(p != NULL);
-
-    len = in->len;
-    CHECK_NOT_NULL(q = wa_alloc(2 * len));
-    CHECK_NOT_NULL(r = wa_alloc(len));
-    CHECK_NOT_NULL(x1 = wa_alloc_with_zero(len));
-    CHECK_NOT_NULL(x2 = wa_alloc_with_one(len));
-    CHECK_NOT_NULL(x = wa_alloc(len));
-    CHECK_NOT_NULL(tmp = wa_alloc(len));
-
-    /* x2 = 1, x1 = 0 */
-    CHECK_NOT_NULL(a = wa_copy_with_alloc(in));
-    wa_change_len(a, 2 * len);
-    CHECK_NOT_NULL(b = wa_copy_with_alloc(p));
-
-    if (int_is_zero(b)) {
-        goto cleanup;
-    }
-
-    while (!int_is_zero(b)) {
-        /* q = a / b, r = a - q * b */
-        int_div(a, b, q, r);
-
-        /* x = x2 - q * x1 */
-        wa_copy_part(q, 0, len, tmp);
-        int_mul(tmp, x1, a);
-        int_div(a, p, NULL, tmp);
-        if (int_sub(x2, tmp, x) < 0) {
-            int_add(x, p, x);
-        }
-
-        /* a = b */
-        wa_copy(b, a);
-
-        /* b = r */
-        tmp2 = r;
-        r = b;
-        b = tmp2;
-
-        /* x2 = x1 */
-        /* x1 = x */
-        tmp2 = x2;
-        x2 = x1;
-        x1 = x;
-        x = tmp2;
-    }
-
-    if (int_is_one(a)) {
-        out = x2;
-        x2 = NULL;
-    }
-
-cleanup:
-
-    wa_free(a);
-    wa_free(b);
-    wa_free(q);
-    wa_free(r);
-    wa_free(x1);
-    wa_free(x);
-    wa_free(x2);
-    wa_free(tmp);
-
-    return out;
+#if defined(ARCH64) && defined(__SIZEOF_INT128__)
+    const unsigned __int128 r = (unsigned __int128)a * b;
+    *hi = (word_t)(r >> 64);
+    return (word_t)r;
+#elif defined(ARCH64) && defined(_MSC_VER) && defined(_M_X64)
+    return _umul128(a, b, hi);
+#else
+    const word_t a_lo = WORD_LO(a), a_hi = WORD_HI(a), b_lo = WORD_LO(b), b_hi = WORD_HI(b);
+    const word_t ab_mid = a_hi * b_lo, ba_mid = b_hi * a_lo, ab_lo = a_lo * b_lo;
+    const word_t carry = WORD_HI(WORD_LO(ab_mid) + WORD_LO(ba_mid) + WORD_HI(ab_lo));
+    *hi = a_hi * b_hi + WORD_HI(ab_mid) + WORD_HI(ba_mid) + carry;
+    return (ab_mid << HALF_WORD_BIT_LENGTH) + (ba_mid << HALF_WORD_BIT_LENGTH) + ab_lo;
+#endif
 }
 
-/**
- * Обчислює обернений елемент у полі GF(p) бінарним алгоритмом.
- */
-static WordArray *gfp_mod_inv_binary(const WordArray *x, const WordArray *p)
+#if defined(_MSC_VER)
+#define FORCE_INLINE static __forceinline
+#else
+#define FORCE_INLINE static inline __attribute__((always_inline))
+#endif
+
+/* out = a * b / R mod p; a, b < R, n <= GFP_MONT_MAX_LEN */
+FORCE_INLINE void mont_mul_n(const word_t *p, size_t n, word_t n0, const word_t *a, const word_t *b, word_t *out)
 {
-    WordArray *out = NULL;
-    WordArray *a = NULL;
-    WordArray *b = NULL;
-    WordArray *c = NULL;
-    WordArray *d = NULL;
-    int ret = RET_OK;
+    word_t t[GFP_MONT_MAX_LEN + 2];
+    word_t d[GFP_MONT_MAX_LEN];
+    word_t hi, lo, c, m, s;
+    size_t i, j;
 
-    if (int_is_one(x)) {
-        CHECK_NOT_NULL(out = wa_copy_with_alloc(x));
-        return out;
+    memset(t, 0, (n + 2) * sizeof(word_t));
+
+    for (i = 0; i < n; i++) {
+        /* t += a * b[i] */
+        c = 0;
+        for (j = 0; j < n; j++) {
+            lo = mul_wide(a[j], b[i], &hi);
+            lo += t[j];
+            hi += (lo < t[j]);
+            lo += c;
+            hi += (lo < c);
+            t[j] = lo;
+            c = hi;
+        }
+        s = t[n] + c;
+        t[n + 1] = (s < c);
+        t[n] = s;
+
+        /* t = (t + m * p) / 2^(довжина слова): m таке, що молодше слово суми нульове */
+        m = t[0] * n0;
+        lo = mul_wide(m, p[0], &hi);
+        lo += t[0];
+        c = hi + (lo < t[0]);
+        for (j = 1; j < n; j++) {
+            lo = mul_wide(m, p[j], &hi);
+            lo += t[j];
+            hi += (lo < t[j]);
+            lo += c;
+            hi += (lo < c);
+            t[j - 1] = lo;
+            c = hi;
+        }
+        s = t[n] + c;
+        t[n - 1] = s;
+        t[n] = t[n + 1] + (s < c);
     }
 
-    /* a = x; b = p; c = 1; d = 0. */
-    CHECK_NOT_NULL(a = wa_copy_with_alloc(x));
-    CHECK_NOT_NULL(b = wa_copy_with_alloc(p));
-    CHECK_NOT_NULL(c = wa_alloc_with_one(x->len));
-    CHECK_NOT_NULL(d = wa_alloc_with_zero(x->len));
-
-    /* Поки a != 1 і b != 1. */
-    while (!int_is_one(a) && !int_is_one(b)) {
-
-        /* Поки a = 0 (mod 2), a = a/2, якщо c = 1 (mod 2), c = (c + p)/2, інакше c = c/2. */
-        while (int_get_bit(a, 0) == 0) {
-            word_t c_hi = 0;
-
-            int_rshift(0, a, 1, a);
-            if (int_get_bit(c, 0) == 1) {
-                c_hi = int_add(c, p, c);
-            }
-
-            int_rshift(c_hi, c, 1, c);
-        }
-
-        /* Поки b = 0 (mod 2), b = b/2 і якщо d = 1 (mod 2), то d = (d + p) / 2, інакше d = d/2 */
-        while (int_get_bit(b, 0) == 0) {
-            word_t carry = 0;
-
-            int_rshift(0, b, 1, b);
-
-            if (int_get_bit(d, 0) == 1) {
-                carry = int_add(d, p, d);
-            }
-
-            int_rshift(carry, d, 1, d);
-        }
-
-        if (int_cmp(a, b) >= 0) {
-
-            /* якщо a >= b, то a = a - b і c = (c - d) (mod p) */
-            int_sub(a, b, a);
-            if (int_sub(c, d, c) < 0) {
-                int_add(c, p, c);
-            }
-        } else {
-
-            /* якщо a < b, то b = b - a і d = (d - c) (mod p) */
-            int_sub(b, a, b);
-            if (int_sub(d, c, d) < 0) {
-                int_add(d, p, d);
-            }
-        }
+    /* t < R + p: якщо t >= p, результат t - p */
+    c = 0;
+    for (j = 0; j < n; j++) {
+        s = t[j] - p[j];
+        d[j] = s - c;
+        c = (t[j] < p[j]) | (s < c);
     }
-
-    out = (int_is_one(a)) ? wa_copy_with_alloc(c) : wa_copy_with_alloc(d);
-
-    CHECK_NOT_NULL(out);
-
-cleanup:
-
-    wa_free(a);
-    wa_free(b);
-    wa_free(c);
-    wa_free(d);
-    if (ret != RET_OK) {
-        wa_free(out);
-        out = NULL;
-    }
-    return out;
+    words_select((t[n] != 0) | (c == 0), t, d, n, out);
 }
 
-/**
- * Обчислює обернений елемент у полі GF(p).
- */
-WordArray *gfp_mod_inv_core(const WordArray *x, const WordArray *p)
+/* Для полів кривих (256, 384, 521 біт) довжина стала: компілятор розгортає цикли вбудованої mont_mul_n,
+   це прискорює криві в 1,7 раза */
+static void mont_mul(const word_t *p, size_t n, word_t n0, const word_t *a, const word_t *b, word_t *out)
 {
-    ASSERT(!int_is_zero(x));
-    ASSERT(!int_is_zero(p));
-
-    /* Якщо p парне - необхідно використовувати базовий алгоритм пошуку оберненого елемента на основі розширеного алгоритму Евкліда. */
-    return ((p->buf[0] & 1) == 0)
-            ? gfp_mod_inv_ext_euclid(x, p)
-            : gfp_mod_inv_binary(x, p);
+    switch (n * WORD_BIT_LENGTH) {
+    case 256:
+        mont_mul_n(p, 256 / WORD_BIT_LENGTH, n0, a, b, out);
+        break;
+    case 384:
+        mont_mul_n(p, 384 / WORD_BIT_LENGTH, n0, a, b, out);
+        break;
+    case 576:
+        mont_mul_n(p, 576 / WORD_BIT_LENGTH, n0, a, b, out);
+        break;
+    default:
+        mont_mul_n(p, n, n0, a, b, out);
+        break;
+    }
 }
 
 GfpCtx *gfp_alloc(const WordArray *p)
 {
-    GfpCtx *ctx;
-
-    if (p == NULL) {
-        return NULL;
-    }
-
-    ctx = calloc(1, sizeof(GfpCtx));
-    if (ctx != NULL) {
-        gfp_init(ctx, p);
-    } else {
-        ERROR_CREATE(RET_MEMORY_ALLOC_ERROR);
-    }
-
-    return ctx;
-}
-
-GfpCtx *gfp_copy_with_alloc(const GfpCtx *ctx)
-{
-    GfpCtx *ctx_copy = NULL;
+    GfpCtx *ctx = NULL;
+    WordArray *rr = NULL;
+    word_t inv;
+    int i;
     int ret = RET_OK;
 
-    ASSERT(ctx != NULL);
+    CHECK_PARAM(p != NULL);
+    CHECK_PARAM((p->buf[0] & 1) == 1);
+    CHECK_PARAM(int_bit_len(p) > 1);
+    CHECK_PARAM(p->len <= GFP_MONT_MAX_LEN);
 
-    CALLOC_CHECKED(ctx_copy, sizeof(GfpCtx));
-
-    CHECK_NOT_NULL(ctx_copy->invert_const = wa_copy_with_alloc(ctx->invert_const));
-    CHECK_NOT_NULL(ctx_copy->one = wa_copy_with_alloc(ctx->one));
-    CHECK_NOT_NULL(ctx_copy->p = wa_copy_with_alloc(ctx->p));
-    CHECK_NOT_NULL(ctx_copy->two = wa_copy_with_alloc(ctx->two));
-
-    return ctx_copy;
-
-cleanup:
-
-    gfp_free(ctx_copy);
-
-    return NULL;
-}
-
-void gfp_init(GfpCtx *ctx, const WordArray *p)
-{
-    WordArray *two_power_plen = NULL;
-    WordArray *two_power_plen_mod_p = NULL;
-    int ret = RET_OK;
-
-    ASSERT(ctx != NULL);
-    ASSERT(p != NULL);
-
+    CALLOC_CHECKED(ctx, sizeof(GfpCtx));
     CHECK_NOT_NULL(ctx->p = wa_copy_with_alloc(p));
     CHECK_NOT_NULL(ctx->one = wa_alloc_with_one(p->len));
     CHECK_NOT_NULL(ctx->two = wa_alloc_with_zero(p->len));
     ctx->two->buf[0] = 2;
 
-    CHECK_NOT_NULL(two_power_plen = wa_alloc_with_zero(2 * p->len));
-    CHECK_NOT_NULL(two_power_plen_mod_p = wa_alloc_with_zero(p->len));
-    two_power_plen->buf[int_word_len(p)] = 1;
+    /* mont_n0 = -p^(-1) mod 2^(довжина слова), метод Ньютона */
+    inv = p->buf[0];
+    for (i = 0; i < 6; i++) {
+        inv *= 2 - p->buf[0] * inv;
+    }
+    ctx->mont_n0 = (word_t)0 - inv;
 
-    int_div(two_power_plen, p, NULL, two_power_plen_mod_p);
-    CHECK_NOT_NULL(ctx->invert_const = gfp_mod_inv_core(two_power_plen_mod_p, p));
+    /* mont_one = R mod p, mont_r2 = R^2 mod p */
+    CHECK_NOT_NULL(ctx->mont_one = wa_alloc_with_zero(p->len));
+    CHECK_NOT_NULL(rr = wa_alloc_with_zero(2 * p->len));
+    rr->buf[p->len] = 1;
+    int_div(rr, p, NULL, ctx->mont_one);
+    int_mul(ctx->mont_one, ctx->mont_one, rr);
+    CHECK_NOT_NULL(ctx->mont_r2 = wa_alloc_with_zero(p->len));
+    int_div(rr, p, NULL, ctx->mont_r2);
+
 cleanup:
 
-    wa_free(two_power_plen);
-    wa_free(two_power_plen_mod_p);
+    wa_free_private(rr);
+    if (ret != RET_OK) {
+        gfp_free(ctx);
+        ctx = NULL;
+    }
+
+    return ctx;
 }
 
 void gfp_mod_add(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out)
 {
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(b != NULL);
-    ASSERT(out != NULL);
-    ASSERT(a->len == b->len);
-    ASSERT(a->len == out->len);
+    word_t t[GFP_MONT_MAX_LEN];
+    WordArray sub = { t, ctx->p->len };
+    word_t carry;
+    int borrow;
 
-    if (int_add(a, b, out) > 0 || int_cmp(out, ctx->p) >= 0) {
-        int_sub(out, ctx->p, out);
-    }
+    ASSERT(a->len == ctx->p->len);
+
+    carry = int_add(a, b, out);
+    borrow = int_sub(out, ctx->p, &sub);
+
+    words_select(carry | (borrow == 0), out->buf, t, out->len, out->buf);
 }
 
 void gfp_mod_sub(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out)
 {
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(b != NULL);
-    ASSERT(out != NULL);
-    ASSERT(a->len == b->len);
-    ASSERT(a->len == out->len);
+    word_t t[GFP_MONT_MAX_LEN];
+    WordArray sum = { t, ctx->p->len };
+    int borrow;
 
-    if (int_sub(a, b, out) < 0) {
-        int_add(out, ctx->p, out);
-    }
-}
+    ASSERT(a->len == ctx->p->len);
 
-void gfp_mod(const GfpCtx *ctx, const WordArray *a, WordArray *out)
-{
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(out != NULL);
-    ASSERT(a->len == 2 * ctx->p->len);
+    borrow = int_sub(a, b, out);
+    int_add(out, ctx->p, &sum);
 
-    int_div(a, ctx->p, NULL, out);
+    words_select(borrow != 0, out->buf, t, out->len, out->buf);
 }
 
 void gfp_mod_mul(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out)
 {
-    WordArray *ab;
+    word_t t[GFP_MONT_MAX_LEN];
 
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(b != NULL);
-    ASSERT(out != NULL);
-    ASSERT(a->len == b->len);
-    ASSERT(a->len == out->len);
+    ASSERT(a->len == ctx->p->len);
+    ASSERT(b->len == ctx->p->len);
+    ASSERT(out->len == ctx->p->len);
 
-    ab = wa_alloc(2 * a->len);
-    if (!ab) {
-        ERROR_CREATE(RET_MEMORY_ALLOC_ERROR);
-        return;
-    }
-    ASSERT(ab != NULL);
-
-    int_mul(a, b, ab);
-    gfp_mod(ctx, ab, out);
-
-    wa_free(ab);
+    mont_mul(ctx->p->buf, a->len, ctx->mont_n0, a->buf, b->buf, t);
+    mont_mul(ctx->p->buf, a->len, ctx->mont_n0, t, ctx->mont_r2->buf, out->buf);
 }
 
 void gfp_mod_sqr(const GfpCtx *ctx, const WordArray *a, WordArray *out)
 {
-    WordArray *aa;
-
-    ASSERT(ctx != NULL && a != NULL && out != NULL && a->len == out->len);
-
-    aa = wa_alloc(2 * a->len);
-    if (!aa) {
-        ERROR_CREATE(RET_MEMORY_ALLOC_ERROR);
-        return;
-    }
-    ASSERT(aa != NULL);
-
-    int_sqr(a, aa);
-    gfp_mod(ctx, aa, out);
-
-    wa_free(aa);
+    gfp_mod_mul(ctx, a, a, out);
 }
 
-WordArray *gfp_mod_inv(const GfpCtx *ctx, const WordArray *in)
+void gfp_mont_mul(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out)
 {
-    WordArray *out = NULL;
-    WordArray *a = NULL;
-    WordArray *b = NULL;
-    WordArray *c = NULL;
-    WordArray *d = NULL;
-    int ret = RET_OK;
+    ASSERT(a->len == ctx->p->len);
+    ASSERT(b->len == ctx->p->len);
+    ASSERT(out->len == ctx->p->len);
 
-    ASSERT(ctx != NULL);
-    ASSERT(in != NULL);
-
-    word_t carry = 0;
-    size_t k = 0;
-    size_t len;
-
-    /* Якщо p парне - необхідно використовувати базовий алгоритм пошуку оберненого елемента на основі розширеного алгоритму Евкліда. */
-    if ((ctx->p->buf[0] & 1) == 0) {
-        return gfp_mod_inv_ext_euclid(in, ctx->p);
-    }
-
-    if (int_equals(in, ctx->one)) {
-        CHECK_NOT_NULL(out = wa_copy_with_alloc(in));
-        return out;
-    }
-
-    /* a = in; b = p; c = 1; d = 0. */
-    CHECK_NOT_NULL(a = wa_copy_with_alloc(in));
-    CHECK_NOT_NULL(b = wa_copy_with_alloc(ctx->p));
-    CHECK_NOT_NULL(c = wa_alloc_with_one(in->len));
-    CHECK_NOT_NULL(d = wa_alloc_with_zero(in->len));
-
-    while (!int_is_zero(b)) {
-        if (int_get_bit(b, 0) == 0) {
-            /* якщо b = 0 (mod 2), b = b/2, c = 2*c. */
-            int_rshift(0, b, 1, b);
-            carry = c->buf[c->len - 1] >> (WORD_BIT_LENGTH - 1);
-            int_lshift(c, 1, c);
-        } else if (int_get_bit(a, 0) == 0) {
-            /* якщо a = 0 (mod 2), a = a/2, d = 2*d. */
-            int_rshift(0, a, 1, a);
-            int_lshift(d, 1, d);
-        } else if (int_cmp(b, a) >= 0) {
-            /* якщо b >= a, b = (b - a)/2, d = d + c, c = 2*c. */
-            int_sub(b, a, b);
-            int_rshift(0, b, 1, b);
-            int_add(d, c, d);
-            carry = c->buf[c->len - 1] >> (WORD_BIT_LENGTH - 1);
-            int_lshift(c, 1, c);
-        } else {
-            /* Інакше a = (a - b)/2, c = d + c, d = 2*d. */
-            int_sub(a, b, a);
-            int_rshift(0, a, 1, a);
-            int_add(d, c, c);
-            int_lshift(d, 1, d);
-        }
-        k++;
-    }
-
-    if (carry > 0 || int_cmp(c, ctx->p) >= 0) {
-        int_sub(c, ctx->p, c);
-    }
-
-    len = int_word_len(ctx->p) * WORD_BIT_LENGTH;
-
-    while (k > len) {
-        carry = 0;
-
-        /* якщо c = 1 (mod 2), c = (c + p) / 2, інакше c = c/2. */
-        if (int_get_bit(c, 0) == 1) {
-            carry = int_add(c, ctx->p, c);
-        }
-
-        int_rshift(carry, c, 1, c);
-        k--;
-    }
-
-    CHECK_NOT_NULL(out = wa_alloc(in->len));
-    gfp_mod_mul(ctx, c, ctx->invert_const, out);
-
-cleanup:
-
-    wa_free(a);
-    wa_free(b);
-    wa_free(c);
-    wa_free(d);
-
-    return out;
+    mont_mul(ctx->p->buf, a->len, ctx->mont_n0, a->buf, b->buf, out->buf);
 }
 
-/**
- * @param ctx
- * @param a - Число, яке підноситься до степеня.
- * @param x - Показник степеня.
- * @param out
- */
+void gfp_mod(const GfpCtx *ctx, const WordArray *a, WordArray *out)
+{
+    const size_t n = ctx->p->len;
+    word_t t[2 * GFP_MONT_MAX_LEN];
+    WordArray lo = { t, n };
+    WordArray hi = { t + n, n };
+
+    ASSERT(a->len <= 2 * n);
+
+    memset(t, 0, 2 * n * sizeof(word_t));
+    memcpy(t, a->buf, a->len * sizeof(word_t));
+
+    /* a = hi * R + lo; множення на R^2 дає hi * R mod p і, разом із множенням на 1, lo mod p */
+    gfp_mont_mul(ctx, &hi, ctx->mont_r2, &hi);
+    gfp_mod_mul(ctx, &lo, ctx->one, &lo);
+    gfp_mod_add(ctx, &hi, &lo, out);
+
+    secure_zero(t, 2 * n * sizeof(word_t));
+}
+
 void gfp_mod_pow(const GfpCtx *ctx, const WordArray *a, const WordArray *x, WordArray *out)
 {
-    WordArray *tmp = NULL;
-    int len;
-    int i;
+    const size_t n = ctx->p->len;
+    const word_t *p = ctx->p->buf;
+    const word_t n0 = ctx->mont_n0;
+    word_t table[16][GFP_MONT_MAX_LEN];
+    word_t acc[GFP_MONT_MAX_LEN];
+    word_t factor[GFP_MONT_MAX_LEN];
+    size_t i, k, w;
 
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(x != NULL);
-    ASSERT(a->len == out->len);
+    ASSERT(a->len == n);
+    ASSERT(out->len == n);
 
-    /* Метод піднесення до квадрата та множення. */
-    tmp = wa_alloc(ctx->p->len);
-    wa_copy(ctx->one, out);
-    wa_copy(ctx->one, tmp);
-
-    len = (int)int_bit_len(x);
-    for (i = len - 1; i >= 0; i--) {
-        gfp_mod_sqr(ctx, out, out);
-        if (int_get_bit(x, i)) {
-            gfp_mod_mul(ctx, a, out, out);
-        } else {
-            gfp_mod_mul(ctx, a, out, tmp);
-        }
+    /* table[k] = a^k */
+    memcpy(table[0], ctx->mont_one->buf, n * sizeof(word_t));
+    mont_mul(p, n, n0, a->buf, ctx->mont_r2->buf, table[1]);
+    for (k = 2; k < 16; k++) {
+        mont_mul(p, n, n0, table[k - 1], table[1], table[k]);
     }
 
-    wa_free(tmp);
+    /* На кожні 4 біти показника w - чотири квадрати і множення на a^w. З таблиці читаються всі рядки,
+       щоб адреси звернень не залежали від показника */
+    memcpy(acc, table[0], n * sizeof(word_t));
+    memset(factor, 0, n * sizeof(word_t));
+    for (i = (int_bit_len(x) + 3) / 4; i-- > 0;) {
+        w = 0;
+        for (k = 4; k-- > 0;) {
+            mont_mul(p, n, n0, acc, acc, acc);
+            w = (w << 1) | (size_t)int_get_bit(x, 4 * i + k);
+        }
+        for (k = 0; k < 16; k++) {
+            words_select(k == w, factor, table[k], n, factor);
+        }
+        mont_mul(p, n, n0, acc, factor, acc);
+    }
+    mont_mul(p, n, n0, acc, ctx->one->buf, out->buf);
+
+    secure_zero(table, sizeof(table));
+    secure_zero(acc, sizeof(acc));
+    secure_zero(factor, sizeof(factor));
 }
 
-void gfp_mod_dual_pow(const GfpCtx *ctx, const WordArray *a, const WordArray *x,
-        const WordArray *b, const WordArray *y, WordArray *out)
+void gfp_mod_inv(const GfpCtx *ctx, const WordArray *a, WordArray *out)
 {
-    WordArray *tmp = NULL;
-    int xlen, ylen, len;
-    int i;
+    word_t t[GFP_MONT_MAX_LEN];
+    WordArray x = { t, ctx->p->len };
 
-    ASSERT(ctx != NULL);
-    ASSERT(a != NULL);
-    ASSERT(x != NULL);
-    ASSERT(b != NULL);
-    ASSERT(y != NULL);
-    ASSERT(a->len == out->len);
-    ASSERT(b->len == out->len);
-
-    /* Метод піднесення до квадрата та множення. */
-    wa_copy(ctx->one, out);
-    wa_copy(ctx->one, tmp);
-
-    xlen = (int)int_bit_len(x);
-    ylen = (int)int_bit_len(y);
-    len = (xlen > ylen) ? xlen : ylen;
-    for (i = len - 1; i >= 0; i--) {
-        gfp_mod_sqr(ctx, out, out);
-        if (int_get_bit(x, i)) {
-            gfp_mod_mul(ctx, a, out, out);
-        } else {
-            gfp_mod_mul(ctx, a, out, tmp);
-        }
-
-        if (int_get_bit(y, i)) {
-            gfp_mod_mul(ctx, b, out, out);
-        } else {
-            gfp_mod_mul(ctx, b, out, tmp);
-        }
-    }
-    wa_free(tmp);
+    /* Мала теорема Ферма: a^(p - 2) = a^(-1) mod p */
+    int_sub(ctx->p, ctx->two, &x);
+    gfp_mod_pow(ctx, a, &x, out);
 }
 
 /**
@@ -654,7 +450,7 @@ bool gfp_mod_sqrt(const GfpCtx *ctx, const WordArray *a, WordArray *out)
 
         do {
             /* Генерація випадкового числа 1 < b < p. */
-            int_prand(ctx->p, b);
+            DO(int_rand(ctx->p, b));
 
             /* d = d[k] (mod p) і ck = c^[k/2] (mod p). */
             gfp_mod_lucas_seq(ctx, b, c, k, d, ck);
@@ -699,7 +495,8 @@ void gfp_free(GfpCtx *ctx)
 {
     if (ctx) {
         wa_free_private(ctx->p);
-        wa_free_private(ctx->invert_const);
+        wa_free_private(ctx->mont_one);
+        wa_free_private(ctx->mont_r2);
         wa_free(ctx->one);
         wa_free(ctx->two);
         free(ctx);

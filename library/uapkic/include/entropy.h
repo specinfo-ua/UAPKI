@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -35,27 +35,12 @@ extern "C" {
 #endif
 
 /**
- * Заповнює масив випадковими байтами, використовуючи системний ГПВЧ.
+ * Заповнює масив випадковими байтами апаратного генератора процесора: RDRAND (x86), RNDR (ARM, Linux і Android).
  *
- * @param buf масив для розміщення випадкових байтів
- * @return код помилки
+ * @param random буфер, розмір визначає його довжина
+ * @return RET_UNSUPPORTED, якщо процесор такого генератора не має
  */
-UAPKIC_EXPORT int entropy_std(ByteArray *buf);
-
-/**
- * Заповнює масив випадковими байтами на основі CPU execution time jitter.
- *
- * @param buf масив для розміщення випадкових байтів
- * @return код помилки
- */
-UAPKIC_EXPORT int entropy_jitter(ByteArray *buf);
-
-/**
- * Виконує самотестування джерел ентропії.
- *
- * @return код помилки
- */
-UAPKIC_EXPORT int entropy_self_test(void);
+UAPKIC_EXPORT int entropy_cpu(ByteArray *random);
 
 #ifdef  __cplusplus
 }

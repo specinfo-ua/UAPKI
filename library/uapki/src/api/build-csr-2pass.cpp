@@ -174,6 +174,8 @@ static int step2_encodecsr (
     aid_signalgo.baParameters = json_object_get_base64(joStep2Params, "signAlgoParams");
     sba_signvalue.set(json_object_get_base64(joStep2Params, "signBytes"));
     if (sba_encodedtbs.empty() || !aid_signalgo.isPresent() || sba_signvalue.empty()) return RET_UAPKI_INVALID_PARAMETER;
+    //  RSASSA-PSS: the parameters are present with a signature value (RFC 4055, 3.1)
+    if (oid_is_equal(OID_RSA_PSS, aid_signalgo.algorithm.c_str()) && (ba_get_len(aid_signalgo.baParameters) == 0)) return RET_UAPKI_INVALID_PARAMETER;
 
     DO(certreq_builder.init(sba_encodedtbs.get()));
     DO(certreq_builder.encodeTbs());

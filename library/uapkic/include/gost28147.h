@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -82,24 +82,6 @@ UAPKIC_EXPORT Gost28147Ctx *gost28147_alloc(Gost28147SboxId sbox_id);
 UAPKIC_EXPORT Gost28147Ctx *gost28147_alloc_user_sbox(const ByteArray *sbox);
 
 UAPKIC_EXPORT Gost28147Ctx *gost28147_copy_with_alloc(const Gost28147Ctx *ctx);
-
-/**
- * Повертає розгорнуту таблицю замін.
- *
- * @param ctx контекст ГОСТ 28147
- * @param sbox таблиця замін розміром 128 байт
- * @return код помилки
- */
-UAPKIC_EXPORT int gost28147_get_ext_sbox(const Gost28147Ctx *ctx, ByteArray **sbox);
-
-/**
- * Повертає стиснуту таблицю замін.
- *
- * @param ctx контекст ГОСТ 28147
- * @param sbox таблиця замін розміром 128 байт
- * @return код помилки
- */
-UAPKIC_EXPORT int gost28147_get_compress_sbox(const Gost28147Ctx *ctx, ByteArray **sbox);
 
 /**
  * Генерує секретний ключ відповідно до ГОСТ 28147-89.
@@ -188,16 +170,6 @@ UAPKIC_EXPORT int gost28147_update_mac(Gost28147Ctx *ctx, const ByteArray *data)
 UAPKIC_EXPORT int gost28147_final_mac(Gost28147Ctx *ctx, ByteArray **mac);
 
 /**
- * Завершує вироблення імітовектора і повертає його розширене значення.
- *
- * @param ctx контекст ГОСТ 28147
- * @param mac розширений імітовектор
- *
- * @return код помилки
- */
-UAPKIC_EXPORT int gost28147_final_mac8(Gost28147Ctx *ctx, ByteArray **mac);
-
-/**
  * Звільняє контекст ГОСТ 28147.
  *
  * @param ctx контекст ГОСТ 28147
@@ -205,13 +177,6 @@ UAPKIC_EXPORT int gost28147_final_mac8(Gost28147Ctx *ctx, ByteArray **mac);
  * @return код помилки
  */
 UAPKIC_EXPORT void gost28147_free(Gost28147Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму ГОСТ 28147.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int gost28147_self_test(void);
 
 #ifdef  __cplusplus
 }

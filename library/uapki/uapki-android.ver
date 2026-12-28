@@ -1,0 +1,10 @@
+/* The functions the library uapki exports on Android, everything else is hidden: also the static C++ runtime of the NDK */
+{
+    global:
+        process;
+        json_free;
+        set_jni;
+        uapki_session_*;
+    local:
+        *;
+};

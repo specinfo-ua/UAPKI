@@ -27,15 +27,21 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.List;
+
 /**
  * Провайдер сховищ ключів (метод PROVIDERS)
+ *
+ * @param modules модулі PKCS #11 провайдера PKCS11
  */
-public record CmProvider(String id, String description, String libVersion, String manufacturer, boolean supportListStorages) {
+public record CmProvider(String id, String apiVersion, String libVersion, String description, String manufacturer,
+                         boolean supportListStorages, Long flags, List<CmProviderModule> modules) {
 
     public CmProvider {
         id = Util.str(id);
-        description = Util.str(description);
+        apiVersion = Util.str(apiVersion);
         libVersion = Util.str(libVersion);
+        description = Util.str(description);
         manufacturer = Util.str(manufacturer);
     }
 }

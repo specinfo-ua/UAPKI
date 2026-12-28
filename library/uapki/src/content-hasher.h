@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -72,6 +72,14 @@ public:
         const std::vector<uint8_t>& suffix,
         ByteArray** baHash
     ) const;
+    //  The content is added to a hash that is computed by parts
+    int update (
+        HashCtx* hashCtx
+    ) const;
+    //  The octets of the content: for a file and a memory area they are read (copied)
+    int getBytes (
+        ByteArray** baBytes
+    ) const;
     void reset (void);
     int setContent (
         const ByteArray* baBytes,
@@ -89,8 +97,17 @@ public:
     const ByteArray* getContentBytes (void) const {
         return m_Bytes;
     }
+    const std::string& getFilename (void) const {
+        return m_Filename;
+    }
     const ByteArray* getHashValue (void) const {
         return m_Value.get();
+    }
+    const uint8_t* getMemoryPtr (void) const {
+        return m_MemoryPtr;
+    }
+    size_t getMemorySize (void) const {
+        return m_MemorySize;
     }
     SourceType getSourceType (void) const {
         return m_SourceType;

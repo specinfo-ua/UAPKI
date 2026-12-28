@@ -34,10 +34,15 @@ import java.util.List;
 
 /**
  * Механізм (алгоритм ключа) сховища ключів
+ *
+ * @param keyAlgo механізм захисту ключів: алгоритми ключів, з якими він використовується (OID)
+ * @param dhKdf   механізм захисту ключів: функції формування ключа, з якими він використовується (OID)
  */
 public record MechanismInfo(
         String id,
         String name,
+        List<String> keyAlgo,
+        List<String> dhKdf,
         @SerializedName("keyParam") List<String> keyParamRaw,
         @SerializedName("signAlgo") List<String> signAlgoRaw) {
 

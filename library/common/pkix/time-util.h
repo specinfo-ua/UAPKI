@@ -59,6 +59,15 @@ namespace TimeUtil {
     std::string tmToFtime (
         const ::tm& tmData
     );
+    //  xs:dateTime (XML Schema, part 2, 3.2.7): "2026-09-17T13:33:00Z", a fraction of a second and a time zone
+    //  ("+03:00") are allowed; without a time zone it is UTC
+    int xsdToMtime (
+        const std::string& xsdTime,
+        uint64_t& msTime
+    );
+    std::string mtimeToXsd (
+        const uint64_t msTime
+    );
 
     void msSleep (
         const uint32_t ms

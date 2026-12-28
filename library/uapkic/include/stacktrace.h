@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -59,14 +59,12 @@ typedef struct ErrorCtx_st {
     struct ErrorCtx_st *next;
 } ErrorCtx;
 
-#define ERROR_CREATE(error_code) stacktrace_create(FILE_MARKER, __LINE__, error_code, NULL)
+#define ERROR_CREATE(error_code) stacktrace_create(FILE_MARKER, __LINE__, error_code)
 #define ERROR_ADD(error_code) stacktrace_add(FILE_MARKER, __LINE__, error_code)
 
 UAPKIC_EXPORT const ErrorCtx *stacktrace_get_last(void);
-UAPKIC_EXPORT void stacktrace_create(const char *file, const size_t line, const int error_code, const char *msg);
+UAPKIC_EXPORT void stacktrace_create(const char *file, const size_t line, const int error_code);
 UAPKIC_EXPORT void stacktrace_add(const char *file, const size_t line, const int error_code);
-UAPKIC_EXPORT ErrorCtx *stacktrace_get_last_with_alloc(void);
-UAPKIC_EXPORT void error_ctx_free(ErrorCtx *err);
 UAPKIC_EXPORT void stacktrace_free_current(void);
 UAPKIC_EXPORT void stacktrace_finalize(void);
 

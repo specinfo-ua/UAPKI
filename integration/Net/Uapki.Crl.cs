@@ -90,10 +90,12 @@ public partial class Uapki
         public string AuthorityKeyId { get; init; } = string.Empty;
 
         [JsonPropertyName("crlNumber")]
-        public string CrlNumberRaw { get; init; } = string.Empty;
+        public string? CrlNumberRaw { get; init; }
         [JsonPropertyName("deltaCrlIndicator")]
         public string? DeltaCrlIndicatorRaw { get; init; }
         public List<RevokedCertInfo>? RevokedCerts { get; init; }
+        /// <summary>The addresses of the full CRL</summary>
+        public List<string>? DistributionPoints { get; init; }
         public List<string>? FreshestCRL { get; init; }
         [JsonIgnore]
         public DateTime ThisUpdate => ConvertUtcTimeToDateTime(ThisUpdateRaw);
@@ -102,133 +104,111 @@ public partial class Uapki
         public DateTime NextUpdate => ConvertUtcTimeToDateTime(NextUpdateRaw);
 
         [JsonIgnore]
-        public BigInteger CrlNumber => BigInteger.Parse(CrlNumberRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        public BigInteger? CrlNumber => ParseCrlNumber(CrlNumberRaw);
 
         [JsonIgnore]
-        public BigInteger? DeltaCrlIndicator => DeltaCrlIndicatorRaw is null ? null : BigInteger.Parse(DeltaCrlIndicatorRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        public BigInteger? DeltaCrlIndicator => ParseCrlNumber(DeltaCrlIndicatorRaw);
 
         [JsonIgnore]
         public bool IsObsolete { get { return (DateTime.UtcNow > NextUpdate); } }
     }
 
-    public class CrlInfoResult
+    //  A number is unsigned: "0" before it keeps the high bit from being read as the sign
+    private static BigInteger? ParseCrlNumber(string? hex)
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public CrlInfo? Result { get; init; }
+        return string.IsNullOrEmpty(hex) ? null : BigInteger.Parse("0" + hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
     }
 
     public CrlInfo GetCrlInfo(string crlId, bool showRevokedCerts = true)
     {
         CheckInit();
 
-        string crl_info_cmd = Request("CRL_INFO", p =>
+        return Call(Request("CRL_INFO", p =>
         {
             p.WriteString("crlId", crlId);
             p.WriteBoolean("showRevokedCerts", showRevokedCerts);
-        });
-
-        var ret = JsonSerializer.Deserialize(Process(crl_info_cmd), jsonCtx.CrlInfoResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
-        return ret.Result;
+        }), jsonCtx.CrlInfo);
     }
 
-    public CrlInfo GetCrlInfo(byte[] bytes)
+    public CrlInfo GetCrlInfo(byte[] bytes, bool showRevokedCerts = true)
     {
-        string crl_info_cmd = Request("CRL_INFO", p => p.WriteBase64String("bytes", bytes));
-
-        var ret = JsonSerializer.Deserialize(Process(crl_info_cmd), jsonCtx.CrlInfoResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result ?? throw new UapkiException(0x2001);
+        return Call(Request("CRL_INFO", p =>
+        {
+            p.WriteBase64String("bytes", bytes);
+            p.WriteBoolean("showRevokedCerts", showRevokedCerts);
+        }), jsonCtx.CrlInfo);
     }
 
-    public class CrlAddResponse
+    public class AddedCrl
     {
         public string CrlId { get; init; } = string.Empty;
+        /// <summary>The CRL was not in the cache</summary>
         public bool IsUnique { get; init; }
     }
 
-    public class CrlAddResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public CrlAddResponse? Result { get; init; }
-    }
-
-    public void ImportCrl(byte[] crl, bool permanent = true)
+    public AddedCrl ImportCrl(byte[] crl, bool permanent = true)
     {
         CheckInit();
 
-        string add_crl_cmd = Request("ADD_CRL", p =>
+        return Call(Request("ADD_CRL", p =>
         {
             p.WriteBase64String("bytes", crl);
             p.WriteBoolean("permanent", permanent);
-        });
-
-        var ret = JsonSerializer.Deserialize(Process(add_crl_cmd), jsonCtx.CrlAddResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+        }), jsonCtx.AddedCrl);
     }
 
     public void RemoveCrl(string crlId, bool permanent = true)
     {
         CheckInit();
 
-        string remove_crl_cmd = Request("REMOVE_CRL", p =>
+        Call(Request("REMOVE_CRL", p =>
         {
             p.WriteString("crlId", crlId);
             p.WriteBoolean("permanent", permanent);
-        });
-
-        var ret = JsonSerializer.Deserialize(Process(remove_crl_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+        }));
     }
 
-    private class CrlsList
-    {
-        public List<string> CrlIds { get; init; } = new List<string>();
-        public int Count { get; init; }
-        public int Offset { get; init; }
-        public int PageSize { get; init; }
-        public List<CrlInfo>? CrlInfos { get; init; }
-    }
-
-    private class CrlsListResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public CrlsList? Result { get; init; }
-    }
-
-    public List<CrlInfo> GetAllCrls(bool showCrlInfos = true, int offset = 0, int? pageSize = null)
+    /// <summary>
+    /// Removes the CRLs that verified signatures brought into the cache
+    /// </summary>
+    public void RemoveTemporaryCrls()
     {
         CheckInit();
 
-        string list_crls_cmd = Request("LIST_CRLS", p =>
+        Call(Request("REMOVE_CRL"));
+    }
+
+    /// <summary>A part of the list of the CRLs of the cache</summary>
+    public class CrlsList
+    {
+        public List<string> CrlIds { get; init; } = new List<string>();
+        /// <summary>null - not asked for</summary>
+        public List<CrlInfo>? CrlInfos { get; init; }
+        /// <summary>How many CRLs the cache has</summary>
+        public int Count { get; init; }
+        public int Offset { get; init; }
+        public int PageSize { get; init; }
+    }
+
+    /// <summary>
+    /// The CRLs of the cache (the method LIST_CRLS): from the number offset, pageSize of them; null - all
+    /// </summary>
+    public CrlsList ListCrls(bool showCrlInfos = false, int offset = 0, int? pageSize = null)
+    {
+        CheckInit();
+
+        return Call(Request("LIST_CRLS", p =>
         {
             p.WriteBoolean("showCrlInfos", showCrlInfos);
             p.WriteNumber("offset", offset);
-            if (pageSize.HasValue)
-                p.WriteNumber("pageSize", pageSize.Value);
-            else
-                p.WriteNull("pageSize");
-        });
+            WriteOptional(p, "pageSize", pageSize);
+        }), jsonCtx.CrlsList);
+    }
 
-        var ret = JsonSerializer.Deserialize(Process(list_crls_cmd), jsonCtx.CrlsListResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result?.CrlInfos is not null)
-            return ret.Result!.CrlInfos;
-
-        return new List<CrlInfo>();
+    /// <param name="showCrlInfos">false - only the identifier of every CRL</param>
+    public List<CrlInfo> GetAllCrls(bool showCrlInfos = true, int offset = 0, int? pageSize = null)
+    {
+        var list = ListCrls(showCrlInfos, offset, pageSize);
+        return list.CrlInfos ?? list.CrlIds.Select(id => new CrlInfo() { CrlId = id }).ToList();
     }
 }

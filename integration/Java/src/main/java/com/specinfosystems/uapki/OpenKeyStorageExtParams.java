@@ -32,7 +32,13 @@ package com.specinfosystems.uapki;
  */
 public class OpenKeyStorageExtParams {
     private String deviceType;
+    private PfxConfig createPfx;
+    byte[] bytes;
 
     public String getDeviceType() { return deviceType; }
     public OpenKeyStorageExtParams setDeviceType(String deviceType) { this.deviceType = deviceType; return this; }
+
+    /** PKCS12, CREATE: як шифрується новий файл; за замовчуванням - як задано під час INIT */
+    public PfxConfig getCreatePfx() { return createPfx; }
+    public OpenKeyStorageExtParams setCreatePfx(PfxConfig createPfx) { this.createPfx = createPfx; return this; }
 }

@@ -53,10 +53,7 @@
       "method": "OPEN",
       "parameters": {
         "provider": "PKCS12",
-        "storage": "test-dstu-2023.p12", // Для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
-        //"storage": "test-dstu-augusto.p12",
-        //"storage": "Key-6.pfx",
-        //"storage": "test.jks",
+        "storage": "pki/keys/dstu4145-m257.p12", // Для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
         "password": "testpassword",
         "mode": "RO"
       }
@@ -69,9 +66,7 @@
       "comment": "Обрання ключа з переліку ключів на носії (та отримання його сертифікату)",
       "method": "SELECT_KEY",
       "parameters": {
-        "id": "ED52D19E9459EC99AD3853A6AD4C71EB25AC4C8AB92438A2E3889D3AC044174F" // Actual key (SIGN) for 'test-dstu-2023.p12'
-        //"id": "55403B0C745342F1F939606EF3B6F367DDD9424E05D9CB16A89DC57E475E6EBC" // Actual key (KEP) for 'test-dstu-2023.p12'
-        //"id": "BCB3BE7274D075DD52252B67D74AA281D568B8A05B0DF8F3D5C7F69D00BC1370" // Actual key for 'test-dstu-augusto.p12'
+        "id": "B61A86B1F012D8E66B8CB78E78EE56335A6740971804D75C364C0AB6C8D96EFF" // pki/keys/dstu4145-m257.p12 keyId
       }
     },
     {

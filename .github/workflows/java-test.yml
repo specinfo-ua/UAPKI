@@ -29,20 +29,18 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ make libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ make
 
       - name: Configure
         run: cmake -S library -B build-native -DUAPKI_DISABLE_COPY=ON
 
       - name: Build native libraries
-        run: cmake --build build-native --target uapki cm-pkcs12 -j"$(nproc)"
+        run: cmake --build build-native --target uapki -j"$(nproc)"
 
       - name: Build and test
         working-directory: integration/Java
         env:
-          UAPKI_CM_PROVIDERS: ${{ github.workspace }}/build-native/cm-pkcs12
           UAPKI_TEST_DATA: ${{ github.workspace }}/library/test/data
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build-native/uapki:${{ github.workspace }}/build-native/uapkic:${{ github.workspace }}/build-native/uapkif:${{ github.workspace }}/build-native/cm-pkcs12
         run: ./gradlew build -Djna.library.path=${{ github.workspace }}/build-native/uapki
 
   test-windows:
@@ -60,12 +58,11 @@ jobs:
         run: cmake -A x64 -S library -B build-native -DUAPKI_DISABLE_COPY=ON
 
       - name: Build native libraries
-        run: cmake --build build-native --config Release --target uapki cm-pkcs12
+        run: cmake --build build-native --config Release --target uapki
 
       - name: Build and test
         working-directory: integration/Java
         shell: pwsh
         env:
-          UAPKI_CM_PROVIDERS: ${{ github.workspace }}\build-native\Release
           UAPKI_TEST_DATA: ${{ github.workspace }}\library\test\data
         run: ./gradlew.bat build "-Djna.library.path=${{ github.workspace }}\build-native\Release"

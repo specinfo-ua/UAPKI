@@ -52,6 +52,7 @@ int uapki_session_key_create (UapkiNS::Context& context, JSON_Object* joParams, 
 
     DO(storage->sessionCreateKey(s_keyparam));
     DO(storage->keyGetInfo(&sba_keyid));
+    DO(uapki_session_select_new_key(context, sba_keyid.get()));
 
     DO(json_object_set_hex(joResult, "id", sba_keyid.get()));
 

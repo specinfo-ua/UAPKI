@@ -52,10 +52,10 @@ credit the reporter, unless you prefer to stay anonymous.
 
 In scope:
 
-- the libraries `uapki`, `uapkic`, `uapkif` and the storage providers (`cm-*`) in `library/`;
+- the library `uapki` with its parts `uapkic`, `uapkif` and the storage providers (`cm-*`) in `library/`;
 - the language bindings in `integration/`;
 - the build scripts and the CI workflows of this repository.
 
-Third-party components bundled with the library (for example the prebuilt libcurl in `library/common/curl`): please
+Third-party components bundled with the library (see `THIRD-PARTY-NOTICES`): please
 report a vulnerability in such a component to its authors, and let us know as well, so that we can update the bundled
 version.

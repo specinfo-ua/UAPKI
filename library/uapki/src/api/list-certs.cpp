@@ -52,7 +52,7 @@ static int basicconstraints_to_json (
     if (!basic_constraints) return RET_UAPKI_INVALID_STRUCT;
 
     if (basic_constraints->cA) {
-        const bool is_ca = (basic_constraints->cA != 0);
+        const bool is_ca = (*basic_constraints->cA != 0);
         DO_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "isCa", is_ca));
     }
 

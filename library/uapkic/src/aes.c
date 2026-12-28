@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -31,9 +31,11 @@
 #include <memory.h>
 
 #include "macros-internal.h"
+#include "self-test-internal.h"
 #include "byte-array-internal.h"
 #include "aes.h"
 #include "byte-utils-internal.h"
+#include "math-gf2m-internal.h"
 #include "drbg.h"
 
 #define AES_BLOCK_LEN 16
@@ -42,6 +44,7 @@
 #define AES_KEY256_LEN 32
 
 typedef enum {
+    AES_MODE_NONE = 0,      /* ключ не задано */
     AES_MODE_ECB,
     AES_MODE_CTR,
     AES_MODE_CFB,
@@ -68,6 +71,8 @@ struct AesCtx_st {
     size_t tag_len;
     AesCbcMacPadding cbc_mac_padding;
     CipherMode mode_id;
+    Gf2mCtx *gcm_field;     /* поле GF(2^128) режиму GCM */
+    bool wrap_inverse;      /* загортання ключа на функції розшифрування блока (aes_init_wrap_inverse) */
 };
 
 /*Precomputed sbox, shitf_rows and m_col operation for fast calculation*/
@@ -947,6 +952,8 @@ static int aes_base_init(AesCtx *ctx, const ByteArray *key)
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
 
+    ctx->mode_id = AES_MODE_NONE;
+
     key_len = ba_get_len(key);
     CHECK_PARAM(key_len == 16 || key_len == 24 || key_len == 32);
 
@@ -1220,159 +1227,89 @@ cleanup:
     return ret;
 }
 
-static int encrypt_ofb(AesCtx *ctx, const ByteArray *src, ByteArray **dst)
+static void xor_bytes(uint8_t* x, const uint8_t* a, const uint8_t* b, size_t n)
 {
-    uint8_t *gamma = ctx->gamma;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
+    size_t i;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
+    for (i = 0; i < n; i++) {
+        x[i] = a[i] ^ b[i];
+    }
+}
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(src->len));
+/* Наступний блок гами: CTR - зашифрований лічильник, OFB - зашифрована попередня гама. */
+static void next_gamma(AesCtx *ctx)
+{
+    size_t i;
 
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < AES_BLOCK_LEN && data_off < src->len) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset++];
-            data_off++;
+    if (ctx->mode_id == AES_MODE_CTR) {
+        block_encrypt(ctx, ctx->feed, ctx->gamma);
+        for (i = AES_BLOCK_LEN; i > 0; i--) {
+            if (++ctx->feed[i - 1] != 0) {
+                break;
+            }
         }
+    } else {
+        block_encrypt(ctx, ctx->gamma, ctx->gamma);
+    }
+}
 
+/* Режими CTR і OFB. Залишок гами йде на дані наступного виклику. */
+static int crypt_gamma(AesCtx *ctx, const ByteArray *in, ByteArray **out)
+{
+    ByteArray *data = NULL;
+    size_t off, part_len;
+    int ret = RET_OK;
+
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+
+    for (off = 0; off < in->len; off += part_len) {
         if (ctx->offset == AES_BLOCK_LEN) {
-            block_encrypt(ctx, gamma, gamma);
+            next_gamma(ctx);
             ctx->offset = 0;
         }
+        part_len = AES_BLOCK_LEN - ctx->offset;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
+        }
+        xor_bytes(&data->buf[off], &in->buf[off], &ctx->gamma[ctx->offset], part_len);
+        ctx->offset += part_len;
     }
 
-    if (data_off < src->len) {
-        /* Шифрування блоками по AES_BLOCK_LEN байт. */
-        for (; data_off + AES_BLOCK_LEN <= src->len; data_off += AES_BLOCK_LEN) {
-            aes_xor(&src->buf[data_off], ctx->gamma, &out->buf[data_off]);
+    *out = data;
+
+cleanup:
+
+    return ret;
+}
+
+/* Режим CFB: гама - зашифрований попередній блок шифротексту; прочитані байти гами замінюються шифротекстом. */
+static int crypt_cfb(AesCtx *ctx, const ByteArray *in, bool is_encrypt, ByteArray **out)
+{
+    ByteArray *data = NULL;
+    const ByteArray *cipher;
+    size_t off, part_len;
+    int ret = RET_OK;
+
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    cipher = is_encrypt ? data : in;
+
+    for (off = 0; off < in->len; off += part_len) {
+        if (ctx->offset == AES_BLOCK_LEN) {
             block_encrypt(ctx, ctx->gamma, ctx->gamma);
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < src->len; data_off++) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
-    out = NULL;
-
-cleanup:
-
-    ba_free(out);
-
-    return ret;
-}
-
-static int encrypt_cfb(AesCtx *ctx, const ByteArray *src, ByteArray **dst)
-{
-    uint8_t *gamma = ctx->gamma;
-    uint8_t *feed = ctx->feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(src->len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < AES_BLOCK_LEN && data_off < src->len) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off++];
-        }
-
-        if (ctx->offset == AES_BLOCK_LEN) {
-            block_encrypt(ctx, feed, gamma);
             ctx->offset = 0;
         }
+        part_len = AES_BLOCK_LEN - ctx->offset;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
+        }
+        xor_bytes(&data->buf[off], &in->buf[off], &ctx->gamma[ctx->offset], part_len);
+        memcpy(&ctx->gamma[ctx->offset], &cipher->buf[off], part_len);
+        ctx->offset += part_len;
     }
 
-    if (data_off < src->len) {
-        /* Шифрування блоками по AES_BLOCK_LEN байт. */
-        for (; data_off + AES_BLOCK_LEN <= src->len; data_off += AES_BLOCK_LEN) {
-            aes_xor(&src->buf[data_off], gamma, &out->buf[data_off]);
-            memcpy(feed, &out->buf[data_off], AES_BLOCK_LEN);
-
-            block_encrypt(ctx, feed, gamma);
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < src->len; data_off++) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off];
-        }
-    }
-
-    *dst = out;
-    out = NULL;
+    *out = data;
 
 cleanup:
-
-    ba_free(out);
-
-    return ret;
-}
-
-static int decrypt_cfb(AesCtx *ctx, const ByteArray *src, ByteArray **dst)
-{
-    int ret = RET_OK;
-    uint8_t *gamma = ctx->gamma;
-    uint8_t *feed = ctx->feed;
-    size_t data_off = 0;
-    ByteArray *out = NULL;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(src->len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < AES_BLOCK_LEN && data_off < src->len) {
-            feed[ctx->offset] = src->buf[data_off];
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset++];
-            data_off++;
-        }
-
-        if (ctx->offset == AES_BLOCK_LEN) {
-            block_encrypt(ctx, feed, gamma);
-            ctx->offset = 0;
-        }
-    }
-
-    if (data_off < src->len) {
-        /* Розшифрування блоками по AES_BLOCK_LEN байт. */
-        for (; data_off + AES_BLOCK_LEN <= src->len; data_off += AES_BLOCK_LEN) {
-            memcpy(feed, &src->buf[data_off], AES_BLOCK_LEN);
-            aes_xor(&src->buf[data_off], gamma, &out->buf[data_off]);
-
-            block_encrypt(ctx, feed, gamma);
-        }
-
-
-        /* Розшифрування останнього неповного блока. */
-        for (; data_off < src->len; data_off++) {
-            feed[ctx->offset] = src->buf[data_off];
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
-    out = NULL;
-
-cleanup:
-
-    ba_free(out);
 
     return ret;
 }
@@ -1419,6 +1356,10 @@ static int decrypt_cbc(AesCtx *ctx, const ByteArray *src, ByteArray **dst)
     CHECK_PARAM(src != NULL);
     CHECK_PARAM(dst != NULL);
 
+    if (src->len % AES_BLOCK_LEN != 0) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
+
     CHECK_NOT_NULL(out = ba_copy_with_alloc(src, 0, 0));
 
     for (; data_off + AES_BLOCK_LEN <= src->len; data_off += AES_BLOCK_LEN) {
@@ -1438,70 +1379,12 @@ cleanup:
     return ret;
 }
 
-static void gamma_gen(uint8_t *gamma, size_t size)
-{
-    do {
-        size--;
-        gamma[size]++;
-    } while (gamma[size] == 0);
-}
-
-static int encrypt_ctr(AesCtx *ctx, const ByteArray *src, ByteArray **dst)
-{
-    uint8_t *gamma = ctx->gamma;
-    uint8_t *feed = ctx->feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(src->len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < AES_BLOCK_LEN && data_off < src->len) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset];
-            data_off++;
-            ctx->offset++;
-        }
-
-        if (ctx->offset == AES_BLOCK_LEN) {
-            block_encrypt(ctx, feed, gamma);
-            gamma_gen(feed, AES_BLOCK_LEN);
-            ctx->offset = 0;
-        }
-    }
-
-    if (data_off < src->len) {
-        /* Шифрування блоками по 8 байт. */
-        for (; data_off + AES_BLOCK_LEN <= src->len; data_off += AES_BLOCK_LEN) {
-            aes_xor(&src->buf[data_off], gamma, &out->buf[data_off]);
-
-            block_encrypt(ctx, feed, gamma);
-            gamma_gen(feed, AES_BLOCK_LEN);
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < src->len; data_off++) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
-    out = NULL;
-
-cleanup:
-
-    ba_free(out);
-
-    return ret;
-}
-
 AesCtx *aes_alloc(void)
 {
+    if (self_test_require(SELF_TEST_ID_AES) != RET_OK) {
+        return NULL;
+    }
+
     AesCtx *ctx = NULL;
     int ret = RET_OK;
 
@@ -1527,13 +1410,14 @@ int aes_generate_key(size_t key_len, ByteArray **key)
 
 cleanup:
 
-    ba_free(k);
+    ba_free_private(k);
     return ret;
 }
 
 void aes_free(AesCtx *ctx)
 {
     if (ctx) {
+        gf2m_free(ctx->gcm_field);
         secure_zero(ctx, sizeof(AesCtx));
         free(ctx);
     }
@@ -1577,14 +1461,10 @@ int aes_init_ofb(AesCtx *ctx, const ByteArray *key, const ByteArray *iv)
     int ret = RET_OK;
 
     DO(aes_base_init(ctx, key));
-
     DO(aes_iv_init(ctx, iv));
-
-    ctx->mode_id = AES_MODE_OFB;
-
     memcpy(ctx->gamma, ctx->iv, AES_BLOCK_LEN);
-    DO(ba_to_uint8(iv, ctx->feed, AES_BLOCK_LEN));
     ctx->offset = AES_BLOCK_LEN;
+    ctx->mode_id = AES_MODE_OFB;
 
 cleanup:
 
@@ -1597,12 +1477,9 @@ int aes_init_cfb(AesCtx *ctx, const ByteArray *key, const ByteArray *iv)
 
     DO(aes_base_init(ctx, key));
     DO(aes_iv_init(ctx, iv));
-
-    ctx->mode_id = AES_MODE_CFB;
-
     memcpy(ctx->gamma, ctx->iv, AES_BLOCK_LEN);
-    DO(ba_to_uint8(iv, ctx->feed, AES_BLOCK_LEN));
     ctx->offset = AES_BLOCK_LEN;
+    ctx->mode_id = AES_MODE_CFB;
 
 cleanup:
 
@@ -1614,14 +1491,10 @@ int aes_init_ctr(AesCtx *ctx, const ByteArray *key, const ByteArray *iv)
     int ret = RET_OK;
 
     DO(aes_base_init(ctx, key));
-
     DO(aes_iv_init(ctx, iv));
-
-    ctx->mode_id = AES_MODE_CTR;
-
-    memcpy(ctx->gamma, ctx->iv, AES_BLOCK_LEN);
-    DO(ba_to_uint8(iv, ctx->feed, AES_BLOCK_LEN));
+    memcpy(ctx->feed, ctx->iv, AES_BLOCK_LEN);
     ctx->offset = AES_BLOCK_LEN;
+    ctx->mode_id = AES_MODE_CTR;
 
 cleanup:
 
@@ -1656,9 +1529,31 @@ int aes_init_wrap(AesCtx* ctx, const ByteArray* key, const ByteArray* iv)
     init_revert_rkey(ctx);
 
     ctx->mode_id = AES_MODE_WRAP;
+    ctx->wrap_inverse = false;
 
 cleanup:
     return ret;
+}
+
+/* Блокове перетворення загортання ключа: зашифрування блока або, для wrap_inverse, розшифрування */
+static void kw_forward(AesCtx* ctx, uint8_t* block)
+{
+    if (ctx->wrap_inverse) {
+        block_decrypt(ctx, block, block);
+    }
+    else {
+        block_encrypt(ctx, block, block);
+    }
+}
+
+static void kw_backward(AesCtx* ctx, uint8_t* block)
+{
+    if (ctx->wrap_inverse) {
+        block_encrypt(ctx, block, block);
+    }
+    else {
+        block_decrypt(ctx, block, block);
+    }
 }
 
 /* Функція обгортання W (SP 800-38F, 6.1): a - 8 байтів значення A (вхід/вихід), r - n >= 2 напівблоків */
@@ -1672,7 +1567,7 @@ static void kw_w(AesCtx* ctx, uint8_t* a, uint8_t* r, size_t r_len)
         ptr = r;
         for (i = 0; i < r_len; i += 8, t++, ptr += 8) {
             memcpy(tmp + 8, ptr, 8);
-            block_encrypt(ctx, tmp, tmp);
+            kw_forward(ctx, tmp);
             tmp[7] ^= (uint8_t)t;
             tmp[6] ^= (uint8_t)(t >> 8);
             tmp[5] ^= (uint8_t)(t >> 16);
@@ -1699,7 +1594,7 @@ static void kw_w_inv(AesCtx* ctx, uint8_t* a, uint8_t* r, size_t r_len)
             tmp[5] ^= (uint8_t)(t >> 16);
             tmp[4] ^= (uint8_t)(t >> 24);
             memcpy(tmp + 8, ptr, 8);
-            block_decrypt(ctx, tmp, tmp);
+            kw_backward(ctx, tmp);
             memcpy(ptr, tmp + 8, 8);
         }
     }
@@ -1762,13 +1657,13 @@ static int aes_unwrap(AesCtx* ctx, const ByteArray* encrypted_key, ByteArray** d
     memcpy(out, encrypted_key->buf + 8, inlen);
     kw_w_inv(ctx, a, out, inlen);
 
-    if (memcmp(ctx->iv, a, 8) != 0) {
+    if (!secure_equal(ctx->iv, a, 8)) {
         SET_ERROR(RET_INVALID_MAC);
     }
 
 cleanup:
     if (ret != RET_OK) {
-        ba_free(*decrypted_key);
+        ba_free_private(*decrypted_key);
         *decrypted_key = NULL;
     }
     return ret;
@@ -1788,6 +1683,18 @@ int aes_init_wrap_pad(AesCtx* ctx, const ByteArray* key)
     init_revert_rkey(ctx);
 
     ctx->mode_id = AES_MODE_WRAP_PAD;
+    ctx->wrap_inverse = false;
+
+cleanup:
+    return ret;
+}
+
+int aes_init_wrap_inverse(AesCtx* ctx, const ByteArray* key, bool pad)
+{
+    int ret = RET_OK;
+
+    DO(pad ? aes_init_wrap_pad(ctx, key) : aes_init_wrap(ctx, key, NULL));
+    ctx->wrap_inverse = true;
 
 cleanup:
     return ret;
@@ -1823,7 +1730,7 @@ static int aes_wrap_pad(AesCtx* ctx, const ByteArray* key, ByteArray** encrypted
 
     if (padded_len == 8) {
         /* Один напівблок даних: C = CIPH_K(S) */
-        block_encrypt(ctx, out, out);
+        kw_forward(ctx, out);
     }
     else {
         kw_w(ctx, out, out + 8, padded_len);
@@ -1856,7 +1763,7 @@ static int aes_unwrap_pad(AesCtx* ctx, const ByteArray* encrypted_key, ByteArray
     MALLOC_CHECKED(out, inlen + 8);
     memcpy(out, encrypted_key->buf, inlen + 8);
     if (inlen == 8) {
-        block_decrypt(ctx, out, out);
+        kw_backward(ctx, out);
     }
     else {
         kw_w_inv(ctx, out, out + 8, inlen);
@@ -1902,13 +1809,11 @@ int aes_encrypt(AesCtx *ctx, const ByteArray *in, ByteArray **out)
         DO(encrypt_ecb(ctx, in, out));
         break;
     case AES_MODE_CTR:
-        DO(encrypt_ctr(ctx, in, out));
+    case AES_MODE_OFB:
+        DO(crypt_gamma(ctx, in, out));
         break;
     case AES_MODE_CFB:
-        DO(encrypt_cfb(ctx, in, out));
-        break;
-    case AES_MODE_OFB:
-        DO(encrypt_ofb(ctx, in, out));
+        DO(crypt_cfb(ctx, in, true, out));
         break;
     case AES_MODE_CBC:
         DO(encrypt_cbc(ctx, in, out));
@@ -1941,13 +1846,11 @@ int aes_decrypt(AesCtx *ctx, const ByteArray *in, ByteArray **out)
         DO(decrypt_ecb(ctx, in, out));
         break;
     case AES_MODE_CTR:
-        DO(encrypt_ctr(ctx, in, out));
+    case AES_MODE_OFB:
+        DO(crypt_gamma(ctx, in, out));
         break;
     case AES_MODE_CFB:
-        DO(decrypt_cfb(ctx, in, out));
-        break;
-    case AES_MODE_OFB:
-        DO(encrypt_ofb(ctx, in, out));
+        DO(crypt_cfb(ctx, in, false, out));
         break;
     case AES_MODE_CBC:
         DO(decrypt_cbc(ctx, in, out));
@@ -1984,42 +1887,65 @@ cleanup:
    ((uint8_t *)(p))[6] = ((uint64_t)(a) >> 8) & 0xFFU, \
    ((uint8_t *)(p))[7] = ((uint64_t)(a) >> 0) & 0xFFU
 
-static void xor_bytes(uint8_t* x, const uint8_t* a, const uint8_t* b, size_t n)
+/* Геш GCM: S = (S ^ блок) * H для кожного блока даних; неповний останній блок доповнюється нулями */
+static void gcm_hash(const AesCtx* ctx, const uint8_t* data, size_t len, uint8_t* S)
 {
-    size_t i;
+    const uint8_t* H = ctx->gamma;
+    const size_t tail_len = len % AES_BLOCK_LEN;
+    uint8_t last_block[AES_BLOCK_LEN] = { 0 };
 
-    for (i = 0; i < n; i++) {
-        x[i] = a[i] ^ b[i];
+    gf2m_hash_blocks(ctx->gcm_field, AES_BLOCK_LEN, true, H, data, len / AES_BLOCK_LEN, S);
+    if (tail_len != 0) {
+        memcpy(last_block, data + len - tail_len, tail_len);
+        gf2m_hash_blocks(ctx->gcm_field, AES_BLOCK_LEN, true, H, last_block, 1, S);
     }
 }
 
-static void gcm_mul(uint8_t* r, const uint8_t* a, const uint8_t* b)
+/* Гамування GCM: лічильник - чотири останні октети блока J, перед кожним блоком збільшується */
+static void gcm_crypt(AesCtx* ctx, const uint8_t* in, size_t len, uint8_t* out)
 {
-    static const uint8_t ieee_bit[] = { 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 };
-    static const uint8_t rp[] = { 0x00, 0xE1 };
-    uint8_t Z[16], V[16];
-    uint8_t x, y, z;
+    uint8_t* J = ctx->iv;
+    uint8_t gamma[AES_BLOCK_LEN];
+    size_t i, l;
 
-    memset(Z, 0, 16);
-    memcpy(V, a, 16);
-    for (x = 0; x < 128; x++) {
-        if (b[x >> 3] & ieee_bit[x & 7]) {
-            for (y = 0; y < 16; y++) {
-                Z[y] ^= V[y];
+    for (; len > 0; in += l, out += l, len -= l) {
+        l = len < AES_BLOCK_LEN ? len : AES_BLOCK_LEN;
+        for (i = 15; i >= 12; i--) {
+            J[i]++;
+            if (J[i] != 0) {
+                break;
             }
         }
-        z = V[15] & 0x01;
-        for (y = 15; y > 0; y--) {
-            V[y] = (V[y] >> 1) | ((V[y - 1] << 7) & 0x80);
-        }
-        V[0] >>= 1;
-        V[0] ^= rp[z];
+        block_encrypt(ctx, J, gamma);
+        xor_bytes(out, in, gamma, l);
     }
-    memcpy(r, Z, 16);
+    secure_zero(gamma, sizeof(gamma));
+}
+
+/* Імітовставка GCM: геш відкритих даних, шифротексту і їхніх довжин, накритий зашифрованим J0 (mask) */
+static void gcm_tag(const AesCtx* ctx, const ByteArray* auth_data, const ByteArray* cipher_text, const uint8_t* mask, uint8_t* tag)
+{
+    const size_t a_len = auth_data ? auth_data->len : 0;
+    const size_t c_len = cipher_text ? cipher_text->len : 0;
+    uint8_t lengths[AES_BLOCK_LEN];
+    uint8_t S[AES_BLOCK_LEN] = { 0 };
+
+    if (a_len > 0) {
+        gcm_hash(ctx, auth_data->buf, a_len, S);
+    }
+    if (c_len > 0) {
+        gcm_hash(ctx, cipher_text->buf, c_len, S);
+    }
+    STORE64BE(a_len * 8, lengths);
+    STORE64BE(c_len * 8, lengths + 8);
+    gcm_hash(ctx, lengths, AES_BLOCK_LEN, S);
+    xor_bytes(tag, mask, S, AES_BLOCK_LEN);
+    secure_zero(S, sizeof(S));
 }
 
 int aes_init_gcm(AesCtx* ctx, const ByteArray* key, const ByteArray* iv, const size_t tag_len)
 {
+    static const int gcm_polynomial[5] = { 128, 7, 2, 1, 0 };
     int ret = RET_OK;
     uint8_t* H;
     uint8_t* J;
@@ -2043,6 +1969,9 @@ int aes_init_gcm(AesCtx* ctx, const ByteArray* key, const ByteArray* iv, const s
     J = ctx->iv;
 
     DO(aes_base_init(ctx, key));
+    if (ctx->gcm_field == NULL) {
+        CHECK_NOT_NULL(ctx->gcm_field = gf2m_alloc(gcm_polynomial, 5));
+    }
     ctx->mode_id = AES_MODE_GCM;
     ctx->tag_len = tag_len;
 
@@ -2055,25 +1984,12 @@ int aes_init_gcm(AesCtx* ctx, const ByteArray* key, const ByteArray* iv, const s
         J[15] = 1;
     }
     else {
-        uint8_t tmp[16];
-        size_t l;
-        uint8_t* ptr = iv->buf;
+        uint8_t lengths[AES_BLOCK_LEN] = { 0 };
 
-        memset(J, 0, 16);
-
-        while (iv_len > 0) {
-            l = iv_len < 16 ? iv_len : 16;
-            xor_bytes(J, J, ptr, l);
-            gcm_mul(J, J, H);
-            ptr += l;
-            iv_len -= l;
-        }
-
-        memset(tmp, 0, 8);
-        STORE64BE(iv->len * 8, tmp + 8);
-
-        xor_bytes(J, J, tmp, 16);
-        gcm_mul(J, J, H);
+        STORE64BE(iv_len * 8, lengths + 8);
+        memset(J, 0, AES_BLOCK_LEN);
+        gcm_hash(ctx, iv->buf, iv_len, J);
+        gcm_hash(ctx, lengths, AES_BLOCK_LEN, J);
     }
 
 cleanup:
@@ -2084,83 +2000,21 @@ static int aes_encrypt_gcm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
     ByteArray** tag, ByteArray** cipher_text)
 {
     int ret = RET_OK;
-    size_t a_len = 0;
-    size_t pt_len = 0;
-    size_t i, l;
-    uint8_t tmp[16];
-    uint8_t S[16];
+    uint8_t mask[AES_BLOCK_LEN];
+    uint8_t full_tag[AES_BLOCK_LEN];
     ByteArray* ba_tag = NULL;
     ByteArray* ba_ct = NULL;
-    uint8_t* H;
-    uint8_t* J;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(tag != NULL);
 
-    H = ctx->gamma;
-    J = ctx->iv;
-
-    CHECK_NOT_NULL(ba_tag = ba_alloc_by_len(ctx->tag_len));
-
-    block_encrypt(ctx, ctx->iv, tmp);
-    memcpy(ba_tag->buf, tmp, ctx->tag_len);
-
-    memset(S, 0, 16);
-
-    if (auth_data) {
-        uint8_t* ptr = auth_data->buf;
-        a_len = auth_data->len;
-
-        while (a_len > 0) {
-            l = a_len < 16 ? a_len : 16;
-            xor_bytes(S, S, ptr, l);
-            gcm_mul(S, S, H);
-            ptr += l;
-            a_len -= l;
-        }
-
-        a_len = auth_data->len;
-    }
-
+    block_encrypt(ctx, ctx->iv, mask);
     if (plain_text) {
-        uint8_t* pt_ptr = plain_text->buf;
-        uint8_t* ct_ptr;
-        pt_len = plain_text->len;
-
-        CHECK_NOT_NULL(ba_ct = ba_alloc_by_len(pt_len));
-        ct_ptr = ba_ct->buf;
-
-        while (pt_len > 0) {
-            l = pt_len < 16 ? pt_len : 16;
-
-            for (i = 15; i >= 12; i--) {
-                J[i]++;
-                if (J[i] != 0) { 
-                    break; 
-                }
-            }
-
-            block_encrypt(ctx, J, tmp);
-            xor_bytes(ct_ptr, pt_ptr, tmp, l);
-
-            xor_bytes(S, S, ct_ptr, l);
-            gcm_mul(S, S, H);
-
-            pt_ptr += l;
-            ct_ptr += l;
-            pt_len -= l;
-        }
-
-        pt_len = plain_text->len;
+        CHECK_NOT_NULL(ba_ct = ba_alloc_by_len(plain_text->len));
+        gcm_crypt(ctx, plain_text->buf, plain_text->len, ba_ct->buf);
     }
-
-    STORE64BE(a_len * 8, tmp);
-    STORE64BE(pt_len * 8, tmp + 8);
-
-    xor_bytes(S, S, tmp, 16);
-    gcm_mul(S, S, H);
-
-    xor_bytes(ba_tag->buf, ba_tag->buf, S, ctx->tag_len);
+    gcm_tag(ctx, auth_data, ba_ct, mask, full_tag);
+    CHECK_NOT_NULL(ba_tag = ba_alloc_from_uint8(full_tag, ctx->tag_len));
 
     *tag = ba_tag;
     ba_tag = NULL;
@@ -2179,92 +2033,28 @@ static int aes_decrypt_gcm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
     const ByteArray* tag, ByteArray** plain_text)
 {
     int ret = RET_OK;
-    size_t a_len = 0;
-    size_t ct_len = 0;
-    size_t i, l;
-    uint8_t _tag[16];
-    uint8_t tmp[16];
-    uint8_t S[16];
+    uint8_t mask[AES_BLOCK_LEN];
+    uint8_t full_tag[AES_BLOCK_LEN];
     ByteArray* ba_pt = NULL;
-    uint8_t* H;
-    uint8_t* J;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(tag != NULL);
 
-    H = ctx->gamma;
-    J = ctx->iv;
-
-    block_encrypt(ctx, ctx->iv, _tag);
-
-    memset(S, 0, 16);
-
-    if (auth_data) {
-        uint8_t* ptr = auth_data->buf;
-        a_len = auth_data->len;
-
-        while (a_len > 0) {
-            l = a_len < 16 ? a_len : 16;
-            xor_bytes(S, S, ptr, l);
-            gcm_mul(S, S, H);
-            ptr += l;
-            a_len -= l;
-        }
-
-        a_len = auth_data->len;
-    }
-
-    if (cipher_text) {
-        uint8_t* ct_ptr = cipher_text->buf;
-        uint8_t* pt_ptr;
-        ct_len = cipher_text->len;
-
-        CHECK_NOT_NULL(ba_pt = ba_alloc_by_len(ct_len));
-        pt_ptr = ba_pt->buf;
-
-        while (ct_len > 0) {
-            l = ct_len < 16 ? ct_len : 16;
-
-            xor_bytes(S, S, ct_ptr, l);
-            gcm_mul(S, S, H);
-
-            for (i = 15; i >= 12; i--) {
-                J[i]++;
-                if (J[i] != 0) {
-                    break;
-                }
-            }
-
-            block_encrypt(ctx, J, tmp);
-            xor_bytes(pt_ptr, ct_ptr, tmp, l);
-
-            pt_ptr += l;
-            ct_ptr += l;
-            ct_len -= l;
-        }
-
-        ct_len = cipher_text->len;
-    }
-
-    STORE64BE(a_len * 8, tmp);
-    STORE64BE(ct_len * 8, tmp + 8);
-
-    xor_bytes(S, S, tmp, 16);
-    gcm_mul(S, S, H);
-
-    xor_bytes(_tag, _tag, S, ctx->tag_len);
-
-    if (memcmp(_tag, tag->buf, ctx->tag_len)) {
+    block_encrypt(ctx, ctx->iv, mask);
+    gcm_tag(ctx, auth_data, cipher_text, mask, full_tag);
+    if ((tag->len != ctx->tag_len) || !secure_equal(full_tag, tag->buf, ctx->tag_len)) {
         SET_ERROR(RET_VERIFY_FAILED);
     }
 
     if (cipher_text) {
+        CHECK_NOT_NULL(ba_pt = ba_alloc_by_len(cipher_text->len));
+        gcm_crypt(ctx, cipher_text->buf, cipher_text->len, ba_pt->buf);
         *plain_text = ba_pt;
         ba_pt = NULL;
     }
 
 cleanup:
-    ba_free(ba_pt);
+    ba_free_private(ba_pt);
     return ret;
 }
 
@@ -2556,7 +2346,7 @@ static int aes_decrypt_ccm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
 
     xor_bytes(_tag, _tag, Y, ctx->tag_len);
 
-    if (memcmp(_tag, tag->buf, ctx->tag_len)) {
+    if ((tag->len != ctx->tag_len) || !secure_equal(_tag, tag->buf, ctx->tag_len)) {
         SET_ERROR(RET_VERIFY_FAILED);
     }
 
@@ -2566,7 +2356,7 @@ static int aes_decrypt_ccm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
     }
 
 cleanup:
-    ba_free(ba_pt);
+    ba_free_private(ba_pt);
     return ret;
 }
 
@@ -2617,15 +2407,6 @@ cleanup:
 
     return ret;
 }
-
-// NIST SP 800-38A
-static const char* aes_test_key[3] = {
-    "2b7e151628aed2a6abf7158809cf4f3c",
-    "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
-    "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4" 
-};
-static const char* aes_test_iv = "000102030405060708090a0b0c0d0e0f";
-static const char* aes_test_data = "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51";
 
 /*
  * CMAC (NIST SP 800-38B) та CBC-MAC (ISO/IEC 9797-1, MAC-алгоритм 1).
@@ -2789,797 +2570,4 @@ cleanup:
     return ret;
 }
 
-static int aes_ecb_self_test(void)
-{
-    static const char* expected[3] = {
-        "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf",
-        "bd334f1d6e45f25ff712a214571fa5cc974104846d0ad3ad7734ecb3ecee4eef",
-        "f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870"
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data = ba_alloc_from_hex(aes_test_data);
-    ByteArray* key = NULL;
-    ByteArray* exp = NULL;
-    ByteArray* act = NULL;
-    AesCtx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(aes_test_key[i]));
-        CHECK_NOT_NULL(exp = ba_alloc_from_hex(expected[i]));
-
-        DO(aes_init_ecb(ctx, key));
-        DO(aes_encrypt(ctx, data, &act));
-
-        if (ba_cmp(exp, act) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(act);
-        act = NULL;
-
-        DO(aes_decrypt(ctx, exp, &act));
-
-        if (ba_cmp(data, act) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(exp);
-        exp = NULL;
-        ba_free(act);
-        act = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_cbc_self_test(void)
-{
-    static const char* expected[3] = {
-        "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2",
-        "4f021db243bc633d7178183a9fa071e8b4d9ada9ad7dedf4e5e738763f69145a",
-        "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d"
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* data = ba_alloc_from_hex(aes_test_data);
-    ByteArray* iv = ba_alloc_from_hex(aes_test_iv);
-    ByteArray* key = NULL;
-    ByteArray* exp = NULL;
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(aes_test_key[i]));
-        CHECK_NOT_NULL(exp = ba_alloc_from_hex(expected[i]));
-
-        DO(aes_init_cbc(ctx, key, iv));
-        DO(aes_encrypt(ctx, data, &act));
-        if (ba_cmp(act, exp) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(act);
-        act = NULL;
-
-        DO(aes_init_cbc(ctx, key, iv));
-        DO(aes_decrypt(ctx, exp, &act));
-        if (ba_cmp(data, act) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(act);
-        act = NULL;
-        ba_free(exp);
-        exp = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(act);
-    ba_free(exp);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_ctr_self_test(void)
-{
-    static const char* expected[3] = {
-        "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff",
-        "1abc932417521ca24f2b0459fe7e6e0b090339ec0aa6faefd5ccc2c6f4ce8e94",
-        "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5"
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* data = ba_alloc_from_hex(aes_test_data);
-    ByteArray* iv = ba_alloc_from_hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
-    ByteArray* key = NULL;
-    ByteArray* exp = NULL;
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(aes_test_key[i]));
-        CHECK_NOT_NULL(exp = ba_alloc_from_hex(expected[i]));
-
-        DO(aes_init_ctr(ctx, key, iv));
-        DO(aes_encrypt(ctx, data, &act));
-        if (ba_cmp(act, exp) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(act);
-        act = NULL;
-        ba_free(exp);
-        exp = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(act);
-    ba_free(exp);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_cfb_self_test(void)
-{
-    static const char* expected[3] = {
-        "3b3fd92eb72dad20333449f8e83cfb4ac8a64537a0b3a93fcde3cdad9f1ce58b",
-        "cdc80d6fddf18cab34c25909c99a417467ce7f7f81173621961a2b70171d3d7a",
-        "dc7e84bfda79164b7ecd8486985d386039ffed143b28b1c832113c6331e5407b"
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* data = ba_alloc_from_hex(aes_test_data);
-    ByteArray* iv = ba_alloc_from_hex(aes_test_iv);
-    ByteArray* key = NULL;
-    ByteArray* exp = NULL;
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(aes_test_key[i]));
-        CHECK_NOT_NULL(exp = ba_alloc_from_hex(expected[i]));
-
-        DO(aes_init_cfb(ctx, key, iv));
-        DO(aes_encrypt(ctx, data, &act));
-        if (ba_cmp(act, exp) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(act);
-        act = NULL;
-
-        DO(aes_init_cfb(ctx, key, iv));
-        DO(aes_decrypt(ctx, exp, &act));
-        if (ba_cmp(data, act) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(act);
-        act = NULL;
-        ba_free(exp);
-        exp = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(act);
-    ba_free(exp);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_ofb_self_test(void)
-{
-    static const char* expected[3] = {
-        "3b3fd92eb72dad20333449f8e83cfb4a7789508d16918f03f53c52dac54ed825",
-        "cdc80d6fddf18cab34c25909c99a4174fcc28b8d4c63837c09e81700c1100401",
-        "dc7e84bfda79164b7ecd8486985d38604febdc6740d20b3ac88f6ad82a4fb08d"
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* data = ba_alloc_from_hex(aes_test_data);
-    ByteArray* iv = ba_alloc_from_hex(aes_test_iv);
-    ByteArray* key = NULL;
-    ByteArray* exp = NULL;
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(aes_test_key[i]));
-        CHECK_NOT_NULL(exp = ba_alloc_from_hex(expected[i]));
-
-        DO(aes_init_ofb(ctx, key, iv));
-        DO(aes_encrypt(ctx, data, &act));
-        if (ba_cmp(act, exp) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(act);
-        act = NULL;
-
-        DO(aes_init_ofb(ctx, key, iv));
-        DO(aes_decrypt(ctx, exp, &act));
-        if (ba_cmp(data, act) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(act);
-        act = NULL;
-        ba_free(exp);
-        exp = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(act);
-    ba_free(exp);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_gcm_self_test(void)
-{
-    // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/gcmtestvectors.zip
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* pt;
-        const char* aad;
-        const char* ct;
-        const char* tag;
-    } gcm_test_data[5] = {
-        {
-            "11754cd72aec309bf52f7687212e8957",
-            "3c819d9a9bed087615030b65",
-            NULL,
-            NULL,
-            NULL,
-            "250327c674aaf477aef2675748cf6971"
-        },
-        {
-            "bea48ae4980d27f357611014d4486625",
-            "32bddb5c3aa998a08556454c",
-            NULL,
-            "8a50b0b8c7654bced884f7f3afda2ead",
-            NULL,
-            "8e0f6d8bf05ffebe6f500eb1"
-        },
-        {
-            "9d6380d680247607ab2ab360d5b755dc",
-            "f9b1df61d9f40419e93835b1",
-            "56a65181f0bc6eb8139898ee5c8dba43",
-            NULL,
-            "be80cd6d41fec4d891e0bbd34232d85e",
-            "33e5ed3a94b45de1"
-        },
-        {
-            "599eb65e6b2a2a7fcc40e51c4f6e3257",
-            "d407301cfa29af8525981c17",
-            "a6c9e0f248f07a3046ece12125666921",
-            "10e72efe048648d40139477a2016f8ce",
-            "1be9359a543fd7ec3c4bc6f3c9395e89",
-            "e2e9c07d4c3c10a6137ca433da42f9a8"
-        },
-        {
-            "82b919b1aaa0a757754f74363d80d63b",
-            "cf",
-            "1ab032bf65ef4fd02686bb0ec8c2319e910694fa5596264d833402dcf65ae2447bd960a714908403c3f6616203b6a65c6a0fcb",
-            "fa72be3d3b07a5cf6b1b7e22a342b3a9",
-            "1e63ca008fb46dd9565c4a27b26bb299ab0d9838650bdd1a9e814df62267db4d5af9337990c859cc54e4b6b69b8cb6c7c1a333",
-            "d7ea67861372b91de09a84b9eb6fbe"
-        }
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* key = NULL;
-    ByteArray* iv = NULL;
-    ByteArray* pt = NULL;
-    ByteArray* aad = NULL;
-    ByteArray* ct = NULL;
-    ByteArray* tag = NULL;
-    ByteArray* act_data = NULL;
-    ByteArray* act_tag = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 5; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(gcm_test_data[i].key));
-        CHECK_NOT_NULL(iv = ba_alloc_from_hex(gcm_test_data[i].iv));
-        CHECK_NOT_NULL(tag = ba_alloc_from_hex(gcm_test_data[i].tag));
-        if (gcm_test_data[i].aad) {
-            CHECK_NOT_NULL(aad = ba_alloc_from_hex(gcm_test_data[i].aad));
-        }
-        if (gcm_test_data[i].pt) {
-            CHECK_NOT_NULL(pt = ba_alloc_from_hex(gcm_test_data[i].pt));
-            CHECK_NOT_NULL(ct = ba_alloc_from_hex(gcm_test_data[i].ct));
-        }
-
-        DO(aes_init_gcm(ctx, key, iv, tag->len));
-        DO(aes_encrypt_mac(ctx, aad, pt, &act_tag, &act_data));
-        if (ba_cmp(act_tag, tag) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        if (pt) {
-            if (ba_cmp(act_data, ct) != 0) {
-                SET_ERROR(RET_SELF_TEST_FAIL);
-            }
-
-            ba_free(act_data);
-            act_data = NULL;
-        }
-
-        DO(aes_init_gcm(ctx, key, iv, tag->len));
-        DO(aes_decrypt_mac(ctx, aad, ct, tag, &act_data));
-        if (pt) {
-            if (ba_cmp(pt, act_data) != 0) {
-                SET_ERROR(RET_SELF_TEST_FAIL);
-            }
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(iv);
-        iv = NULL;
-        ba_free(pt);
-        pt = NULL;
-        ba_free(aad);
-        aad = NULL;
-        ba_free(ct);
-        ct = NULL;
-        ba_free(tag);
-        tag = NULL;
-        ba_free(act_tag);
-        act_tag = NULL;
-        ba_free(act_data);
-        act_data = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(pt);
-    ba_free(aad);
-    ba_free(ct);
-    ba_free(tag);
-    ba_free(act_tag);
-    ba_free(act_data);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_ccm_self_test(void)
-{
-    // https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/ccmtestvectors.zip
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* pt;
-        const char* aad;
-        const char* ct;
-        const char* tag;
-    } ccm_test_data[3] = {
-        {
-            "c0425ed20cd28fda67a2bcc0ab342a49",
-            "37667f334dce90",
-            "4f065a23eeca6b18d118e1de4d7e5ca1a7c0e556d786d407",
-            "0b3e8d9785c74c8f41ea257d4d87495ffbbb335542b12e0d62bb177ec7a164d9",
-            "768fccdf4898bca099e33c3d40565497dec22dd6e33dcf43",
-            "84d71be8565c21a455db45816da8158c"
-        },
-        {
-            "43b1a6bc8d0d22d6d1ca95c18593cca5",
-            "9882578e750b9682c6ca7f8f86",
-            "a2b381c7d1545c408fe29817a21dc435a154c87256346b05",
-            "2084f3861c9ad0ccee7c63a7e05aece5db8b34bd8724cc06b4ca99a7f9c4914f",
-            "cc69ed76985e0ed4c8365a72775e5a19bfccc71aeb116c85",
-            "a8c74677"
-        },
-        {
-            "7f4af6765cad1d511db07e33aaafd57646ec279db629048aa6770af24849aa0d",
-            "dde2a362ce81b2b6913abc3095",
-            "7ebef26bf4ecf6f0ebb2eb860edbf900f27b75b4a6340fdb",
-            "404f5df97ece7431987bc098cce994fc3c063b519ffa47b0365226a0015ef695",
-            "353022db9c568bd7183a13c40b1ba30fcc768c54264aa2cd",
-            "2927a053c9244d3217a7ad05"
-        }
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* key = NULL;
-    ByteArray* iv = NULL;
-    ByteArray* pt = NULL;
-    ByteArray* aad = NULL;
-    ByteArray* ct = NULL;
-    ByteArray* tag = NULL;
-    ByteArray* act_data = NULL;
-    ByteArray* act_tag = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(ccm_test_data[i].key));
-        CHECK_NOT_NULL(iv = ba_alloc_from_hex(ccm_test_data[i].iv));
-        CHECK_NOT_NULL(tag = ba_alloc_from_hex(ccm_test_data[i].tag));
-        if (ccm_test_data[i].aad) {
-            CHECK_NOT_NULL(aad = ba_alloc_from_hex(ccm_test_data[i].aad));
-        }
-        if (ccm_test_data[i].pt) {
-            CHECK_NOT_NULL(pt = ba_alloc_from_hex(ccm_test_data[i].pt));
-            CHECK_NOT_NULL(ct = ba_alloc_from_hex(ccm_test_data[i].ct));
-        }
-
-        DO(aes_init_ccm(ctx, key, iv, tag->len));
-        DO(aes_encrypt_mac(ctx, aad, pt, &act_tag, &act_data));
-        if (ba_cmp(act_tag, tag) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        if (pt) {
-            if (ba_cmp(act_data, ct) != 0) {
-                SET_ERROR(RET_SELF_TEST_FAIL);
-            }
-
-            ba_free(act_data);
-            act_data = NULL;
-        }
-
-        DO(aes_decrypt_mac(ctx, aad, ct, tag, &act_data));
-        if (pt) {
-            if (ba_cmp(pt, act_data) != 0) {
-                SET_ERROR(RET_SELF_TEST_FAIL);
-            }
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(iv);
-        iv = NULL;
-        ba_free(pt);
-        pt = NULL;
-        ba_free(aad);
-        aad = NULL;
-        ba_free(ct);
-        ct = NULL;
-        ba_free(tag);
-        tag = NULL;
-        ba_free(act_tag);
-        act_tag = NULL;
-        ba_free(act_data);
-        act_data = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(pt);
-    ba_free(aad);
-    ba_free(ct);
-    ba_free(tag);
-    ba_free(act_tag);
-    ba_free(act_data);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_wrap_self_test(void)
-{
-    // RFC3394
-    static const struct {
-        const char* key;
-        const char* pt;
-        const char* ct;
-    } wrap_test_data[3] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "00112233445566778899AABBCCDDEEFF",
-            "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F1011121314151617",
-            "00112233445566778899AABBCCDDEEFF0001020304050607",
-            "031D33264E15D33268F24EC260743EDCE1C6C7DDEE725A936BA814915C6762D2"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "00112233445566778899AABBCCDDEEFF000102030405060708090A0B0C0D0E0F",
-            "28C9F404C4B810F4CBCCB35CFB87F8263F5786E2D80ED326CBC7F0E71A99F43BFB988B9B7A02DD21"
-        }
-    };
-
-    int i, ret = RET_OK;
-    AesCtx* ctx = NULL;
-    ByteArray* key = NULL;
-    ByteArray* pt = NULL;
-    ByteArray* ct = NULL;
-    ByteArray* test = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < 3; i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(wrap_test_data[i].key));
-        CHECK_NOT_NULL(pt = ba_alloc_from_hex(wrap_test_data[i].pt));
-        CHECK_NOT_NULL(ct = ba_alloc_from_hex(wrap_test_data[i].ct));
-
-        DO(aes_init_wrap(ctx, key, NULL));
-        DO(aes_encrypt(ctx, pt, &test));
-        if (ba_cmp(test, ct) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-        ba_free(test);
-        test = NULL;
-
-        DO(aes_decrypt(ctx, ct, &test));
-        if (ba_cmp(pt, test) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-        ba_free(test);
-        test = NULL;
-        
-        ba_free(key);
-        key = NULL;
-        ba_free(pt);
-        pt = NULL;
-        ba_free(ct);
-        ct = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(pt);
-    ba_free(ct);
-    ba_free(test);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_wrap_pad_self_test(void)
-{
-    // RFC 5649, 6 (перші два вектори); решта - граничні довжини 1, 8, 10, 16, 27 байтів (Python cryptography)
-    static const struct {
-        const char* kek;
-        const char* key;
-        const char* wrapped;
-    } test_data[] = {
-        { "5840DF6E29B02AF1AB493B705BF16EA1AE8338F4DCC176A8", "C37B7E6492584340BED12207808941155068F738",
-            "138BDEAA9B8FA7FC61F97742E72248EE5AE6AE5360D1AE6A5F54F373FA543B6A" },
-        { "5840DF6E29B02AF1AB493B705BF16EA1AE8338F4DCC176A8", "466F7250617369", "AFBEB0F07DFBF5419200F2CCB50BB24F" },
-        { "000102030405060708090A0B0C0D0E0F", "00", "5EBD8ABE5C33ACA1EFA882F092EFA095" },
-        { "000102030405060708090A0B0C0D0E0F", "0011223344556677", "23EA99084E592C2F29F496536C00D5AF" },
-        { "000102030405060708090A0B0C0D0E0F", "00112233445566778899", "BA9989F523A83A5976F95A704D960E446F75B0A8A2F89348" },
-        { "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F", "00112233445566778899AABBCCDDEEFF",
-            "AFC860015FFE2D75BEDF43C444FE58F4AD9D89C4EC71E23B" },
-        { "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F", "00112233445566778899AABBCCDDEEFF0001020304050607080910",
-            "883649917B0535BE4B3F1846AA18B0399FA40B1323DD23032BC515E5F2960E64584012DB65B65BA3" }
-    };
-    int ret = RET_OK;
-    size_t i;
-    AesCtx* ctx = NULL;
-    ByteArray* kek = NULL;
-    ByteArray* key = NULL;
-    ByteArray* exp_wrapped = NULL;
-    ByteArray* act_wrapped = NULL;
-    ByteArray* act_key = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-
-    for (i = 0; i < sizeof(test_data) / sizeof(test_data[0]); i++) {
-        CHECK_NOT_NULL(kek = ba_alloc_from_hex(test_data[i].kek));
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(test_data[i].key));
-        CHECK_NOT_NULL(exp_wrapped = ba_alloc_from_hex(test_data[i].wrapped));
-
-        DO(aes_init_wrap_pad(ctx, kek));
-        DO(aes_encrypt(ctx, key, &act_wrapped));
-        DO(aes_decrypt(ctx, exp_wrapped, &act_key));
-        if ((ba_cmp(exp_wrapped, act_wrapped) != 0) || (ba_cmp(key, act_key) != 0)) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(kek);
-        kek = NULL;
-        ba_free(key);
-        key = NULL;
-        ba_free(exp_wrapped);
-        exp_wrapped = NULL;
-        ba_free(act_wrapped);
-        act_wrapped = NULL;
-        ba_free(act_key);
-        act_key = NULL;
-    }
-
-cleanup:
-    ba_free(kek);
-    ba_free(key);
-    ba_free(exp_wrapped);
-    ba_free(act_wrapped);
-    ba_free(act_key);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_cmac_self_test(void)
-{
-    // NIST SP 800-38B, D.1-D.3 (RFC 4493, 4)
-    static const char* MSG = "6BC1BEE22E409F96E93D7E117393172AAE2D8A571E03AC9C9EB76FAC45AF8E51"
-        "30C81C46A35CE411E5FBC1191A0A52EFF69F2445DF4F9B17AD2B417BE66C3710";
-    static const struct {
-        const char* key;
-        AesCbcMacPadding padding;   /* для CMAC не використовується */
-        size_t msg_len;
-        const char* mac;
-    } test_data[] = {
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 0, "BB1D6929E95937287FA37D129B756746" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 16, "070A16B46B4D4144F79BDD9DD04A287C" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 40, "DFA66747DE9AE63030CA32611497C827" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 64, "51F0BEBF7E3B9D92FC49741779363CFE" },
-        { "8E73B0F7DA0E6452C810F32B809079E562F8EAD2522C6B7B", AES_CBC_MAC_PADDING_1, 0, "D17DDF46ADAACDE531CAC483DE7A9367" },
-        { "8E73B0F7DA0E6452C810F32B809079E562F8EAD2522C6B7B", AES_CBC_MAC_PADDING_1, 40, "8A1DE5BE2EB31AAD089A82E6EE908B0E" },
-        { "603DEB1015CA71BE2B73AEF0857D77811F352C073B6108D72D9810A30914DFF4", AES_CBC_MAC_PADDING_1, 0, "028962F61B7BF89EFC6B551F4667D983" },
-        { "603DEB1015CA71BE2B73AEF0857D77811F352C073B6108D72D9810A30914DFF4", AES_CBC_MAC_PADDING_1, 64, "E1992190549F6ED5696A2C056C315410" }
-    };
-    int ret = RET_OK;
-    size_t i;
-    AesCtx* ctx = NULL;
-    ByteArray* key = NULL;
-    ByteArray* msg = NULL;
-    ByteArray* data = NULL;
-    ByteArray* exp_mac = NULL;
-    ByteArray* act_mac = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-    CHECK_NOT_NULL(msg = ba_alloc_from_hex(MSG));
-
-    for (i = 0; i < sizeof(test_data) / sizeof(test_data[0]); i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(test_data[i].key));
-        CHECK_NOT_NULL(data = ba_alloc_from_uint8(ba_get_buf_const(msg), test_data[i].msg_len));
-        CHECK_NOT_NULL(exp_mac = ba_alloc_from_hex(test_data[i].mac));
-
-        DO(aes_init_cmac(ctx, key, 16));
-        DO(aes_update_mac(ctx, data));
-        DO(aes_final_mac(ctx, &act_mac));
-        if (ba_cmp(exp_mac, act_mac) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(data);
-        data = NULL;
-        ba_free(exp_mac);
-        exp_mac = NULL;
-        ba_free(act_mac);
-        act_mac = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(msg);
-    ba_free(data);
-    ba_free(exp_mac);
-    ba_free(act_mac);
-    aes_free(ctx);
-    return ret;
-}
-
-static int aes_cbc_mac_self_test(void)
-{
-    // ISO/IEC 9797-1, MAC-алгоритм 1 (значення - останній блок AES-CBC з нульовою синхропосилкою, OpenSSL)
-    static const char* MSG = "6BC1BEE22E409F96E93D7E117393172AAE2D8A571E03AC9C9EB76FAC45AF8E51"
-        "30C81C46A35CE411E5FBC1191A0A52EFF69F2445DF4F9B17AD2B417BE66C3710";
-    static const struct {
-        const char* key;
-        AesCbcMacPadding padding;   /* для CMAC не використовується */
-        size_t msg_len;
-        const char* mac;
-    } test_data[] = {
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 0, "7DF76B0C1AB899B33E42F047B91B546F" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 40, "07D192E3E6F099EDCC39FDE6D09C762D" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_1, 64, "A7356E1207BB406639E5E5CEB9A9ED93" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_2, 0, "F6C71EEDC3D99BB183CB5B8D1568E606" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_2, 40, "A5260F98F1ABF2B27562ED5FC1FBEB8D" },
-        { "2B7E151628AED2A6ABF7158809CF4F3C", AES_CBC_MAC_PADDING_2, 64, "5BF82F1FE7483B9A875CAF3DED3A0171" },
-        { "603DEB1015CA71BE2B73AEF0857D77811F352C073B6108D72D9810A30914DFF4", AES_CBC_MAC_PADDING_1, 40, "2BE3FE42C712EB30558341239FD28957" },
-        { "603DEB1015CA71BE2B73AEF0857D77811F352C073B6108D72D9810A30914DFF4", AES_CBC_MAC_PADDING_2, 64, "10D9CF71994F3635D6ABA5AD0727B87F" }
-    };
-    int ret = RET_OK;
-    size_t i;
-    AesCtx* ctx = NULL;
-    ByteArray* key = NULL;
-    ByteArray* msg = NULL;
-    ByteArray* data = NULL;
-    ByteArray* exp_mac = NULL;
-    ByteArray* act_mac = NULL;
-
-    CHECK_NOT_NULL(ctx = aes_alloc());
-    CHECK_NOT_NULL(msg = ba_alloc_from_hex(MSG));
-
-    for (i = 0; i < sizeof(test_data) / sizeof(test_data[0]); i++) {
-        CHECK_NOT_NULL(key = ba_alloc_from_hex(test_data[i].key));
-        CHECK_NOT_NULL(data = ba_alloc_from_uint8(ba_get_buf_const(msg), test_data[i].msg_len));
-        CHECK_NOT_NULL(exp_mac = ba_alloc_from_hex(test_data[i].mac));
-
-        DO(aes_init_cbc_mac(ctx, key, test_data[i].padding, 16));
-        DO(aes_update_mac(ctx, data));
-        DO(aes_final_mac(ctx, &act_mac));
-        if (ba_cmp(exp_mac, act_mac) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key);
-        key = NULL;
-        ba_free(data);
-        data = NULL;
-        ba_free(exp_mac);
-        exp_mac = NULL;
-        ba_free(act_mac);
-        act_mac = NULL;
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(msg);
-    ba_free(data);
-    ba_free(exp_mac);
-    ba_free(act_mac);
-    aes_free(ctx);
-    return ret;
-}
-
-int aes_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(aes_ecb_self_test());
-    DO(aes_cbc_self_test());
-    DO(aes_ctr_self_test());
-    DO(aes_cfb_self_test());
-    DO(aes_ofb_self_test());
-    DO(aes_gcm_self_test());
-    DO(aes_ccm_self_test());
-    DO(aes_wrap_self_test());
-    DO(aes_wrap_pad_self_test());
-    DO(aes_cmac_self_test());
-    DO(aes_cbc_mac_self_test());
-
-cleanup:
-    return ret;
-}
+#include "self-test/aes.inc"

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -151,13 +151,6 @@ UAPKIC_EXPORT int des3_decrypt(DesCtx *ctx, const ByteArray *encrypted_data, Byt
  * @param ctx контекст DES
  */
 UAPKIC_EXPORT void des_free(DesCtx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму TDES.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int des3_self_test(void);
 
 #ifdef __cplusplus
 }

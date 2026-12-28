@@ -366,6 +366,8 @@ static bool run_task (
     JSON_Object* jo_params = json_object_get_object(joTask, "parameters");
     actionByError = actionbyerr_from_str(ParsonHelper::jsonObjectGetString(joTask, "actionByError"));
     const uint32_t sleep_ms = (size_t)ParsonHelper::jsonObjectGetUint32(joTask, "sleep", 0);
+    //  The name of the error the task has to end with; empty - without an error
+    const string s_expectederror = ParsonHelper::jsonObjectGetString(joTask, "expectedError");
 
     for (size_t itest = 0; itest < cnt_tasks; itest++) {
         ParsonHelper json_req;
@@ -398,14 +400,15 @@ static bool run_task (
         ParsonHelper json_resp;
         if (sjson_result && json_resp.parse(sjson_result)) {
             const int err_code = json_resp.getInt("errorCode");
-            if (err_code == 0) {
+            const string s_error = (err_code == 0) ? string() : ParsonHelper::jsonObjectGetString(json_resp.rootObject(), "error");
+            if (s_error == s_expectederror) {
                 actionByError = ActionByError::NoError;
             }
             else {
                 log_errors.push_back(LogError{
                     ParsonHelper::jsonObjectGetString(json_resp.rootObject(), "method"),
                     err_code,
-                    json_resp.getString("error"),
+                    s_error + (s_expectederror.empty() ? "" : " (expected " + s_expectederror + ")"),
                     completeMessage
                 });
             }

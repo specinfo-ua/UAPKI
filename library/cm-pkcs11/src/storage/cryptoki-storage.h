@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -52,7 +52,36 @@ public:
         AES         = 4,
         GOST28147   = 5,
         KALYNA      = 6,
+        //  Asym-key, the identifier of the key names its parameter set (NamedKey)
+        EDDSA       = 7,    //  Ed25519, Ed448
+        PQ_SIGN     = 8,    //  ML-DSA, SLH-DSA, DSTU 9212
+        PQ_KEM      = 9,    //  ML-KEM, DSTU 8961
+        XDH         = 10,   //  X25519, X448
     };  //  end enum KeyAlgo
+
+    //  A key whose identifier is the mechanism of the provider and names the parameter set; the key has no
+    //  parameterId. EdDSA, X25519 and X448 (RFC 8410): CKA_EC_PARAMS is the identifier. ML-DSA, SLH-DSA, ML-KEM (PKCS #11 3.2),
+    //  DSTU 9212 "Vershyna" and DSTU 8961 "Skelya" (the mechanisms of the vendor): CKA_PARAMETER_SET
+    struct NamedKey {
+        const char* oid;
+        const char* name;
+        KeyAlgo     keyAlgo;
+        CK_KEY_TYPE keyType;
+        CK_MECHANISM_TYPE
+                    genMechType;
+        CK_MECHANISM_TYPE
+                    mechType;
+        CK_ULONG    parameterSet;
+
+        //  A key of a KEM, X25519 or X448 does not sign
+        bool isSignKey (void) const {
+            return (keyAlgo == KeyAlgo::EDDSA) || (keyAlgo == KeyAlgo::PQ_SIGN);
+        }
+        //  RFC 8410: CKA_EC_PARAMS in place of CKA_PARAMETER_SET
+        static bool hasEcParams (const KeyAlgo keyAlgo) {
+            return (keyAlgo == KeyAlgo::EDDSA) || (keyAlgo == KeyAlgo::XDH);
+        }
+    };  //  end struct NamedKey
 
     struct GenerateKeyFlags {
         bool keyAgreement;
@@ -87,6 +116,9 @@ public:
                     rsaExponent;
         Cryptoki::Buffer
                     rsaPublicKey;
+        //  The public key of a NamedKey, as it is in SubjectPublicKeyInfo
+        Cryptoki::Buffer
+                    publicKey;
 
         void reset (void) {
             ecParams.clear();
@@ -94,17 +126,29 @@ public:
             rsaModulus.clear();
             rsaExponent.clear();
             rsaPublicKey.clear();
+            publicKey.clear();
         }
     };  //  end struct PublicParams
 
+    //  The confirmation a key needs before each of its operations (CKA_ALWAYS_AUTHENTICATE). BUTTON: the button of
+    //  the token has to be held; BUTTON_EACH: a new press for every operation; CONFIRM: the token does not tell how
+    enum class Presence : uint32_t {
+        NONE        = 0,
+        CONFIRM     = 1,
+        BUTTON      = 2,
+        BUTTON_EACH = 3
+    };  //  end enum Presence
+
     struct KeyInfo {
         KeyAlgo     keyAlgo;
+        Presence    presence;
         Cryptoki::Buffer
                     id;             // id equal ID-KeyPair, id not equal keyId
         Cryptoki::Buffer
                     keyId;
         Cryptoki::Buffer
                     keyId2;         // only for DSTU-key
+        CK_BYTE     pivSlot;        // 0x9A, 0x9C, 0x9D, 0x9E (CKA_SIS_PIV_SLOT); 0 - not in a PIV slot
         CK_KEY_TYPE keyType;
         CK_MECHANISM_TYPE
                     mechType;
@@ -157,6 +201,9 @@ public:
                     dstuCurves,
                     ecdsaCurves,
                     rsaKeySizes;
+        //  The identifiers of the NamedKey the token has both mechanisms of
+        std::vector<std::string>
+                    namedKeys;
     };  //  end struct SupportedKeyParams
 
     struct SupportedKeyWrapAlgos {
@@ -197,6 +244,12 @@ public:
 
     CM_ERROR open (
         const CK_SLOT_ID slotId,
+        const bool readOnly,
+        const std::string& storageId
+    );
+    //  A crypto module by its address (Session::open); RET_CM_INVALID_PARAMETER - the string is not an address
+    CM_ERROR open (
+        const std::string& address,
         const bool readOnly,
         const std::string& storageId
     );
@@ -264,6 +317,26 @@ public:
         const GenerateKeyFlags& flags,
         KeyInfo& keyInfo
     );
+    //  The certificate of a key of a PIV slot, into its slot. The slot holds one certificate: the new one takes the
+    //  place of the old one, which is written back when the token does not take the new one
+    CM_ERROR writePivCert (
+        const KeyInfo& keyInfo,
+        const Cryptoki::Buffer& bufCertEncoded
+    );
+    //  The button of the token right now, for a key with Presence::BUTTON or BUTTON_EACH: pressed - it is being
+    //  pressed; ready - the key will sign now (BUTTON_EACH: this press is not yet used by an operation)
+    CM_ERROR getButtonState (
+        const KeyInfo& keyInfo,
+        bool& pressed,
+        bool& ready
+    );
+    //  Writes a key pair to the token from PKCS #8 PrivateKeyInfo (not encrypted) - what the export of a key from
+    //  a file storage gives: DSTU 4145, ECDSA and RSA keys. keyInfo: label on entry; the handles of the pair on return
+    CM_ERROR importKeyPair (
+        const ByteArray* baPrivateKeyInfo,
+        const GenerateKeyFlags& flags,
+        KeyInfo& keyInfo
+    );
     CM_ERROR getKeyInfo (
         const CK_OBJECT_HANDLE hObject,
         KeyInfo& keyInfo
@@ -285,19 +358,15 @@ public:
     const char* signAlgoByDefault (
         const KeyInfo& keyInfo
     ) const;
-    CM_ERROR signData (
+    //  Signatures of the data, or of their ready hashes (cm_key_sign_buffers_f), in the same order: all or none
+    CM_ERROR sign (
         const KeyInfo& keyInfo,
         const std::string& signAlgo,    //  Parameter signAlgo must be contains oid-string
         const CM_BYTEARRAY* baSignAlgoParams,
-        const CM_BYTEARRAY* baData,
-        CM_BYTEARRAY** baSignature
-    );
-    CM_ERROR signHash (
-        const KeyInfo& keyInfo,
-        const std::string& signAlgo,    //  Parameter signAlgo must be contains oid-string
-        const CM_BYTEARRAY* baSignAlgoParams,
-        const CM_BYTEARRAY* baHash,
-        CM_BYTEARRAY** baSignature
+        const CM_SIGN_TYPE type,
+        const uint32_t count,
+        const CM_BYTEARRAY** abaData,
+        CM_BYTEARRAY*** abaSignatures
     );
     CM_ERROR dhWrapKey (
         const KeyInfo& keyInfo,
@@ -316,6 +385,19 @@ public:
         const CM_BYTEARRAY* baAlgorithmIdentifier,
         const CM_BYTEARRAY* baSource,
         CM_BYTEARRAY** baDest
+    );
+    //  The key wrapped for a key of a KEM (cm_key_kem_unwrap_key_f): C_DecapsulateKey, the KDF and the key unwrap
+    //  are done here
+    CM_ERROR kemUnwrapKey (
+        const KeyInfo& keyInfo,
+        const CM_BYTEARRAY* baKem,
+        const CM_BYTEARRAY* baKemCt,
+        const CM_BYTEARRAY* baKdf,
+        const CM_BYTEARRAY* baWrap,
+        const uint32_t kekLength,
+        const CM_BYTEARRAY* baUkm,
+        const CM_BYTEARRAY* baWrappedKey,
+        CM_BYTEARRAY** baSessionKey
     );
     CM_ERROR dhUnwrapKey (
         const KeyInfo& keyInfo,
@@ -364,6 +446,23 @@ public:
     }
 
 private:
+    //  C_DecapsulateKey: the shared secret is a session key object, its value is read and the object is destroyed
+    CM_ERROR decapsulate (
+        const KeyInfo& keyInfo,
+        const CM_BYTEARRAY* baAlgorithmIdentifier,
+        const CM_BYTEARRAY* baKemCt,
+        Cryptoki::Buffer& bufSecret
+    );
+    //  A key in the slot keyInfo.pivSlot: the token gives it its label and CKA_ID, the slot says what it can do
+    CM_ERROR generatePivKeyPair (
+        KeyInfo& keyInfo
+    );
+    CM_ERROR generateNamedKeyPair (
+        KeyInfo& keyInfo
+    );
+    CM_ERROR getKeyInfoNamed (
+        KeyInfo& keyInfo
+    );
     CM_ERROR getDerivedKey (
         const KeyInfo& keyInfo,
         const DeriveWrapKeyParams& dwkParams,
@@ -390,6 +489,10 @@ private:
     CM_ERROR getSupportedMechanisms (
         const CK_SLOT_ID slotId
     );
+    //  What is known of the token without a session: the information and the mechanisms
+    CM_ERROR readToken (
+        const CK_SLOT_ID slotId
+    );
     CM_ERROR getUnwrappedKey (
         const CK_OBJECT_HANDLE hDerivedKey,
         const DeriveWrapKeyParams& dwkParams,
@@ -407,16 +510,17 @@ private:
         const KeyInfo& keyInfo,
         const DeriveWrapKeyParams& dwkParams,
         const CM_BYTEARRAY* baSpki,
-        const HashAlg hashAlgo,
+        const char* oidDhKdf,
         const char* oidWrapAlgo,
+        const CM_BYTEARRAY* baSalt,
         const CM_BYTEARRAY* baWrappedKey,
         Cryptoki::Buffer& bufSessionKey
     );
-    //  ECDH with the ANSI X9.63 KDF and AES Key Wrap (RFC 5753) for a key on a NIST curve
+    //  ECDH with the ANSI X9.63 KDF and a key wrap mode (RFC 5753) for a key on a NIST curve
     CM_ERROR unwrapKeyEcdh (
         const KeyInfo& keyInfo,
         const bool withCofactor,
-        const HashAlg hashAlgo,
+        const char* oidDhKdf,
         const char* oidWrapAlgo,
         const CM_BYTEARRAY* baSpki,
         const CM_BYTEARRAY* baUkm,
@@ -496,6 +600,10 @@ public:
     static CM_ERROR getPublicKey (
         const KeyInfo& keyInfo,
         ByteArray** baPubkey
+    );
+    //  nullptr for an identifier that is not of a NamedKey
+    static const NamedKey* namedKey (
+        const std::string& oid
     );
     static HashAlg hashAlgBySignAlgo (
         const KeyInfo& keyInfo,

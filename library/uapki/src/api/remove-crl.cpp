@@ -47,7 +47,7 @@ int uapki_remove_crl (
     (void)joResult;
     int ret = RET_OK;
     LibraryConfig* lib_config = context.config();
-    Crl::CrlStore* crl_store = context.crlStore();
+    Crl::CrlStore* crl_store = context.sessionCrlStore();
     const bool present_certid = ParsonHelper::jsonObjectHasValue(joParams, "crlId", JSONString);
     const bool permanent = ParsonHelper::jsonObjectGetBoolean(joParams, "permanent", false);
     SmartBA sba_crlid;

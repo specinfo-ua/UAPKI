@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,6 +29,7 @@
 #include "cm-errors.h"
 #include "cm-pkcs12.h"
 #include "cm-pkcs12-ctx.h"
+#include "entropy.h"
 #include "oids.h"
 #include "parson-helper.h"
 #include "private-key.h"
@@ -218,41 +219,17 @@ static CM_ERROR cm_session_select_key (
     return RET_OK;
 }   //  cm_session_select_key
 
-static CM_ERROR cm_session_create_key (
-        CM_SESSION_API* session,
-        const CM_JSON_PCHAR keyParam,
+//  Puts a private key (PKCS #8 PrivateKeyInfo) into the storage as a new bag with its label, selects it and saves
+//  the storage; algo - the identifier of the algorithm of the key
+static CM_ERROR store_private_key (
+        SessionPkcs12Context* ss_ctx,
+        const char* algo,
+        SmartBA& sba_privkey,
+        SmartBA& sba_encodedfriendlyname,
         const CM_KEY_API** key
 )
 {
-    DEBUG_OUTPUT("cm_session_create_key()");
-    if (!session) return RET_CM_NO_SESSION;
-    if (!keyParam || !key) return RET_CM_INVALID_PARAMETER;
-
-    *key = nullptr;
-    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
-    if (!ss_ctx) return RET_CM_NO_SESSION;
-
     FileStorage& storage = ss_ctx->fileStorage;
-    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
-    if (storage.isReadOnly()) return RET_CM_READONLY_SESSION;
-
-    ParsonHelper json;
-    if (!json.parse((const char*)keyParam)) return RET_CM_INVALID_JSON;
-
-    const char* algo = json.getString("mechanismId");
-    if (!algo || (strlen(algo) == 0)) return RET_CM_INVALID_PARAMETER;
-
-    SmartBA sba_encodedfriendlyname;
-    const char* param = json.getString("label");
-    if (param && (strlen(param) > 0)) {
-        if (Util::encodeBmpString(param, &sba_encodedfriendlyname) != RET_OK) return RET_CM_INVALID_PARAMETER;
-    }
-
-    SmartBA sba_privkey;
-    param = json.getString("parameterId");
-    const char* gen_keyalgo = (!oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo)) ? algo : OID_DSTU4145_PARAM_PB_LE;
-    int ret = private_key_generate(gen_keyalgo, param, &sba_privkey);
-    if (ret != RET_OK) return ret;
 
     SmartBA sba_encodedlocalkeyid;
     {
@@ -304,7 +281,7 @@ static CM_ERROR cm_session_create_key (
 
     const FileStorageParam& storage_param = storage.storageParam();
     store_bag->setPbes2Param(storage_param.bagKdf, storage_param.bagCipher);
-    ret = store_bag->encodeBag(storage.password(), storage_param.iterations);
+    int ret = store_bag->encodeBag(storage.password(), storage_param.iterations);
     if (ret != RET_OK) {
         delete store_bag;
         return ret;
@@ -316,7 +293,98 @@ static CM_ERROR cm_session_create_key (
 
     ret = storage.store();
     return ret;
+}   //  store_private_key
+
+static CM_ERROR cm_session_create_key (
+        CM_SESSION_API* session,
+        const CM_JSON_PCHAR keyParam,
+        const CM_KEY_API** key
+)
+{
+    DEBUG_OUTPUT("cm_session_create_key()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!keyParam || !key) return RET_CM_INVALID_PARAMETER;
+
+    *key = nullptr;
+    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    FileStorage& storage = ss_ctx->fileStorage;
+    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
+    if (storage.isReadOnly()) return RET_CM_READONLY_SESSION;
+
+    ParsonHelper json;
+    if (!json.parse((const char*)keyParam)) return RET_CM_INVALID_JSON;
+
+    const char* algo = json.getString("mechanismId");
+    if (!algo || (strlen(algo) == 0)) return RET_CM_INVALID_PARAMETER;
+
+    SmartBA sba_encodedfriendlyname;
+    const char* param = json.getString("label");
+    if (param && (strlen(param) > 0)) {
+        if (Util::encodeBmpString(param, &sba_encodedfriendlyname) != RET_OK) return RET_CM_INVALID_PARAMETER;
+    }
+
+    SmartBA sba_privkey;
+    param = json.getString("parameterId");
+    const char* gen_keyalgo = (!oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo)) ? algo : OID_DSTU4145_PARAM_PB_LE;
+    int ret = private_key_generate(gen_keyalgo, param, &sba_privkey);
+    if (ret != RET_OK) return ret;
+
+    return store_private_key(ss_ctx, algo, sba_privkey, sba_encodedfriendlyname, key);
 }   //  cm_session_create_key
+
+//  Imports a key that the method EXPORT_KEY gave out: PKCS #8 PrivateKeyInfo, not encrypted (the password is not
+//  used). The key becomes a bag of the storage like a generated one and is selected
+static CM_ERROR cm_session_import_key (
+        CM_SESSION_API* session,
+        const CM_BYTEARRAY* baP8container,
+        const CM_UTF8_CHAR* password,
+        const CM_JSON_PCHAR keyParam,
+        const CM_KEY_API** key
+)
+{
+    DEBUG_OUTPUT("cm_session_import_key()");
+    (void)password;
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baP8container || !key) return RET_CM_INVALID_PARAMETER;
+
+    *key = nullptr;
+    SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    FileStorage& storage = ss_ctx->fileStorage;
+    if (!storage.isOpen()) return RET_CM_NOT_AUTHORIZED;
+    if (storage.isReadOnly()) return RET_CM_READONLY_SESSION;
+
+    SmartBA sba_encodedfriendlyname;
+    if (keyParam) {
+        ParsonHelper json;
+        if (!json.parse((const char*)keyParam)) return RET_CM_INVALID_JSON;
+        const char* label = json.getString("label");
+        if (label && (strlen(label) > 0)) {
+            if (Util::encodeBmpString(label, &sba_encodedfriendlyname) != RET_OK) return RET_CM_INVALID_PARAMETER;
+        }
+    }
+
+    //  The key has to be one the storage works with: its algorithm and parameters are read, its public key is made
+    char* s_algo = nullptr;
+    char* s_param = nullptr;
+    SmartBA sba_spki;
+    int ret = private_key_get_info((const ByteArray*)baP8container, &s_algo, &s_param);
+    if (ret == RET_OK) {
+        ret = private_key_get_spki((const ByteArray*)baP8container, &sba_spki);
+    }
+    const string s_keyalgo = s_algo ? string(s_algo) : string();
+    ::free(s_algo);
+    ::free(s_param);
+    if (ret != RET_OK) return ret;
+
+    SmartBA sba_privkey;
+    if (!sba_privkey.set(ba_copy_with_alloc((const ByteArray*)baP8container, 0, 0))) return RET_CM_GENERAL_ERROR;
+
+    return store_private_key(ss_ctx, s_keyalgo.c_str(), sba_privkey, sba_encodedfriendlyname, key);
+}   //  cm_session_import_key
 
 static CM_ERROR cm_session_delete_key (
         CM_SESSION_API* session,
@@ -485,14 +553,16 @@ static CM_ERROR cm_session_add_certificate (
     return ret;
 }   //  cm_session_add_certificate
 
+//  The certificate is found by its identifier - SHA-256 of the DER encoding: one certificate, not every
+//  certificate of the key
 static CM_ERROR cm_session_delete_certificate (
         CM_SESSION_API* session,
-        const CM_BYTEARRAY* baKeyId
+        const CM_BYTEARRAY* baCertId
 )
 {
     DEBUG_OUTPUT("cm_session_delete_certificate()");
     if (!session) return RET_CM_NO_SESSION;
-    if (!baKeyId) return RET_CM_INVALID_PARAMETER;
+    if (!baCertId) return RET_CM_INVALID_PARAMETER;
 
     SessionPkcs12Context* ss_ctx = (SessionPkcs12Context*)session->ctx;
     if (!ss_ctx) return RET_CM_NO_SESSION;
@@ -506,7 +576,10 @@ static CM_ERROR cm_session_delete_certificate (
     DEBUG_OUTPUT(std::string("cm_session_delete_certificate(), count certs: ") + std::to_string(list_certs.size()));
 
     for (size_t i = 0; i < list_certs.size(); i++) {
-        if (StoreBag::certContainKeyId(list_certs[i]->bagValue(), (ByteArray*)baKeyId)) {
+        SmartBA sba_certid;
+        const int ret_hash = ::hash(HASH_ALG_SHA256, list_certs[i]->bagValue(), &sba_certid);
+        if (ret_hash != RET_OK) return ret_hash;
+        if (ba_cmp(sba_certid.get(), (const ByteArray*)baCertId) == 0) {
             storage.deleteBag(list_certs[i]);
             flag_found = true;
         }
@@ -537,6 +610,19 @@ static CM_ERROR cm_session_change_password (
     return ret;
 }   //  cm_session_change_password
 
+//  The random number generator of the processor. Not every processor has one
+static CM_ERROR cm_session_random_bytes (
+        CM_SESSION_API* session,
+        CM_BYTEARRAY* baBuffer
+)
+{
+    DEBUG_OUTPUT("cm_session_random_bytes()");
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baBuffer) return RET_CM_INVALID_PARAMETER;
+
+    return (entropy_cpu((ByteArray*)baBuffer) == RET_OK) ? RET_OK : RET_CM_UNSUPPORTED_API;
+}   //  cm_session_random_bytes
+
 
 void CmPkcs12::assignSessionFunc (
         CM_SESSION_API& session
@@ -550,12 +636,12 @@ void CmPkcs12::assignSessionFunc (
     session.listKeys            = cm_session_list_keys;
     session.selectKey           = cm_session_select_key;
     session.createKey           = cm_session_create_key;
-    session.importKey           = nullptr;
+    session.importKey           = cm_session_import_key;
     session.deleteKey           = cm_session_delete_key;
     session.getSelectedKey      = cm_session_get_selected_key;
     session.getCertificates     = cm_session_get_certificates;
     session.addCertificate      = cm_session_add_certificate;
     session.deleteCertificate   = cm_session_delete_certificate;
     session.changePassword      = cm_session_change_password;
-    session.randomBytes         = nullptr;
+    session.randomBytes         = cm_session_random_bytes;
 }   //  CmPkcs12::assignSessionFunc

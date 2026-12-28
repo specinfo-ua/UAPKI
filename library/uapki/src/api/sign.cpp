@@ -30,7 +30,9 @@
 #include "api-json-internal.h"
 #include "cert-validator.h"
 #include "cms-augment.h"
+#include "doc-json.h"
 #include "doc-sign.h"
+#include "file-mapping.h"
 #include "oid-utils.h"
 #include "uapki-ns-verify.h"
 #include "parson-helper.h"
@@ -38,6 +40,7 @@
 #include "time-util.h"
 #include "uapki-ns.h"
 #include "uapki-debug.h"
+#include <list>
 
 
 #define DEBUG_OUTCON(expression)
@@ -82,6 +85,23 @@ static int get_info_signalgo_and_keyid (
     return RET_OK;
 }   //  get_info_signalgo_and_keyid
 
+int UapkiNS::revocationFreshnessFromJson (
+        JSON_Object* joOptions,
+        bool& isGiven,
+        uint32_t& freshness
+)
+{
+    if (!ParsonHelper::jsonObjectHasValue(joOptions, "revocationFreshness")) return RET_OK;
+
+    const double value = ParsonHelper::jsonObjectHasValue(joOptions, "revocationFreshness", JSONNumber)
+        ? json_object_get_number(joOptions, "revocationFreshness") : -1;
+    if ((value < 0) || (value > Doc::Verify::ValidationPolicy::REVOCATION_FRESHNESS_MAX) || (value != (double)(uint32_t)value)) return RET_UAPKI_INVALID_PARAMETER;
+
+    isGiven = true;
+    freshness = (uint32_t)value;
+    return RET_OK;
+}   //  revocationFreshnessFromJson
+
 static int parse_sign_params (
         JSON_Object* joSignParams,
         JSON_Object* joSignOptions,
@@ -90,9 +110,11 @@ static int parse_sign_params (
 {
     int ret = RET_OK;
 
-    sharedData.signatureFormat = signatureFormatFromString(
-        ParsonHelper::jsonObjectGetString(joSignParams, "signatureFormat")
-    );
+    const string s_format = ParsonHelper::jsonObjectGetString(joSignParams, "signatureFormat");
+    sharedData.isXades = xadesFormatFromString(s_format, sharedData.signatureFormat);
+    if (!sharedData.isXades) {
+        sharedData.signatureFormat = signatureFormatFromString(s_format);
+    }
     sharedData.aidSignature.algorithm = ParsonHelper::jsonObjectGetString(joSignParams, "signAlgo");
     sharedData.aidDigest.algorithm = ParsonHelper::jsonObjectGetString(joSignParams, "digestAlgo");
     sharedData.detachedData = ParsonHelper::jsonObjectGetBoolean(joSignParams, "detachedData", true);
@@ -113,9 +135,11 @@ static int parse_sign_params (
 
     DO(sharedData.paramsBySignatureFormat());
 
-    if (ParsonHelper::jsonObjectHasValue(joSignParams, "signaturePolicy", JSONObject)) {
-        JSON_Object* jo_sigpolicy = json_object_get_object(joSignParams, "signaturePolicy");
-        DO(sharedData.encodeSignaturePolicy(ParsonHelper::jsonObjectGetString(jo_sigpolicy, "sigPolicyId")));
+    //  The freshness is of the status of the signer certificate: not for a signature made without the certificate or
+    //  without its status
+    DO(revocationFreshnessFromJson(joSignOptions, sharedData.options.hasRevocationFreshness, sharedData.options.revocationFreshness));
+    if (sharedData.options.hasRevocationFreshness && (sharedData.options.ignoreCertStatus || !sharedData.isCertUsed())) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
 cleanup:
@@ -152,8 +176,8 @@ static int parse_docattrs_from_json (
     }
 
 cleanup:
-    return RET_OK;
-}   //  parse_docattr_from_json
+    return ret;
+}   //  parse_docattrs_from_json
 
 static int parse_doc_from_json (
         Doc::Sign::SigningDoc& sdoc,
@@ -168,26 +192,8 @@ static int parse_doc_from_json (
     sdoc.id = ParsonHelper::jsonObjectGetString(joDoc, "id");
     sdoc.isDigest = ParsonHelper::jsonObjectGetBoolean(joDoc, "isDigest", false);
 
-    if (ParsonHelper::jsonObjectHasValue(joDoc, "bytes", JSONString)) {
-        DO(content_hasher.setContent(json_object_get_base64(joDoc, "bytes"), true));
-    }
-    else if (ParsonHelper::jsonObjectHasValue(joDoc, "file", JSONString)) {
-        DO(content_hasher.setContent(json_object_get_string(joDoc, "file")));
-    }
-    else if (
-        ParsonHelper::jsonObjectHasValue(joDoc, "ptr", JSONString) &&
-        ParsonHelper::jsonObjectHasValue(joDoc, "size", JSONNumber)
-    ) {
-        SmartBA sba_ptr;
-        (void)sba_ptr.set(json_object_get_hex(joDoc, "ptr"));
-        const uint8_t* ptr = ContentHasher::baToPtr(sba_ptr.get());
-        size_t size = 0;
-        if (!ptr || !ContentHasher::numberToSize(json_object_get_number(joDoc, "size"), size)) {
-            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-        }
-        DO(content_hasher.setContent(ptr, size));
-    }
-    else {
+    DO(contentFromJson(joDoc, "bytes", content_hasher));
+    if (!content_hasher.isPresent()) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
@@ -244,6 +250,104 @@ cleanup:
     return ret;
 }   //  resultdoc_to_json
 
+//  The content as an address and a length: of "bytes", of the memory by "ptr", or of the file mapped into memory
+static int get_content (
+        const ContentHasher& contentHasher,
+        list<FileMapping>& fileMappings,
+        CM_BYTEARRAY& content
+)
+{
+    int ret = RET_OK;
+    switch (contentHasher.getSourceType()) {
+    case ContentHasher::SourceType::FILE:
+        fileMappings.emplace_back();
+        ret = fileMappings.back().open(contentHasher.getFilename().c_str());
+        content = { (uint8_t*)fileMappings.back().getData(), fileMappings.back().getSize() };
+        break;
+    case ContentHasher::SourceType::MEMORY:
+        content = { (uint8_t*)contentHasher.getMemoryPtr(), contentHasher.getMemorySize() };
+        break;
+    default:
+        content = *(const CM_BYTEARRAY*)contentHasher.getContentBytes();
+        break;
+    }
+    return ret;
+}   //  get_content
+
+//  CMS, CAdES: the key signs the signed attributes of every document
+static int sign_attributes (
+        CmStorageProxy& storage,
+        const Doc::Sign::SharedData& sharedData,
+        vector<Doc::Sign::SigningDoc>& signingDocs
+)
+{
+    int ret = RET_OK;
+    vector<const ByteArray*> rba_attrs;
+    VectorBA vba_signatures;
+
+    for (const auto& it : signingDocs) {
+        rba_attrs.push_back(it.signerInfo->getSignedAttrsEncoded());
+    }
+
+    DO(storage.keySign(
+        sharedData.aidSignature.algorithm,
+        sharedData.aidSignature.baParameters,
+        SIGN_TYPE_DATA,
+        rba_attrs,
+        vba_signatures
+    ));
+
+    for (size_t i = 0; i < signingDocs.size(); i++) {
+        DO(signingDocs[i].setSignature(vba_signatures[i]));
+        vba_signatures[i] = nullptr;
+    }
+
+cleanup:
+    return ret;
+}   //  sign_attributes
+
+//  RAW: the key signs the content of the documents of the type, SIGN_TYPE_HASH - of those with "isDigest"
+static int sign_contents (
+        CmStorageProxy& storage,
+        const Doc::Sign::SharedData& sharedData,
+        const CM_SIGN_TYPE type,
+        vector<Doc::Sign::SigningDoc>& signingDocs
+)
+{
+    int ret = RET_OK;
+    list<FileMapping> file_mappings;
+    list<CM_BYTEARRAY> contents;
+    vector<const ByteArray*> rba_contents;
+    vector<Doc::Sign::SigningDoc*> docs;
+    VectorBA vba_signatures;
+
+    for (auto& it : signingDocs) {
+        if (it.isDigest == (type == SIGN_TYPE_HASH)) {
+            contents.push_back({ nullptr, 0 });
+            DO(get_content(it.contentHasher, file_mappings, contents.back()));
+            rba_contents.push_back((const ByteArray*)&contents.back());
+            docs.push_back(&it);
+        }
+    }
+    if (docs.empty()) return RET_OK;
+
+    DO(storage.keySign(
+        sharedData.aidSignature.algorithm,
+        sharedData.aidSignature.baParameters,
+        type,
+        rba_contents,
+        vba_signatures
+    ));
+
+    for (size_t i = 0; i < docs.size(); i++) {
+        (void)docs[i]->signature.set(vba_signatures[i]);
+        vba_signatures[i] = nullptr;
+    }
+
+cleanup:
+    return ret;
+}   //  sign_contents
+
 int uapki_sign (
         Context& context,
         JSON_Object* joParams,
@@ -266,8 +370,6 @@ int uapki_sign (
     JSON_Array* ja_results = nullptr;
     JSON_Array* ja_sources = nullptr;
     vector<Doc::Sign::SigningDoc> signing_docs;
-    vector<ByteArray*> refba_hashes;
-    VectorBA vba_signatures;
 
     DO(parse_sign_params(
         json_object_get_object(joParams, "signParams"),
@@ -290,40 +392,17 @@ int uapki_sign (
 
     DO(get_info_signalgo_and_keyid(*storage, shared_data));
 
-    if (oid_is_equal(OID_RSA_PSS, shared_data.aidSignature.algorithm.c_str())) {
-        //  RSASSA-PSS does not name the hash: it is "digestAlgo" (SHA-256 by default), the same for the data and
-        //  for the signature (RFC 4056, 3). The parameters of the signature algorithm: this hash, MGF1 with it,
-        //  the salt of its length (RFC 4055, 3.1). The modulus of the key is not less than 2 * hash length + 2 bytes
-        shared_data.hashSignature = shared_data.aidDigest.algorithm.empty()
-            ? HashAlg::HASH_ALG_SHA256 : hash_from_oid(shared_data.aidDigest.algorithm.c_str());
-        if (shared_data.hashSignature == HashAlg::HASH_ALG_UNDEFINED) {
-            SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-        }
-        shared_data.aidDigest.algorithm = string(hash_to_oid(shared_data.hashSignature));
-        ba_free(shared_data.aidSignature.baParameters);
-        shared_data.aidSignature.baParameters = nullptr;
-        DO(Verify::rsaPssParamsEncode(shared_data.hashSignature, &shared_data.aidSignature.baParameters));
-    }
-    else {
-        shared_data.hashSignature = hash_from_oid(shared_data.aidSignature.algorithm.c_str());
-    }
-    if (shared_data.hashSignature == HashAlg::HASH_ALG_UNDEFINED) {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-
-    if (shared_data.aidDigest.algorithm.empty() || (shared_data.signatureFormat == SignatureFormat::RAW)) {
-        shared_data.hashDigest = shared_data.hashSignature;
-        shared_data.aidDigest.algorithm = string(hash_to_oid(shared_data.hashDigest));
-    }
-    else {
-        shared_data.hashDigest = hash_from_oid(shared_data.aidDigest.algorithm.c_str());
-    }
-    if (shared_data.hashDigest == HashAlg::HASH_ALG_UNDEFINED) {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
+    DO(shared_data.setupAlgorithms());
     DO_JSON(json_object_set_string(joResult, "digestAlgo", hash_to_oid(shared_data.hashDigest)));
+    if (!shared_data.isXades) {
+        //  After setupAlgorithms: the attribute names the hash algorithm of the signature
+        JSON_Object* jo_sigpolicy = json_object_get_object(json_object_get_object(joParams, "signParams"), "signaturePolicy");
+        if (jo_sigpolicy) {
+            DO(shared_data.encodeSignaturePolicy(ParsonHelper::jsonObjectGetString(jo_sigpolicy, "sigPolicyId")));
+        }
+    }
 
-    if ((shared_data.signatureFormat != SignatureFormat::RAW) && ((!shared_data.sidUseKeyId || shared_data.includeCert))) {
+    if (shared_data.isCertUsed()) {
         if (storage->getPairedCertId()) {
             DO(cer_store.getCertByCertId(storage->getPairedCertId(), &shared_data.cerSigner));
         }
@@ -336,7 +415,7 @@ int uapki_sign (
             DO(ret);
         }
         DO(json_object_set_base64(joResult, "signerCertId", shared_data.cerSigner->getCertId()));
-        if (!shared_data.cerSigner->keyUsageByBit(KeyUsage_digitalSignature)) {
+        if (!CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner)) {
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
         }
 
@@ -344,7 +423,7 @@ int uapki_sign (
         if (!shared_data.options.ignoreCertStatus) {
             const Cert::ValidationType validation_type = (
                     (shared_data.signatureFormat == SignatureFormat::CADES_C) ||
-                    ((shared_data.signatureFormat == SignatureFormat::CADES_BES) && config.getOffline())
+                    (((shared_data.signatureFormat == SignatureFormat::CMS_SID_KEYID) || (shared_data.signatureFormat == SignatureFormat::CADES_BES)) && config.getOffline())
                 ) ? Cert::ValidationType::CRL : Cert::ValidationType::OCSP;
             cert_validator.setValidationType(validation_type);
             cert_validator.setCheckTrustedRoot(shared_data.options.checkTrustedRoot);
@@ -362,6 +441,11 @@ int uapki_sign (
 
     if (shared_data.includeContentTS || shared_data.includeSignatureTS) {
         DO(shared_data.setupTsp(config.getTsp()));
+    }
+
+    if (shared_data.isXades) {
+        DO(signXades(*storage, shared_data, joParams, joResult));
+        return RET_OK;
     }
 
     signing_docs.resize(cnt_docs);
@@ -392,24 +476,18 @@ int uapki_sign (
             }
 
             DO(sdoc.buildSignedAttributes());
-            DO(sdoc.digestSignedAttributes());
-            refba_hashes.push_back(sdoc.hashSignedAttrs.get());
         }
 
-        DO(storage->keySign(
-            shared_data.aidSignature.algorithm,
-            shared_data.aidSignature.baParameters,
-            refba_hashes,
-            vba_signatures
-        ));
+        DO(sign_attributes(*storage, shared_data, signing_docs));
 
         for (size_t i = 0; i < signing_docs.size(); i++) {
             Doc::Sign::SigningDoc& sdoc = signing_docs[i];
-            DO(sdoc.setSignature(vba_signatures[i]));
-            vba_signatures[i] = nullptr;
             //  Add unsigned attrs before call buildSignedData
             if (shared_data.includeSignatureTS) {
                 DO(sdoc.addTimestamp(Doc::Sign::TsAttr::TIMESTAMP_TOKEN));
+            }
+            if (shared_data.options.hasRevocationFreshness) {
+                DO(sdoc.obtainFreshStatus());
             }
 
             DO(sdoc.buildUnsignedAttributes());
@@ -438,6 +516,8 @@ int uapki_sign (
                 augment_params.signerInfoIndex = 0;
                 augment_params.verifyOptions.onlyCrl = config.getValidationByCrl();
                 augment_params.verifyOptions.checkCriticalExtensions = false;
+                augment_params.revocationFreshness = shared_data.options.revocationFreshness;
+                augment_params.msFreshnessTime = sdoc.freshnessTime;
                 ret = Doc::Augment::augmentCms(
                     &config,
                     &cer_store,
@@ -459,20 +539,10 @@ int uapki_sign (
         for (size_t i = 0; i < signing_docs.size(); i++) {
             Doc::Sign::SigningDoc& sdoc = signing_docs[i];
             DO(sdoc.digestMessage());
-            refba_hashes.push_back(sdoc.messageDigest.get());
         }
 
-        DO(storage->keySign(
-            shared_data.aidSignature.algorithm,
-            shared_data.aidSignature.baParameters,
-            refba_hashes,
-            vba_signatures
-        ));
-
-        for (size_t i = 0; i < signing_docs.size(); i++) {
-            (void)signing_docs[i].signature.set(vba_signatures[i]);
-            vba_signatures[i] = nullptr;
-        }
+        DO(sign_contents(*storage, shared_data, SIGN_TYPE_DATA, signing_docs));
+        DO(sign_contents(*storage, shared_data, SIGN_TYPE_HASH, signing_docs));
     }
 
     DO_JSON(json_object_set_value(joResult, "signatures", json_value_init_array()));

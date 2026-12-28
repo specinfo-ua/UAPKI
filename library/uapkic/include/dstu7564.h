@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -115,12 +115,6 @@ UAPKIC_EXPORT int dstu7564_final_kmac(Dstu7564Ctx *ctx, ByteArray **mac);
  * @param ctx контекст ДСТУ 7564
  */
 UAPKIC_EXPORT void dstu7564_free(Dstu7564Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму ДСТУ 7564.
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int dstu7564_self_test(void);
 
 #ifdef  __cplusplus
 }

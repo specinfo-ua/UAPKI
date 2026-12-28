@@ -29,11 +29,14 @@ package com.specinfosystems.uapki;
 
 /**
  * Атрибут (subjectDirectoryAttributes)
+ *
+ * @param value        null - значення не є відомим рядком: воно в bytes
+ * @param bytes        значення (DER)
+ * @param friendlyName "DRFO", "EDRPOU", "EDDR"...
  */
-public record Attribute(String type, String value) {
+public record Attribute(String type, String value, byte[] bytes, String friendlyName) {
 
     public Attribute {
         type = Util.str(type);
-        value = Util.str(value);
     }
 }

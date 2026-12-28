@@ -28,6 +28,7 @@
 #define FILE_MARKER "uapki/session.cpp"
 
 #include "session.h"
+#include "drbg.h"
 #include "http-helper.h"
 #include "parson-helper.h"
 #include "uapki-errors.h"
@@ -122,8 +123,9 @@ int Session::initCryptoLibrary (
         uint32_t* selfTestStatus
 )
 {
-    //  uapkic_init() initializes DRBG once; the self-test runs on every call with selfTestStatus
-    //  (INIT without skipSelfTest), it does not touch the global DRBG state
+    //  uapkic_init() initializes DRBG once; the self-test of all the algorithms runs on every call
+    //  with selfTestStatus (INIT without skipSelfTest), it does not touch the global DRBG state.
+    //  Without it an algorithm is tested before its first use or by the method SELF_TEST
     lock_guard<mutex> lock(crypto_library_mutex);
     const int ret = uapkic_init(nullptr, selfTestStatus);
     if ((ret == RET_OK) && !m_CryptoLibraryAcquired) {
@@ -180,6 +182,7 @@ void Session::releaseStores (void)
 {
     m_CerStore.reset(new Cert::CerStore());
     m_CrlStore.reset(new Crl::CrlStore());
+    m_RecentDocuments.clear();
 }
 
 void Session::releaseHttp (void)
@@ -253,6 +256,19 @@ int Session::storageInfo (
     return provider->storageInfo(storageId, joResult);
 }
 
+//  The storage adds its entropy to the DRBG of the library: a token - from its generator, a file - from the generator
+//  of the processor. Without a generator, or if it fails, nothing is added
+static void add_entropy_from_storage (
+        CmStorageProxy& storage
+)
+{
+    ByteArray* ba_random = ba_alloc_by_len(64);
+    if (ba_random && (storage.sessionRandomBytes(ba_random) == RET_OK)) {
+        (void)drbg_reseed(ba_random);
+    }
+    ba_free_private(ba_random);
+}   //  add_entropy_from_storage
+
 int Session::storageOpen (
         const string& providerId,
         const string& storageId,
@@ -288,6 +304,7 @@ int Session::storageOpen (
 
     ret = storage->sessionLogin(s_password.c_str(), s_username);
     if (ret == RET_OK) {
+        add_entropy_from_storage(*storage);
         m_Storage = std::move(storage);
     }
     else {
@@ -318,6 +335,22 @@ Context::Context (
 {
 }
 
+Context::~Context (void)
+{
+    if (m_Document) {
+        m_Session.recentDocuments().add(m_Document);
+    }
+}
+
+DocumentStore& Context::document (void)
+{
+    if (!m_Document) {
+        m_Document = std::make_shared<DocumentStore>(sessionCrlStore());
+        m_Document->crls.setDocuments(m_Session.recentDocuments().list());
+    }
+    return *m_Document;
+}
+
 LibraryConfig* Context::config (void)
 {
     if (m_Shared && !m_Session.config()->isInitialized()) {
@@ -326,19 +359,32 @@ LibraryConfig* Context::config (void)
     return m_Session.config();
 }
 
-Cert::CerStore* Context::cerStore (void)
+Cert::CerStore* Context::sessionCerStore (void)
 {
     if (!m_Shared) return m_Session.cerStore();
 
+    if (!m_SessionCerView) {
+        m_SessionCerView.reset(new Cert::CerStore(m_Session.cerStore(), m_Shared->cerStore()));
+    }
+    return m_SessionCerView.get();
+}
+
+Crl::CrlStore* Context::sessionCrlStore (void)
+{
+    return (m_Shared) ? m_Shared->crlStore() : m_Session.crlStore();
+}
+
+Cert::CerStore* Context::cerStore (void)
+{
     if (!m_CerView) {
-        m_CerView.reset(new Cert::CerStore(m_Session.cerStore(), m_Shared->cerStore()));
+        m_CerView.reset(new Cert::CerStore(&document().certs, sessionCerStore(), &m_Session.recentDocuments()));
     }
     return m_CerView.get();
 }
 
 Crl::CrlStore* Context::crlStore (void)
 {
-    return (m_Shared) ? m_Shared->crlStore() : m_Session.crlStore();
+    return &document().crls;
 }
 
 

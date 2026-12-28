@@ -110,7 +110,8 @@ namespace Ocsp {
             const UapkiNS::AlgorithmIdentifier& hashAlgorithm,
             const ByteArray* baIssuerNameHash,
             const ByteArray* baIssuerKeyHash,
-            const ByteArray* baSerialNumber
+            const ByteArray* baSerialNumber,
+            const bool isNegative = false
         );
         //  issuerNameHash = hash(issuerName), issuerKeyHash = hash(issuerPublicKey): the content of
         //  subjectPublicKey without the unused-bits octet (RFC 6960, 4.1.1)
@@ -118,7 +119,8 @@ namespace Ocsp {
             const HashAlg hashAlgo,
             const ByteArray* baIssuerName,
             const ByteArray* baIssuerPublicKey,
-            const ByteArray* baSerialNumber
+            const ByteArray* baSerialNumber,
+            const bool isNegative = false
         );
         int genNonce (
             const size_t nonceLen
@@ -149,6 +151,10 @@ namespace Ocsp {
         ByteArray* getBasicOcspResponseEncoded (
             const bool move = false
         );
+        //  Identifies what is signed together with the signature: SHA-256 of tbsResponseData and of the signature
+        int getSignedDataId (
+            ByteArray** baId
+        ) const;
         int getCerts (
             std::vector<ByteArray*>& certs
         );
@@ -162,21 +168,25 @@ namespace Ocsp {
             ResponderIdType &responderIdType,
             ByteArray** baResponderId
         );
+        //  Used by apps/ocsp-checker
         int getSignatureAlgorithm (
             std::string& signAlgo
-        );
+        ) const;
+        HashAlg getSignatureHashAlgo (void) const;
         int getSerialNumberFromCertId (
             const size_t index,
             ByteArray** baSerialNumber
         );
         //  Index of the SingleResponse whose CertID is the certificate baSerialNumber of the issuer:
         //  issuerNameHash = hash(baIssuerName), issuerKeyHash = baIssuerKeyId or hash(baIssuerPublicKey)
-        //  (RFC 6960, 4.1.1). RET_UAPKI_OCSP_RESPONSE_INVALID if there is none
+        //  (RFC 6960, 4.1.1). RET_UAPKI_OCSP_RESPONSE_INVALID if there is none. Of several ones the latest issued is
+        //  taken after scanSingleResponses()
         int findSingleResponse (
             const ByteArray* baIssuerName,
             const ByteArray* baIssuerKeyId,
             const ByteArray* baIssuerPublicKey,
             const ByteArray* baSerialNumber,
+            const bool isNegative,
             size_t& index
         ) const;
         int scanSingleResponses (void);

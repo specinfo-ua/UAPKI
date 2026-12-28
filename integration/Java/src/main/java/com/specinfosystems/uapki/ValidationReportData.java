@@ -35,6 +35,7 @@ public record ValidationReportData(
         CertificateChainRefs certificateChain,
         String relatedValidationObject,
         RevocationStatusInformation revocationStatusInformation,
+        CryptoInformation cryptoInformation,
         AdditionalValidationReportData additionalValidationReportData) {
 
     private String typed(String type) {

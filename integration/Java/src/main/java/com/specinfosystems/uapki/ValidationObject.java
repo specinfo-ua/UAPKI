@@ -43,6 +43,7 @@ public record ValidationObject(
         Boolean selfSigned,
         Boolean trusted,
         String issuerCertId,
+        String revocationNotChecked,
         String timeStampType,
         String timeStampQualification,
         ProofOfExistence poeProvisioning,
@@ -50,8 +51,10 @@ public record ValidationObject(
         @SerializedName("genTime") String genTimeRaw,
         String policyId,
         @SerializedName("hashAlgo") String hashAlgoOid,
+        byte[] hashedMessage,
         String statusDigest,
         String statusSignature,
+        String statusCertificate,
         String signerCertId) {
 
     public Instant genTime() {

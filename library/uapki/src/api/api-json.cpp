@@ -31,6 +31,7 @@
 #include "parson-helper.h"
 #include "time-util.h"
 #include "uapki-sessions-export.h"
+#include "uapkic.h"
 #include "uapkif.h"
 #include <stdint.h>
 #include <chrono>
@@ -92,6 +93,12 @@ static const UapkiMethod uapki_methods[] = {
         false, true
     },
     {
+        "SELF_TEST",
+        uapki_self_test,
+        call_static_method,
+        false, true
+    },
+    {
         "PROVIDERS",
         uapki_list_providers,
         call_serial_method
@@ -127,8 +134,23 @@ static const UapkiMethod uapki_methods[] = {
         call_serial_method
     },
     {
+        "KEY_STATE",
+        uapki_session_key_state,
+        call_serial_method
+    },
+    {
         "CREATE_KEY",
         uapki_session_key_create,
+        call_serial_method
+    },
+    {
+        "EXPORT_KEY",
+        uapki_session_key_export,
+        call_serial_method
+    },
+    {
+        "IMPORT_KEY",
+        uapki_session_key_import,
         call_serial_method
     },
     {
@@ -172,6 +194,16 @@ static const UapkiMethod uapki_methods[] = {
         call_thread_method
     },
     {
+        "BUILD_XADES_2PASS",
+        uapki_build_xades_2pass,
+        call_thread_method
+    },
+    {
+        "AUGMENT_XADES",
+        uapki_augment_xades,
+        call_thread_method
+    },
+    {
         "BUILD_CSR_2PASS",
         uapki_build_csr_2pass,
         call_static_method
@@ -179,6 +211,12 @@ static const UapkiMethod uapki_methods[] = {
     {
         "ADD_CERT",
         uapki_add_cert,
+        call_thread_method,
+        false, true
+    },
+    {
+        "SEARCH_CERTS",
+        uapki_search_certs,
         call_thread_method,
         false, true
     },
@@ -226,6 +264,12 @@ static const UapkiMethod uapki_methods[] = {
     {
         "LIST_TRUST_LISTS",
         uapki_list_trust_lists,
+        call_thread_method,
+        false, true
+    },
+    {
+        "REMOVE_TRUST_LIST",
+        uapki_remove_trust_list,
         call_thread_method,
         false, true
     },
@@ -302,6 +346,15 @@ static const UapkiMethod uapki_methods[] = {
 #endif
 };
 
+
+//  The methods that answer while a self-test has failed: they show the state (VERSION, SELF_TEST) and release
+//  a session (DEINIT)
+static bool answers_after_failed_self_test (
+        const UapkiMethod& method
+)
+{
+    return (method.method == uapki_version) || (method.method == uapki_self_test) || (method.method == uapki_deinit);
+}
 
 //  Handles are never reused, so a stale handle can not alias a session created later;
 //  sessions get odd handles and shared memories even ones, so the two kinds never alias either
@@ -433,6 +486,7 @@ static char* process_request (
     JSON_Object* jo_result = nullptr;
     const char* s_method = nullptr;
     char* rv_sjson = nullptr;
+    bool is_answering = false;
 
     json_result.create();
     json_result.setInt64("errorCode", RET_UAPKI_GENERAL_ERROR); //  Reserved first place in JSON-response
@@ -475,7 +529,17 @@ static char* process_request (
         goto cleanup;
     }
 
-    err_code = uapki_method->methodType(context, *uapki_method, jo_params, jo_result);
+    //  A failed self-test blocks the library until the self-tests pass again: INIT is called to run them, any other
+    //  method that does not answer in this state is not called. The result is SELF_TEST_FAIL, also of the method
+    //  during which a self-test has failed
+    is_answering = answers_after_failed_self_test(*uapki_method);
+    if (is_answering || (uapki_method->method == uapki_init) || !uapkic_self_test_failed()) {
+        err_code = uapki_method->methodType(context, *uapki_method, jo_params, jo_result);
+    }
+    if (!is_answering && uapkic_self_test_failed()) {
+        (void)json_object_clear(jo_result);
+        err_code = RET_SELF_TEST_FAIL;
+    }
 
 cleanup:
     json_result.setInt32("errorCode", err_code);

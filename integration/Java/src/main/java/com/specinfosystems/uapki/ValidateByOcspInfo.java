@@ -34,8 +34,21 @@ import java.util.List;
 
 /**
  * Результат перевірки статусу сертифіката за OCSP
+ *
+ * @param requestBytes запит (DER); лише CERT_STATUS_BY_OCSP
+ * @param bytes        відповідь (DER); лише CERT_STATUS_BY_OCSP
+ * @param ocspNoCheck  сертифікат OCSP-відповідача з розширенням ocsp-no-check: його статус не перевіряється
+ * @param revocationNotChecked чому статус не запитувався: "ocspNoCheck" або "noRevocationAvailable" (розширення
+ *                     noRevAvail і validity-assured-short-term); null - запитувався
+ * @param certIds      сертифікати відповіді
+ * @param certId       сертифікат, яким підписано відповідь
+ * @param signedBySubject відповідь підписано ключем самого сертифіката, ЦСК статусу не підтверджує; лише CERT_STATUS_BY_OCSP
  */
 public record ValidateByOcspInfo(
+        byte[] requestBytes,
+        byte[] bytes,
+        boolean ocspNoCheck,
+        String revocationNotChecked,
         String status,
         String revocationReason,
         @SerializedName("revocationTime") String revocationTimeRaw,
@@ -44,8 +57,10 @@ public record ValidateByOcspInfo(
         String statusSignature,
         @SerializedName("producedAt") String producedAtRaw,
         @SerializedName("thisUpdate") String thisUpdateRaw,
-        @SerializedName("NextUpdate") String nextUpdateRaw,
-        List<String> certIds) {
+        @SerializedName("nextUpdate") String nextUpdateRaw,
+        List<String> certIds,
+        String certId,
+        boolean signedBySubject) {
 
     public ValidateByOcspInfo {
         status = Util.str(status);

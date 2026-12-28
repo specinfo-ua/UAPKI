@@ -271,6 +271,8 @@ int TspHelper::tstInfoIsEqualRequest (void)
     const OCTET_STRING_t& hm_resp = mi_resp.hashedMessage;
     const INTEGER_t* nonce_req = m_TspRequest->nonce;
     const INTEGER_t* nonce_resp = m_TstInfo->nonce;
+    const TSAPolicyId_t* policy_req = m_TspRequest->reqPolicy;
+    const TSAPolicyId_t& policy_resp = m_TstInfo->policy;
 
     //  Check hashAlgorithm
     if ((ha_req.size != ha_resp.size) || (memcmp(ha_req.buf, ha_resp.buf, ha_resp.size) != 0)) {
@@ -282,9 +284,16 @@ int TspHelper::tstInfoIsEqualRequest (void)
         SET_ERROR(RET_UAPKI_TSP_RESPONSE_NOT_EQUAL_REQUEST);
     }
 
-    //  Check nonce if present
+    //  Check nonce: RFC 3161, 2.4.2 - it must be in the response if it was in the request
     if (nonce_req) {
-        if ((nonce_req->size != nonce_resp->size) || (memcmp(nonce_req->buf, nonce_resp->buf, nonce_resp->size) != 0)) {
+        if (!nonce_resp || (nonce_req->size != nonce_resp->size) || (memcmp(nonce_req->buf, nonce_resp->buf, nonce_resp->size) != 0)) {
+            SET_ERROR(RET_UAPKI_TSP_RESPONSE_NOT_EQUAL_REQUEST);
+        }
+    }
+
+    //  Check policy: RFC 3161, 2.4.2 - it must have the same value if it was in the request
+    if (policy_req) {
+        if ((policy_req->size != policy_resp.size) || (memcmp(policy_req->buf, policy_resp.buf, policy_resp.size) != 0)) {
             SET_ERROR(RET_UAPKI_TSP_RESPONSE_NOT_EQUAL_REQUEST);
         }
     }

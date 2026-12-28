@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -30,6 +30,9 @@
 #include <memory.h>
 
 #include "macros-internal.h"
+#include "byte-array-internal.h"
+#include "byte-utils-internal.h"
+#include "self-test-internal.h"
 #include "keywrap.h"
 #include "drbg.h"
 #include "dstu7624.h"
@@ -96,12 +99,21 @@ cleanup:
 
 int key_wrap_dstu7624(const ByteArray* kek, const ByteArray* key, ByteArray** wraped_key)
 {
+    if (self_test_require(SELF_TEST_ID_KEY_WRAP) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     ByteArray* iv = NULL;
 
     CHECK_PARAM(kek);
     CHECK_PARAM(key);
     CHECK_PARAM(wraped_key);
+
+    /* Формат не містить довжини ключа: розгортання бере рівно 256 бітів */
+    if (ba_get_len(key) != DSTU7624_WRAP_KEY_SIZE) {
+        SET_ERROR(RET_INVALID_KEY_SIZE);
+    }
 
     CHECK_NOT_NULL(iv = ba_alloc_by_len(DSTU7624_WRAP_IV_SIZE));
     DO(drbg_random(iv));
@@ -115,6 +127,10 @@ cleanup:
 
 int key_unwrap_dstu7624(const ByteArray* kek, const ByteArray* wraped_key, ByteArray** key)
 {
+    if (self_test_require(SELF_TEST_ID_KEY_WRAP) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     ByteArray* key_unwrap = NULL;
     ByteArray* mac = NULL;
@@ -129,6 +145,10 @@ int key_unwrap_dstu7624(const ByteArray* kek, const ByteArray* wraped_key, ByteA
     CHECK_PARAM(kek);
     CHECK_PARAM(wraped_key);
     CHECK_PARAM(key);
+
+    if (ba_get_len(wraped_key) != DSTU7624_WRAP_IV_SIZE + DSTU7624_WRAP_KEY_SIZE + DSTU7624_WRAP_MAC_SIZE) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
 
     CHECK_NOT_NULL(wrap_iv = ba_alloc_from_uint8(DSTU7624_WRAP_IV, sizeof(DSTU7624_WRAP_IV)));
 
@@ -151,7 +171,7 @@ int key_unwrap_dstu7624(const ByteArray* kek, const ByteArray* wraped_key, ByteA
     DO(dstu7624_update_mac(ctx, key_unwrap));
     DO(dstu7624_final_mac(ctx, &actual_mac));
 
-    if (ba_cmp(actual_mac, mac)) {
+    if ((actual_mac->len != mac->len) || !secure_equal(actual_mac->buf, mac->buf, mac->len)) {
         SET_ERROR(RET_INVALID_MAC);
     }
 
@@ -221,12 +241,21 @@ cleanup:
 
 int key_wrap_gost28147(const ByteArray* sbox, const ByteArray* kek, const ByteArray* key, ByteArray** wraped_key)
 {
+    if (self_test_require(SELF_TEST_ID_KEY_WRAP) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     ByteArray* iv = NULL;
 
     CHECK_PARAM(kek);
     CHECK_PARAM(key);
     CHECK_PARAM(wraped_key);
+
+    /* Формат не містить довжини ключа: розгортання бере рівно 256 бітів */
+    if (ba_get_len(key) != GOST28147_WRAP_KEY_SIZE) {
+        SET_ERROR(RET_INVALID_KEY_SIZE);
+    }
 
     CHECK_NOT_NULL(iv = ba_alloc_by_len(GOST28147_WRAP_IV_SIZE));
     DO(drbg_random(iv));
@@ -241,6 +270,10 @@ cleanup:
 
 int key_unwrap_gost28147(const ByteArray* sbox, const ByteArray* kek, const ByteArray* wraped_key, ByteArray** key)
 {
+    if (self_test_require(SELF_TEST_ID_KEY_WRAP) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
     ByteArray* key_unwrap = NULL;
     ByteArray* mac = NULL;
@@ -256,6 +289,10 @@ int key_unwrap_gost28147(const ByteArray* sbox, const ByteArray* kek, const Byte
     CHECK_PARAM(kek);
     CHECK_PARAM(wraped_key);
     CHECK_PARAM(key);
+
+    if (ba_get_len(wraped_key) != GOST28147_WRAP_IV_SIZE + GOST28147_WRAP_KEY_SIZE + GOST28147_WRAP_MAC_SIZE) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
 
     if (sbox) {
         CHECK_NOT_NULL(params = gost28147_alloc_user_sbox(sbox));
@@ -283,7 +320,7 @@ int key_unwrap_gost28147(const ByteArray* sbox, const ByteArray* kek, const Byte
     DO(gost28147_update_mac(params, key_unwrap));
     DO(gost28147_final_mac(params, &actual_mac));
 
-    if (ba_cmp(actual_mac, mac)) {
+    if ((actual_mac->len != mac->len) || !secure_equal(actual_mac->buf, mac->buf, mac->len)) {
         SET_ERROR(RET_INVALID_MAC);
     }
 
@@ -305,95 +342,4 @@ cleanup:
     return ret;
 }
 
-static int key_wrap_self_test_dstu7624(void)
-{
-    static const char* KEK = "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F";
-    static const char* IV = "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F";
-    static const char* CEK = "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100";
-    static const char* WRAPPED_CEK = "7B74FCBF080464F81BF8EAF10621B624A4F053446128396CC2F529BD3E2078DAD6BC0B4C5AAF47711D1BE5CDC0D4849EC50DC4484F7CF393BC7F5F3E8A8728CA13DDAEE30C297D6C82C8751E533A3E7591E7D400B89AE64237F692EC892333CD";
-
-    int ret = RET_OK;
-    ByteArray* kek = NULL;
-    ByteArray* iv = NULL;
-    ByteArray* cek = NULL;
-    ByteArray* wraped_cek = NULL;
-    ByteArray* _wraped_cek = NULL;
-    ByteArray* _unwraped_cek = NULL;
-
-    CHECK_NOT_NULL(kek = ba_alloc_from_hex(KEK));
-    CHECK_NOT_NULL(iv = ba_alloc_from_hex(IV));
-    CHECK_NOT_NULL(cek = ba_alloc_from_hex(CEK));
-    CHECK_NOT_NULL(wraped_cek = ba_alloc_from_hex(WRAPPED_CEK));
-
-    DO(key_wrap_dstu7624_internal(kek, iv, cek, &_wraped_cek));
-    if (ba_cmp(wraped_cek, _wraped_cek) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    DO(key_unwrap_dstu7624(kek, _wraped_cek, &_unwraped_cek));
-    if (ba_cmp(cek, _unwraped_cek) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(kek);
-    ba_free(iv);
-    ba_free(cek);
-    ba_free(wraped_cek);
-    ba_free(_wraped_cek);
-    ba_free(_unwraped_cek);
-
-    return ret;
-}
-
-static int key_wrap_self_test_gost28147(void)
-{
-    static const char* KEK = "01000000010000000100000001000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF";
-    static const char* IV = "F477DA7AA6424A88";
-    static const char* CEK = "01020304010203040102030401020304F1F2F3F4F5F6F7F8F1F2F3F4F5F6F7F8";
-    static const char* WRAPPED_CEK = "52A513F1B4172CA6B5F1B8A03CA9A4E0ACB6E00E11E5E9BCDD446222EB97238DC3E4E24D2EC03E05A568EC51";
-
-    int ret = RET_OK;
-    ByteArray* kek = NULL;
-    ByteArray* iv = NULL;
-    ByteArray* cek = NULL;
-    ByteArray* wraped_cek = NULL;
-    ByteArray* _wraped_cek = NULL;
-    ByteArray* _unwraped_cek = NULL;
-
-    CHECK_NOT_NULL(kek = ba_alloc_from_hex(KEK));
-    CHECK_NOT_NULL(iv = ba_alloc_from_hex(IV));
-    CHECK_NOT_NULL(cek = ba_alloc_from_hex(CEK));
-    CHECK_NOT_NULL(wraped_cek = ba_alloc_from_hex(WRAPPED_CEK));
-
-    DO(key_wrap_gost28147_internal(NULL, kek, iv, cek, &_wraped_cek));
-    if (ba_cmp(wraped_cek, _wraped_cek) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    DO(key_unwrap_gost28147(NULL, kek, _wraped_cek, &_unwraped_cek));
-    if (ba_cmp(cek, _unwraped_cek) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(kek);
-    ba_free(iv);
-    ba_free(cek);
-    ba_free(wraped_cek);
-    ba_free(_wraped_cek);
-    ba_free(_unwraped_cek);
-
-    return ret;
-}
-
-int key_wrap_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(key_wrap_self_test_dstu7624());
-    DO(key_wrap_self_test_gost28147());
-
-cleanup:
-    return ret;
-}
+#include "self-test/keywrap.inc"

@@ -43,7 +43,7 @@ namespace Cert {
 
 
 const char* const CER_EXT       = ".cer";
-constexpr size_t CER_EXT_LEN    = 4;
+const char* const BUNDLE_EXT    = ".p7b";
 
 static const bool NOT_TRUSTED   = false;
 static const bool TRUSTED       = true;
@@ -113,6 +113,33 @@ struct CertStatusInfo {
 };  //  end struct CertStatusInfo
 
 
+//  The qualifications a trusted list gives to the certificates of a service (ETSI TS 119 612, 5.5.9.2): the qualifiers
+//  ("NotQualified", "QCWithQSCD"...) of the certificates that meet the criteria
+struct CertCriteria {
+    enum class Match { ALL, AT_LEAST_ONE, NONE };
+
+    Match       match;
+    std::vector<std::vector<std::pair<uint32_t, bool>>>
+                keyUsages;
+    std::vector<std::vector<std::string>>
+                policySets;
+    std::vector<std::vector<std::string>>
+                keyPurposes;
+    std::vector<std::vector<std::string>>
+                subjectAttributes;
+    std::vector<std::shared_ptr<CertCriteria>>
+                nested;
+
+    CertCriteria (void) : match(Match::ALL) {}
+};
+
+struct QualificationElement {
+    CertCriteria criteria;
+    std::vector<std::string>
+                qualifiers;
+};
+
+
 //  What a trusted list says about a certificate (a service digital identity of ETSI TS 119 612): the type of
 //  the service and the periods of its status, the current one first
 struct TrustService {
@@ -120,22 +147,27 @@ struct TrustService {
         std::string status;         //  the last segment of the status URI: "granted", "withdrawn"...
         uint64_t    msFrom;         //  the starting time of the status
         uint64_t    msTo;           //  the time the next status started; 0 - the current status
-        Period (void) : msFrom(0), msTo(0) {}
+        bool        forESignatures; //  additional service information of a CA/QC service
+        bool        forESeals;
+        std::vector<QualificationElement>
+                    qualifications;
+        bool        notUnderstood;  //  a critical Qualifications extension that is not understood entirely, a disordered history
+        uint64_t    msExpiredCertsSince;    //  ExpiredCertsRevocationInfo (5.5.9.1); 0 - absent
+        Period (void) : msFrom(0), msTo(0), forESignatures(false), forESeals(false), notUnderstood(false), msExpiredCertsSince(0) {}
     };
 
     std::string listId;             //  the trusted list the service comes from
     std::string type;               //  the service type after ".../Svctype/": "CA/QC", "TSA/QTST", "Certstatus/OCSP"...
     std::string tspName;
+    std::vector<std::string>
+                tspNames;           //  TSPName and TSPTradeName, in all languages
+    std::string territory;          //  SchemeTerritory of the list
     //  The registration identifier of the TSP from its trade name (ETSI TS 119 612, 5.4.2): "NTRUA-36865753",
     //  "VATBE-0123456789"; empty if the list gives none
     std::string tspId;
     std::string serviceName;
-    bool        forESignatures;     //  additional service information of a CA/QC service
-    bool        forESeals;
     std::vector<Period>
                 periods;
-
-    TrustService (void) : forESignatures(false), forESeals(false) {}
 
     //  The status at the time; nullptr if the service did not exist then
     const Period* periodAt (const uint64_t msTime) const;
@@ -172,6 +204,7 @@ struct CertExtKeyUsage {
     bool isOcsp (void) const {
         return (value & (uint32_t)ExtKeyUsageMask::OCSP) > 0;
     }
+    //  id-pkix-ocsp-nocheck in the certificate of an OCSP responder (id-kp-OCSPSigning)
     bool isOcspNoCheck (void) const {
         return (value & (uint32_t)ExtKeyUsageMask::OCSP_NO_CHECK) > 0;
     }
@@ -259,6 +292,7 @@ private:
     bool        m_NoRevocationCheck;
     bool        m_OcspNoCheckExtn;
     bool        m_NoRevAvailExtn;
+    bool        m_NoRevAvailMisused;
     //  Trusted by the configuration of the library (INIT); the trust by a trusted list is in m_TrustServices
     std::atomic_bool
                 m_TrustedInit;
@@ -269,7 +303,8 @@ private:
     std::shared_ptr<const TrustServices>
                 m_TrustServices;
     Uris        m_Uris;
-    std::atomic<VerifyStatus>
+    //  The last verdict of verify() and the key of its issuer
+    VerifyStatus
                 m_VerifyStatus;
     int         m_VerifyError;
     std::string m_VerifyIssuer;
@@ -279,10 +314,13 @@ private:
                 m_CertStatusByCrl;
     CertStatusInfo
                 m_CertStatusByOcsp;
+    bool        m_InBundle;
     std::atomic_bool
                 m_MarkedToRemove;
     std::atomic_bool
                 m_UniqueKeyId;
+    std::atomic<uint64_t>
+                m_DocumentId;
 
 public:
     CerItem (void);
@@ -367,15 +405,17 @@ public:
     const Uris& getUris (void) const {
         return m_Uris;
     }
-    VerifyStatus getVerifyStatus (void) const {
-        return m_VerifyStatus.load();
-    }
 
 public:
     //  The certificate is a service of a trusted list provided at the time; typeMark - a part of the type of the
     //  service ("OCSP", "CRL", "TSA/", "CA/")
     bool hasActiveTrustService (
         const char* typeMark,
+        const uint64_t msTime
+    ) const;
+    //  ETSI TS 119 612, 5.5.9.1: the revocation data the CA (the status service) of the certificate issues at the time has the
+    //  status of the certificates that expired since the date; 0 - the trusted lists do not tell
+    uint64_t expiredCertsSince (
         const uint64_t msTime
     ) const;
     bool isTrustListSigner (void) const {
@@ -385,8 +425,24 @@ public:
         m_TrustListSigner = true;
         m_MarkedToRemove = false;
     }
+    //  It is in a bundle (.p7b) of the directory of the cache: the library does not change bundles
+    bool isInBundle (void) const {
+        return m_InBundle;
+    }
+    void setInBundle (void) {
+        m_InBundle = true;
+    }
     bool isMarkedToRemove (void) const {
         return m_MarkedToRemove;
+    }
+    //  The document the certificate came with (see CerStore), 0 - it is of the application: of the cache, of INIT, of ADD_CERT
+    uint64_t getDocumentId (void) const {
+        return m_DocumentId;
+    }
+    void setDocumentId (
+        const uint64_t documentId
+    ) {
+        m_DocumentId = documentId;
     }
     bool isSelfSigned (void) const {
         return m_SelfSigned;
@@ -395,8 +451,8 @@ public:
     bool hasUnknownCriticalExtension (void) const {
         return m_UnknownCriticalExtension;
     }
-    //  The revocation status is not checked (as EU DSS): id-pkix-ocsp-nocheck (RFC 6960, 4.2.2.2.1),
-    //  id-etsi-ext-valassured-ST-certs (ETSI EN 319 412-1, 5.2), noRevAvail (RFC 9608)
+    //  The certificate has no revocation status: id-etsi-ext-valassured-ST-certs (ETSI EN 319 412-1, 5.2),
+    //  noRevAvail (RFC 9608). For id-pkix-ocsp-nocheck see CertValidator::isStatusNotChecked()
     bool isNoRevocationCheck (void) const {
         return m_NoRevocationCheck;
     }
@@ -405,11 +461,17 @@ public:
     bool hasAuthorityKeyIdExtension (void) const {
         return m_AuthorityKeyIdExtn;
     }
+    //  The extension is present, whatever the certificate is; the one that counts - getCertExtKeyUsage().isOcspNoCheck()
     bool hasOcspNoCheckExtension (void) const {
         return m_OcspNoCheckExtn;
     }
     bool hasNoRevAvailExtension (void) const {
         return m_NoRevAvailExtn;
+    }
+    //  noRevAvail in a CA certificate or in one that names a source of its revocation status (cRLDistributionPoints,
+    //  freshestCRL, id-ad-ocsp): "the relying party MUST consider the certificate invalid" (RFC 9608, 4)
+    bool isNoRevAvailMisused (void) const {
+        return m_NoRevAvailMisused;
     }
     //  Trust. A certificate given to INIT as trusted is trusted always. A certificate of a trusted list is
     //  trusted conditionally: at a time from the first provision of a service of the certificate to its sunset
@@ -455,6 +517,11 @@ public:
     ) const {
         return (ba_cmp(m_KeyId, baKeyId) == 0);
     }
+    //  getSerialNumber() is without the sign: a CA may write a random number that is negative as an INTEGER
+    bool isSerialNumberNegative (void) const {
+        const INTEGER_t& serial_number = m_Cert->tbsCertificate.serialNumber;
+        return (serial_number.size > 0) && (serial_number.buf[0] >= 0x80);
+    }
     bool equalSerialNumber (
         const ByteArray* baSerialNumber
     ) const {
@@ -483,9 +550,11 @@ public:
     void setUniqueKeyId (
         const bool uniqueKeyId
     );
+    //  The certificate is signed by this issuer: the error or RET_OK, and the verdict. It is about this very issuer: another request may verify the same
+    //  certificate with a certificate that only pretends to be the issuer
     int verify (
         const CerItem* cerIssuer,
-        const bool force = false
+        VerifyStatus* verifyStatus = nullptr
     );
     //  The signature of this certificate made by the key baIssuerSpki (no cached verdict):
     //  RET_OK, RET_VERIFY_FAILED or an error
@@ -504,6 +573,9 @@ public:
     bool keyUsageByBit (
         const uint32_t bitNum
     ) const;
+    //  keyUsage is absent or has digitalSignature or nonRepudiation: the bits consistent with the key purposes
+    //  id-kp-timeStamping and id-kp-OCSPSigning (RFC 5280, 4.2.1.12)
+    bool keyUsageAllowsSigning (void) const;
 
 public:
     friend int parseCert (

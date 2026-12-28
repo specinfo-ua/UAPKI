@@ -32,7 +32,10 @@ import java.util.List;
 /**
  * Стан ініціалізованої бібліотеки (сесії): версія, кількість сертифікатів і СВС у кешах, провайдери сховищ ключів
  * (для спільної пам'яті список провайдерів порожній)
+ *
+ * @param versionInfo версії бібліотеки та її складових
+ * @param init        результат INIT: параметри, з якими працює бібліотека
  */
 public record UapkiLibraryInfo(String version, int certsCount, int trustedCertsCount, int crlsCount, int trustListsCount,
-                               int refusedTrustListsCount, List<CmProvider> providers) {
+                               int refusedTrustListsCount, List<CmProvider> providers, VersionInfo versionInfo, InitResponse init) {
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -81,13 +81,6 @@ UAPKIC_EXPORT size_t sha1_get_block_size(const Sha1Ctx* ctx);
  * @param ctx контекст SHA1
  */
 UAPKIC_EXPORT void sha1_free(Sha1Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації SHA1.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int sha1_self_test(void);
 
 #ifdef  __cplusplus
 }

@@ -336,280 +336,214 @@
   <data name="KeyAlgo_Unsupported" xml:space="preserve">
     <value>Не підтримується</value>
   </data>
-  <data name="ErrorPrefix" xml:space="preserve">
-    <value>Помилка криптобібліотеки</value>
+  <data name="KeyAlgo_MlDsa44" xml:space="preserve">
+    <value>ML-DSA-44</value>
   </data>
-  <data name="ErrorUnknownCode" xml:space="preserve">
-    <value>Код помилки {0}</value>
+  <data name="KeyAlgo_MlDsa65" xml:space="preserve">
+    <value>ML-DSA-65</value>
   </data>
-  <data name="Error_1002" xml:space="preserve">
-    <value>Помилка з'єднання з сервером</value>
+  <data name="KeyAlgo_MlDsa87" xml:space="preserve">
+    <value>ML-DSA-87</value>
   </data>
-  <data name="Error_1003" xml:space="preserve">
-    <value>Неправильний формат JSON запиту</value>
+  <data name="KeyAlgo_SlhDsaSha2_128s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128s</value>
   </data>
-  <data name="Error_1004" xml:space="preserve">
-    <value>Неправильний метод</value>
+  <data name="KeyAlgo_SlhDsaSha2_128f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128f</value>
   </data>
-  <data name="Error_1005" xml:space="preserve">
-    <value>Неправильний параметр</value>
+  <data name="KeyAlgo_SlhDsaSha2_192s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192s</value>
   </data>
-  <data name="Error_1006" xml:space="preserve">
-    <value>Неправильний тип сховища ключів</value>
+  <data name="KeyAlgo_SlhDsaSha2_192f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192f</value>
   </data>
-  <data name="Error_1007" xml:space="preserve">
-    <value>Потрібне ім'я файлу як ідентифікатор сховища ключів</value>
+  <data name="KeyAlgo_SlhDsaSha2_256s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256s</value>
   </data>
-  <data name="Error_1008" xml:space="preserve">
-    <value>Потрібне ім'я користувача як ідентифікатор сховища ключів</value>
+  <data name="KeyAlgo_SlhDsaSha2_256f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256f</value>
   </data>
-  <data name="Error_1009" xml:space="preserve">
-    <value>Бібліотеку не ініціалізовано</value>
+  <data name="KeyAlgo_SlhDsaShake_128s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128s</value>
   </data>
-  <data name="Error_1010" xml:space="preserve">
-    <value>Неправильний ідентифікатор ключа</value>
+  <data name="KeyAlgo_SlhDsaShake_128f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128f</value>
   </data>
-  <data name="Error_1017" xml:space="preserve">
-    <value>Метод не дозволено (наприклад, для спільної пам'яті сесій)</value>
+  <data name="KeyAlgo_SlhDsaShake_192s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192s</value>
   </data>
-  <data name="Error_1018" xml:space="preserve">
-    <value>Встановлено режим офлайн</value>
+  <data name="KeyAlgo_SlhDsaShake_192f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192f</value>
   </data>
-  <data name="Error_1019" xml:space="preserve">
-    <value>Сховище ключів не відкрито</value>
+  <data name="KeyAlgo_SlhDsaShake_256s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256s</value>
   </data>
-  <data name="Error_1020" xml:space="preserve">
-    <value>Помилка відкриття файлу</value>
+  <data name="KeyAlgo_SlhDsaShake_256f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256f</value>
   </data>
-  <data name="Error_1021" xml:space="preserve">
-    <value>Помилка зчитування файлу</value>
+  <data name="SignAlgo_MlDsa44" xml:space="preserve">
+    <value>ML-DSA-44</value>
   </data>
-  <data name="Error_1022" xml:space="preserve">
-    <value>Помилка запису файлу</value>
+  <data name="SignAlgo_MlDsa65" xml:space="preserve">
+    <value>ML-DSA-65</value>
   </data>
-  <data name="Error_1024" xml:space="preserve">
-    <value>Помилка видалення файлу</value>
+  <data name="SignAlgo_MlDsa87" xml:space="preserve">
+    <value>ML-DSA-87</value>
   </data>
-  <data name="Error_1025" xml:space="preserve">
-    <value>Помилковий статус протоколу HTTP</value>
+  <data name="SignAlgo_SlhDsaSha2_128s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128s</value>
   </data>
-  <data name="Error_1030" xml:space="preserve">
-    <value>Неправильна структура ContentInfo</value>
+  <data name="SignAlgo_SlhDsaSha2_128f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-128f</value>
   </data>
-  <data name="Error_1031" xml:space="preserve">
-    <value>Неправильна структура документу</value>
+  <data name="SignAlgo_SlhDsaSha2_192s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192s</value>
   </data>
-  <data name="Error_1032" xml:space="preserve">
-    <value>Неправильна версія структури документу</value>
+  <data name="SignAlgo_SlhDsaSha2_192f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-192f</value>
   </data>
-  <data name="Error_1033" xml:space="preserve">
-    <value>Відсутні дані</value>
+  <data name="SignAlgo_SlhDsaSha2_256s" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256s</value>
   </data>
-  <data name="Error_1034" xml:space="preserve">
-    <value>Неправильний атрибут</value>
+  <data name="SignAlgo_SlhDsaSha2_256f" xml:space="preserve">
+    <value>SLH-DSA-SHA2-256f</value>
   </data>
-  <data name="Error_1035" xml:space="preserve">
-    <value>Відсутній атрибут</value>
+  <data name="SignAlgo_SlhDsaShake_128s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128s</value>
   </data>
-  <data name="Error_1036" xml:space="preserve">
-    <value>Відсутнє розширення</value>
+  <data name="SignAlgo_SlhDsaShake_128f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-128f</value>
   </data>
-  <data name="Error_1037" xml:space="preserve">
-    <value>Розширення не позначено як критичне</value>
+  <data name="SignAlgo_SlhDsaShake_192s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192s</value>
   </data>
-  <data name="Error_1039" xml:space="preserve">
-    <value>Неправильне геш-значення</value>
+  <data name="SignAlgo_SlhDsaShake_192f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-192f</value>
   </data>
-  <data name="Error_1040" xml:space="preserve">
-    <value>Помилка завантаження сховища сертифікатів</value>
+  <data name="SignAlgo_SlhDsaShake_256s" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256s</value>
   </data>
-  <data name="Error_1041" xml:space="preserve">
-    <value>Сертифікат не знайдено</value>
+  <data name="SignAlgo_SlhDsaShake_256f" xml:space="preserve">
+    <value>SLH-DSA-SHAKE-256f</value>
   </data>
-  <data name="Error_1042" xml:space="preserve">
-    <value>Термін дії сертифікату не настав</value>
+  <data name="KeyParameter_None" xml:space="preserve">
+    <value></value>
   </data>
-  <data name="Error_1043" xml:space="preserve">
-    <value>Термін дії сертифікату закінчився</value>
+  <data name="HashAlgo_Shake128" xml:space="preserve">
+    <value>SHAKE128</value>
   </data>
-  <data name="Error_1044" xml:space="preserve">
-    <value>Сертифікат видавця не знайдено</value>
+  <data name="HashAlgo_Shake256" xml:space="preserve">
+    <value>SHAKE256</value>
   </data>
-  <data name="Error_1045" xml:space="preserve">
-    <value>Сертифікат скасовано</value>
+  <data name="KeyAlgo_Sm2" xml:space="preserve">
+    <value>SM2</value>
   </data>
-  <data name="Error_1046" xml:space="preserve">
-    <value>Статус сертифікату не визначено</value>
+  <data name="KeyAlgo_Ed25519" xml:space="preserve">
+    <value>Ed25519</value>
   </data>
-  <data name="Error_1047" xml:space="preserve">
-    <value>Кореневий сертифікат не довірений</value>
+  <data name="KeyAlgo_Ed448" xml:space="preserve">
+    <value>Ed448</value>
   </data>
-  <data name="Error_1050" xml:space="preserve">
-    <value>Помилка завантаження сховища СВС</value>
+  <data name="KeyAlgo_X25519" xml:space="preserve">
+    <value>X25519</value>
   </data>
-  <data name="Error_1051" xml:space="preserve">
-    <value>У сертифікаті відсутня точка доступу до СВС</value>
+  <data name="KeyAlgo_X448" xml:space="preserve">
+    <value>X448</value>
   </data>
-  <data name="Error_1052" xml:space="preserve">
-    <value>Помилка завантаження СВС з сервера</value>
+  <data name="KeyAlgo_Dstu9212_128_64" xml:space="preserve">
+    <value>ДСТУ 9212 (128-64)</value>
   </data>
-  <data name="Error_1053" xml:space="preserve">
-    <value>СВС не знайдено</value>
+  <data name="KeyAlgo_Dstu9212_256_128" xml:space="preserve">
+    <value>ДСТУ 9212 (256-128)</value>
   </data>
-  <data name="Error_1054" xml:space="preserve">
-    <value>Термін чинності СВС закінчився</value>
+  <data name="KeyAlgo_Dstu9212_384_192" xml:space="preserve">
+    <value>ДСТУ 9212 (384-192)</value>
   </data>
-  <data name="Error_1060" xml:space="preserve">
-    <value>У сертифікаті відсутня точка доступу OCSP</value>
+  <data name="KeyAlgo_Dstu9212_512_256" xml:space="preserve">
+    <value>ДСТУ 9212 (512-256)</value>
   </data>
-  <data name="Error_1061" xml:space="preserve">
-    <value>Сервер OCSP не відповідає</value>
+  <data name="KeyAlgo_MlKem512" xml:space="preserve">
+    <value>ML-KEM-512</value>
   </data>
-  <data name="Error_1062" xml:space="preserve">
-    <value>Відповідь сервера OCSP неуспішна</value>
+  <data name="KeyAlgo_MlKem768" xml:space="preserve">
+    <value>ML-KEM-768</value>
   </data>
-  <data name="Error_1063" xml:space="preserve">
-    <value>Відповідь сервера OCSP пошкоджена</value>
+  <data name="KeyAlgo_MlKem1024" xml:space="preserve">
+    <value>ML-KEM-1024</value>
   </data>
-  <data name="Error_1064" xml:space="preserve">
-    <value>Відповідь сервера OCSP неправильна</value>
+  <data name="KeyAlgo_Dstu8961_256_128" xml:space="preserve">
+    <value>ДСТУ 8961 (256-128)</value>
   </data>
-  <data name="Error_1065" xml:space="preserve">
-    <value>Відповідь сервера OCSP з неправильним nonce</value>
+  <data name="KeyAlgo_Dstu8961_384_192" xml:space="preserve">
+    <value>ДСТУ 8961 (384-192)</value>
   </data>
-  <data name="Error_1066" xml:space="preserve">
-    <value>Неправильна відповідь сервера OCSP</value>
+  <data name="KeyAlgo_Dstu8961_512_256" xml:space="preserve">
+    <value>ДСТУ 8961 (512-256)</value>
   </data>
-  <data name="Error_1070" xml:space="preserve">
-    <value>У сертифікаті відсутня точка доступу TSP</value>
+  <data name="KeyParameter_Sm2" xml:space="preserve">
+    <value>ЕК SM2</value>
   </data>
-  <data name="Error_1071" xml:space="preserve">
-    <value>Сервер TSP не відповідає</value>
+  <data name="SignAlgo_Ecdsa_Sha3_224" xml:space="preserve">
+    <value>ECDSA з SHA3-224</value>
   </data>
-  <data name="Error_1072" xml:space="preserve">
-    <value>Відповідь сервера TSP "не дозволено"</value>
+  <data name="SignAlgo_Ecdsa_Sha3_256" xml:space="preserve">
+    <value>ECDSA з SHA3-256</value>
   </data>
-  <data name="Error_1073" xml:space="preserve">
-    <value>Відповідь сервера TSP не відповідає запиту</value>
+  <data name="SignAlgo_Ecdsa_Sha3_384" xml:space="preserve">
+    <value>ECDSA з SHA3-384</value>
   </data>
-  <data name="Error_1074" xml:space="preserve">
-    <value>Відповідь сервера TSP пошкоджена</value>
+  <data name="SignAlgo_Ecdsa_Sha3_512" xml:space="preserve">
+    <value>ECDSA з SHA3-512</value>
   </data>
-  <data name="Error_1078" xml:space="preserve">
-    <value>Довірчий список не відповідає формату</value>
+  <data name="SignAlgo_RsaPkcs_Sha512_224" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA512/224</value>
   </data>
-  <data name="Error_1079" xml:space="preserve">
-    <value>Недійсний підпис довірчого списку</value>
+  <data name="SignAlgo_RsaPkcs_Sha512_256" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA512/256</value>
   </data>
-  <data name="Error_107A" xml:space="preserve">
-    <value>Сертифікат підпису довірчого списку не є довіреним для цього</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_224" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA3-224</value>
   </data>
-  <data name="Error_107B" xml:space="preserve">
-    <value>Прийнято довірчий список з більшим порядковим номером</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_256" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA3-256</value>
   </data>
-  <data name="Error_107C" xml:space="preserve">
-    <value>Сертифікат, довірений при ініціалізації, не видаляється</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_384" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA3-384</value>
   </data>
-  <data name="Error_2001" xml:space="preserve">
-    <value>Неправильна відповідь криптографічної бібліотеки</value>
+  <data name="SignAlgo_RsaPkcs_Sha3_512" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SHA3-512</value>
   </data>
-  <data name="Error_4001" xml:space="preserve">
-    <value>Помилка перевірки підпису після підписання</value>
+  <data name="SignAlgo_RsaPkcs_Sm3" xml:space="preserve">
+    <value>RSA PKCS#1 v1.5 з SM3</value>
   </data>
-  <data name="Error_100A" xml:space="preserve">
-    <value>Повторна ініціалізація бібліотеки</value>
+  <data name="SignAlgo_Sm2_Sm3" xml:space="preserve">
+    <value>SM2 з SM3</value>
   </data>
-  <data name="Error_100B" xml:space="preserve">
-    <value>Сховище ключів не відкрито (відсутнє)</value>
+  <data name="SignAlgo_Ed25519" xml:space="preserve">
+    <value>Ed25519</value>
   </data>
-  <data name="Error_100C" xml:space="preserve">
-    <value>Ключ не вибрано</value>
+  <data name="SignAlgo_Ed448" xml:space="preserve">
+    <value>Ed448</value>
   </data>
-  <data name="Error_100D" xml:space="preserve">
-    <value>Ключ не може бути використаний для операції за призначенням</value>
+  <data name="SignAlgo_Dstu9212_128_64" xml:space="preserve">
+    <value>ДСТУ 9212 (128-64)</value>
   </data>
-  <data name="Error_100E" xml:space="preserve">
-    <value>Непідтримуваний алгоритм</value>
+  <data name="SignAlgo_Dstu9212_256_128" xml:space="preserve">
+    <value>ДСТУ 9212 (256-128)</value>
   </data>
-  <data name="Error_100F" xml:space="preserve">
-    <value>Неправильний розмір геш-значення</value>
+  <data name="SignAlgo_Dstu9212_384_192" xml:space="preserve">
+    <value>ДСТУ 9212 (384-192)</value>
   </data>
-  <data name="Error_101A" xml:space="preserve">
-    <value>Помилка завантаження бібліотеки роботи зі сховищем ключів</value>
+  <data name="SignAlgo_Dstu9212_512_256" xml:space="preserve">
+    <value>ДСТУ 9212 (512-256)</value>
   </data>
-  <data name="Error_101B" xml:space="preserve">
-    <value>Функція не підтримується бібліотекою роботи зі сховищем ключів</value>
+  <data name="HashAlgo_Sha512_224" xml:space="preserve">
+    <value>SHA512/224</value>
   </data>
-  <data name="Error_101C" xml:space="preserve">
-    <value>Сховище ключів уже відкрито</value>
+  <data name="HashAlgo_Sha512_256" xml:space="preserve">
+    <value>SHA512/256</value>
   </data>
-  <data name="Error_101D" xml:space="preserve">
-    <value>Неправильна сесія (сесію звільнено)</value>
-  </data>
-  <data name="Error_101E" xml:space="preserve">
-    <value>Неправильна спільна пам'ять (спільну пам'ять звільнено)</value>
-  </data>
-  <data name="Error_103A" xml:space="preserve">
-    <value>Ключ користувача не може бути застосований для розшифрування цього файлу</value>
-  </data>
-  <data name="Error_0402" xml:space="preserve">
-    <value>Неправильний параметр функції, зверніться до розробника</value>
-  </data>
-  <data name="Error_0403" xml:space="preserve">
-    <value>Бібліотеку роботи зі сховищем ключів не знайдено</value>
-  </data>
-  <data name="Error_0406" xml:space="preserve">
-    <value>Функція не підтримується бібліотекою роботи зі сховищем ключів</value>
-  </data>
-  <data name="Error_0407" xml:space="preserve">
-    <value>Параметр не підтримується бібліотекою роботи зі сховищем ключів</value>
-  </data>
-  <data name="Error_0408" xml:space="preserve">
-    <value>Сховище ключів не відкрито</value>
-  </data>
-  <data name="Error_0409" xml:space="preserve">
-    <value>Алгоритм не підтримується</value>
-  </data>
-  <data name="Error_040B" xml:space="preserve">
-    <value>Неправильний пароль або пошкоджений ключ</value>
-  </data>
-  <data name="Error_0411" xml:space="preserve">
-    <value>Неправильний пароль</value>
-  </data>
-  <data name="Error_0412" xml:space="preserve">
-    <value>Сховище ключів відкрито тільки для читання</value>
-  </data>
-  <data name="Error_0415" xml:space="preserve">
-    <value>Сертифікат не знайдено</value>
-  </data>
-  <data name="Error_0416" xml:space="preserve">
-    <value>Ключ не вибрано</value>
-  </data>
-  <data name="Error_0417" xml:space="preserve">
-    <value>Алгоритм не підтримується</value>
-  </data>
-  <data name="Error_0423" xml:space="preserve">
-    <value>Ключ пошкоджено</value>
-  </data>
-  <data name="Error_0429" xml:space="preserve">
-    <value>Сховище ключів не відкрито</value>
-  </data>
-  <data name="Error_042A" xml:space="preserve">
-    <value>Помилка сховища ключів</value>
-  </data>
-  <data name="Error_042C" xml:space="preserve">
-    <value>У сховищі ключів закінчилось вільне місце</value>
-  </data>
-  <data name="Error_042F" xml:space="preserve">
-    <value>Сховище ключів не знайдено</value>
-  </data>
-  <data name="Error_0436" xml:space="preserve">
-    <value>Помилка встановлення пароля</value>
-  </data>
-  <data name="Error_0437" xml:space="preserve">
-    <value>Неправильний сертифікат</value>
-  </data>
-  <data name="Error_0438" xml:space="preserve">
-    <value>Неправильний ідентифікатор ключа</value>
+  <data name="HashAlgo_Sm3" xml:space="preserve">
+    <value>SM3</value>
   </data>
 </root>

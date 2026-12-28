@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -283,6 +283,7 @@ int key_trans_encrypt (const ByteArray* baSpki, const char* oid, const ByteArray
     ByteArray* ba_n = NULL;
     ByteArray* ba_e = NULL;
     ByteArray* ba_label = NULL;
+    ByteArray* ba_encrypted = NULL;
     char* s_keyalgo = NULL;
     HashAlg hash_algo = HASH_ALG_UNDEFINED;
     bool is_oaep = false;
@@ -310,7 +311,13 @@ int key_trans_encrypt (const ByteArray* baSpki, const char* oid, const ByteArray
     else {
         DO(rsa_init_encrypt_pkcs1_v1_5(rsa_ctx, ba_n, ba_e));
     }
-    DO(rsa_encrypt(rsa_ctx, baKey, baEncryptedKey));
+    DO(rsa_encrypt(rsa_ctx, baKey, &ba_encrypted));
+
+    //  The ciphertext is as long as the modulus (RFC 8017, 7.1.1 and 7.2.1), rsa_encrypt() gives it without the
+    //  leading zeros: one of 256 would not be decrypted
+    CHECK_NOT_NULL(*baEncryptedKey = ba_alloc_by_len(ba_get_len(ba_n)));
+    DO(ba_set(*baEncryptedKey, 0x00));
+    DO(ba_copy(ba_encrypted, 0, ba_get_len(ba_encrypted), *baEncryptedKey, ba_get_len(ba_n) - ba_get_len(ba_encrypted)));
 
 cleanup:
     rsa_free(rsa_ctx);
@@ -320,6 +327,7 @@ cleanup:
     ba_free(ba_n);
     ba_free(ba_e);
     ba_free(ba_label);
+    ba_free(ba_encrypted);
     free(s_keyalgo);
     return ret;
 }

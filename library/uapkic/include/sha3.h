@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -100,12 +100,6 @@ UAPKIC_EXPORT size_t sha3_get_block_size(const Sha3Ctx* ctx);
  * @param ctx контекст SHA3
  */
 UAPKIC_EXPORT void sha3_free(Sha3Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму SHA3.
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int sha3_self_test(void);
 
 #ifdef __cplusplus
 }

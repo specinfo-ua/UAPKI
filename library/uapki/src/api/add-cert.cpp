@@ -39,7 +39,7 @@ using namespace std;
 using namespace UapkiNS;
 
 
-static int add_certs_to_store (
+int uapki_add_certs_to_store (
         Cert::CerStore& cerStore,
         const bool trusted,
         const bool permanent,
@@ -70,7 +70,7 @@ static int add_certs_to_store (
 
 cleanup:
     return ret;
-}   //  add_cert_to_store
+}   //  uapki_add_certs_to_store
 
 static int parse_add_certs (
         JSON_Object* joParams,
@@ -113,7 +113,7 @@ int uapki_add_cert (Context& context, JSON_Object* joParams, JSON_Object* joResu
 {
     int ret = RET_OK;
     LibraryConfig* lib_config = context.config();
-    Cert::CerStore* cer_store = context.cerStore();
+    Cert::CerStore* cer_store = context.sessionCerStore();
     const bool present_certs = ParsonHelper::jsonObjectHasValue(joParams, "certificates", JSONArray);
     const bool present_bundle = ParsonHelper::jsonObjectHasValue(joParams, "bundle", JSONString);
     const bool permanent = ParsonHelper::jsonObjectGetBoolean(joParams, "permanent", false);
@@ -138,7 +138,7 @@ int uapki_add_cert (Context& context, JSON_Object* joParams, JSON_Object* joResu
     ja_results = json_object_get_array(joResult, "added");
 
     if (!to_storage) {
-        DO(add_certs_to_store(
+        DO(uapki_add_certs_to_store(
             *cer_store,
             Cert::NOT_TRUSTED,
             permanent,
@@ -160,7 +160,7 @@ int uapki_add_cert (Context& context, JSON_Object* joParams, JSON_Object* joResu
             }
         }
 
-        DO(add_certs_to_store(
+        DO(uapki_add_certs_to_store(
             *cer_store,
             Cert::NOT_TRUSTED,
             permanent,

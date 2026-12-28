@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -39,6 +39,7 @@ SessionPkcs12Context::SessionPkcs12Context (void)
     : activeBag(nullptr)
     , ctxHash(nullptr)
     , hashAlgo(HASH_ALG_UNDEFINED)
+    , signsMessage(false)
 {
     DEBUG_OUTCON(puts("SessionPkcs12Context::SessionPkcs12Context()"));
     memset(&keyApi, 0, sizeof(CM_KEY_API));
@@ -58,5 +59,8 @@ void SessionPkcs12Context::resetSignLong (void)
         ctxHash = nullptr;
     }
     hashAlgo = HASH_ALG_UNDEFINED;
+    signsMessage = false;
+    signData.clear();
+    signData.shrink_to_fit();
     aidSignAlgo.clear();
 }

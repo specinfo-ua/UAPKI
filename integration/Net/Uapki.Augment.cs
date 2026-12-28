@@ -26,17 +26,18 @@
  */
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace UapkiNet;
 
 public partial class Uapki
 {
     /// <summary>
-    /// The options of the AUGMENT_CMS method; a property that is null is not sent (the default of the library)
+    /// The options of the methods AUGMENT_CMS and AUGMENT_XADES; a property that is null is not sent (the default of the library)
     /// </summary>
     public class AugmentOptions
     {
-        /// <summary>Freshness of the revocation data, minutes 0-120 (0 - always new data); default 120</summary>
+        /// <summary>Freshness of the revocation data, seconds 0-86400 (0 - always new data); default 7200</summary>
         public uint? RevocationFreshness { get; init; }
         /// <summary>Use CRLs only (by default as "validationByCrl" of INIT)</summary>
         public bool? OnlyCrl { get; init; }
@@ -55,24 +56,30 @@ public partial class Uapki
     }
 
     /// <summary>
-    /// The result of AUGMENT_CMS: the augmented signature (null if not augmented) and the result of the validation
-    /// of the augmented signatures (for CAdES-B-LT and CAdES-B-LTA)
+    /// The result of AUGMENT_CMS and AUGMENT_XADES: the augmented signature (null if not augmented) and the result of the
+    /// validation of the augmented signatures (for the formats B-LT and B-LTA)
     /// </summary>
     public class AugmentResult
     {
         public byte[]? Bytes { get; init; }
         public List<SignatureData>? SignatureInfos { get; init; }
+
+        [JsonPropertyName("signatureTimeStamp")]
+        public string? SignatureTimeStampRaw { get; init; }
+        [JsonPropertyName("archiveTimeStamp")]
+        public string? ArchiveTimeStampRaw { get; init; }
+
+        /// <summary>The time-stamps added</summary>
+        [JsonIgnore]
+        public DateTime? SignatureTimeStamp => SignatureTimeStampRaw != null ? ConvertUtcTimeToDateTime(SignatureTimeStampRaw) : null;
+        [JsonIgnore]
+        public DateTime? ArchiveTimeStamp => ArchiveTimeStampRaw != null ? ConvertUtcTimeToDateTime(ArchiveTimeStampRaw) : null;
+
         /// <summary>Remarks, e.g. the CRL of an OCSP responder not embedded (size limit)</summary>
         public List<string>? Warnings { get; init; }
         /// <summary>The error code of the library (NOT_ALLOWED if the validation did not give TOTAL-VALID)</summary>
-        public int ErrorCode { get; set; }
-    }
-
-    private class AugmentResponse
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public AugmentResult? Result { get; init; }
+        [JsonIgnore]
+        public int ErrorCode { get; internal set; }
     }
 
     private static string AugmentFormatString(SignatureFormat format)
@@ -124,11 +131,9 @@ public partial class Uapki
     public AugmentResult AugmentCms(byte[] signature, IntPtr content, ulong contentSize, SignatureFormat format,
         AugmentOptions? options = null, int? signerInfoIndex = null)
     {
-        var address = (ulong)content.ToInt64();
-        var ptr = IntPtr.Size == 8 ? address.ToString("X16") : ((uint)address).ToString("X8");
         return AugmentRequest(new AugmentParams()
         {
-            Signature = new SignedData() { Bytes = signature, Ptr = ptr, Size = contentSize },
+            Signature = new SignedData() { Bytes = signature, Ptr = AddressHex(content), Size = contentSize },
             SignatureFormat = AugmentFormatString(format),
             SignerInfoIndex = signerInfoIndex,
             Options = options
@@ -137,14 +142,20 @@ public partial class Uapki
 
     private AugmentResult AugmentRequest(AugmentParams parameters)
     {
-        string augment_cmd = Request("AUGMENT_CMS", parameters, jsonCtx.AugmentParams);
+        return CallAugment(Request("AUGMENT_CMS", parameters, jsonCtx.AugmentParams));
+    }
 
-        var ret = JsonSerializer.Deserialize(Process(augment_cmd), jsonCtx.AugmentResponse) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0 && ret.Result?.SignatureInfos is null)
-            throw new UapkiException(ret.ErrorCode);
+    private AugmentResult CallAugment(string request)
+    {
+        using var response = JsonDocument.Parse(Process(request));
+        var result = ResultOf(response, jsonCtx.AugmentResult);
+        //  With a report on the signatures the error is only that they are not valid: the report tells it
+        if (result?.SignatureInfos is null)
+            ThrowOnError(response);
+        if (result is null)
+            throw UnexpectedResponse();
 
-        var result = ret.Result ?? throw new UapkiException(0x2001);
-        result.ErrorCode = ret.ErrorCode;
+        result.ErrorCode = ErrorCodeOf(response);
         return result;
     }
 }

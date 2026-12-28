@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,9 +29,11 @@
 #define UAPKI_NS_ENVELOPEDDATA_HELPER_H
 
 
+#include "der-helper.h"
 #include "uapki-ns.h"
 #include "oids.h"
 #include "uapkif.h"
+#include <vector>
 
 
 namespace UapkiNS {
@@ -42,18 +44,10 @@ namespace Pkcs7 {
         std::string contentType;
         AlgorithmIdentifier
                     contentEncryptionAlgo;
-        ByteArray*  baEncryptedContent;
-
-        EncryptedContentInfo (void)
-            : baEncryptedContent(nullptr) {
-        }
-        ~EncryptedContentInfo (void) {
-            clear();
-        }
-        void clear (void) {
-            contentType.clear();
-            ba_free(baEncryptedContent);
-        }
+        //  Where it lies in the envelope: an OCTET STRING, primitive or constructed (see Der::portionsBer).
+        //  ptr is nullptr if the envelope has no encrypted content
+        Der::Element
+                    encryptedContent;
     };  //  end struct EncryptedContentInfo
 
     struct RecipientEncryptedKey {
@@ -85,13 +79,10 @@ namespace Pkcs7 {
 
         };  //  end class RecipientInfoBase
 
-        EncryptedContentInfo
-                    m_EncryptedContentInfo;
         EnvelopedData_t*
                     m_EnvData;
         std::vector<RecipientInfoBase*>
                     m_RecipientInfos;
-        ByteArray*  m_BaEncoded;
 
     public:
         class KeyAgreeRecipientInfo : public RecipientInfoBase {
@@ -167,34 +158,34 @@ namespace Pkcs7 {
             const UapkiNS::AlgorithmIdentifier& aidKeyEncryptionAlgoId,
             const ByteArray* baEncryptedKey
         );
+        //  KEMRecipientInfo (RFC 9629, 3) in OtherRecipientInfo with the type id-ori-kem: the recipient by
+        //  issuerAndSerialNumber, no ukm. The structure has no generated code: its DER is written here
+        int addKemRecipientInfo (
+            const ByteArray* baIssuerAndSN,
+            const UapkiNS::AlgorithmIdentifier& aidKem,
+            const ByteArray* baKemCt,
+            const UapkiNS::AlgorithmIdentifier& aidKdf,
+            const size_t kekLength,
+            const UapkiNS::AlgorithmIdentifier& aidWrap,
+            const ByteArray* baEncryptedKey
+        );
         KeyAgreeRecipientInfo* getKeyAgreeRecipientInfo (
             const size_t index = 0
         ) const;
         int setEncryptedContentInfo (
-            const char* contentType,
-            const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId,
-            const ByteArray* baEncryptedContent
-        );
-        int setEncryptedContentInfo (
             const std::string& contentType,
-            const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId,
-            const ByteArray* baEncryptedContent
+            const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId
         );
         int addUnprotectedAttr (const UapkiNS::Attribute& unprotectedAttrs);
 
+        //  The envelope is header || encrypted content of lenContent bytes || tail: the content is not held here.
+        //  Without the content (hasContent is false) the field encryptedContent is absent
         int encode (
-            const char* contentType = OID_PKCS7_ENVELOPED_DATA
+            const bool hasContent,
+            const size_t lenContent,
+            std::vector<uint8_t>& header,
+            std::vector<uint8_t>& tail
         );
-        int encode (
-            const std::string& contentType
-        );
-        ByteArray* getEncoded (
-            const bool move = false
-        );
-
-        EncryptedContentInfo& getEncryptedContentInfo (void) {
-            return m_EncryptedContentInfo;
-        }
 
     };  //  end class EnvelopedDataBuilder
 
@@ -309,12 +300,33 @@ namespace Pkcs7 {
             }
         };  //  end struct KeyTransRecipientInfo
 
+        //  KEMRecipientInfo (RFC 9629, 3): version, rid and encryptedKey are as in KeyTransRecipientInfo,
+        //  keyEncryptionAlgorithm is its field wrap
+        struct KemRecipientInfo : public KeyTransRecipientInfo {
+            AlgorithmIdentifier
+                        kem;
+            ByteArray*  baKemCt;
+            AlgorithmIdentifier
+                        kdf;
+            size_t      kekLength;
+            ByteArray*  baUkm;
+
+            KemRecipientInfo (void)
+                : baKemCt(nullptr), kekLength(0), baUkm(nullptr) {}
+            ~KemRecipientInfo (void) {
+                ba_free(baKemCt);
+                ba_free(baUkm);
+            }
+        };  //  end struct KemRecipientInfo
+
     public:
         EnvelopedDataParser (void);
         ~EnvelopedDataParser (void);
 
+        //  DER or BER. The encrypted content is not copied: encoded has to be in its place while it is read
         int parse (
-            const ByteArray* baEncoded
+            const uint8_t* encoded,
+            const size_t len
         );
         int parseKeyAgreeRecipientInfo (
             const size_t index,
@@ -323,6 +335,11 @@ namespace Pkcs7 {
         int parseKeyTransRecipientInfo (
             const size_t index,
             KeyTransRecipientInfo& ktri
+        );
+        //  RET_UAPKI_NOT_SUPPORTED for OtherRecipientInfo of another type
+        int parseKemRecipientInfo (
+            const size_t index,
+            KemRecipientInfo& kemri
         );
 
         uint32_t getVersion (void) const {

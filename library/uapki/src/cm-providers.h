@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -67,7 +67,7 @@ class CmProvider {
         const std::string& libName
     );
     int loadStatic (
-        const CM_STATIC_PROVIDER_FUNCS& funcs
+        const CM_PROVIDER_API* api
     );
     int init (
         const std::string& jsonParams
@@ -143,10 +143,6 @@ class CmProviderRegistry {
                 m_Cond;
     std::map<std::string, Entry>
                 m_Providers;
-    //  Providers linked into the executable, keyed by libName; initialized once and owned
-    //  by the registry for the lifetime of the process
-    std::map<std::string, std::shared_ptr<CmProvider>>
-                m_StaticProviders;
 
     CmProviderRegistry (void) {}
 
@@ -157,12 +153,9 @@ class CmProviderRegistry {
 public:
     static CmProviderRegistry& instance (void);
 
-    int registerStatic (
-        const std::string& libName,
-        const CM_STATIC_PROVIDER_FUNCS& funcs,
-        const std::string& jsonParams
-    );
-
+    //  A provider built into the library (cm-pkcs12, cm-pkcs11 - by the name of the library or by the identifier
+    //  of the provider, the directory is not used) or a library loaded from the directory. Both are initialized
+    //  with jsonParams and released when their last session lets them go
     int acquire (
         const std::string& dir,
         const std::string& libName,

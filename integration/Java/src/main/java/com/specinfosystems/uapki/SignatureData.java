@@ -34,6 +34,8 @@ import java.util.List;
 
 /**
  * Результат перевірки одного підпису (метод VERIFY)
+ *
+ * @param reportError помилка, через яку звіт про цей підпис неповний, або null
  */
 public record SignatureData(
         String signerCertId,
@@ -50,8 +52,12 @@ public record SignatureData(
         @SerializedName("signingTime") String signingTimeRaw,
         SignaturePolicy signaturePolicy,
         String statusEssCert,
+        //  Позначка часу даних, з кількох чинних - найпізніша; усі - якщо їх більше однієї
         @SerializedName("contentTS") TimeStampInfo contentTs,
+        List<TimeStampInfo> contentTimeStamps,
+        //  Позначка часу підпису, з кількох чинних - найраніша; усі - якщо їх більше однієї
         @SerializedName("signatureTS") TimeStampInfo signatureTs,
+        List<TimeStampInfo> signatureTimeStamps,
         @SerializedName("archiveTS") TimeStampInfo archiveTs,
         //  Усі архівні позначки часу (повторне архівування), якщо їх більше однієї; archiveTs - перша
         List<TimeStampInfo> archiveTimeStamps,
@@ -61,10 +67,13 @@ public record SignatureData(
         List<RevocationRefInfo> revocationRefs,
         List<AttributeInfo> signedAttributes,
         List<AttributeInfo> unsignedAttributes,
+        //  XAdES: що підписано
+        List<XadesReference> references,
         List<CertChainInfo> certificateChain,
         List<ExpectedCertInfo> expectedCerts,
         List<ExpectedCrlInfo> expectedCrls,
-        List<String> warnings) {
+        List<String> warnings,
+        String reportError) {
 
     public SignatureData {
         signerCertId = Util.str(signerCertId);

@@ -60,8 +60,8 @@ static asn_TYPE_member_t asn_MBR_SignerInfo_1[] = {
         0,
         "digestAlgorithm"
         },
-    { ATF_OPEN_TYPE | ATF_NOFLAGS, 0, offsetof(struct SignerInfo, signedAttrs),
-        (ber_tlv_tag_t)-1 /* Ambiguous tag (ANY?) */,
+    { ATF_POINTER, 1, offsetof(struct SignerInfo, signedAttrs),
+        (ASN_TAG_CLASS_CONTEXT | (0 << 2)),
         0,
         &ANY_desc,
         0,	/* Defer constraints checking to the member type */
@@ -104,13 +104,14 @@ static asn_TYPE_tag2member_t asn_MAP_SignerInfo_tag2el_1[] = {
     { (ASN_TAG_CLASS_UNIVERSAL | (2 << 2)), 0, 0, 0 }, /* version at 3 */
     { (ASN_TAG_CLASS_UNIVERSAL | (4 << 2)), 5, 0, 0 }, /* signature at 8 */
     { (ASN_TAG_CLASS_UNIVERSAL | (16 << 2)), 2, 0, 1 }, /* digestAlgorithm at 5 */
-    { (ASN_TAG_CLASS_UNIVERSAL | (16 << 2)), 4, -1, 0 } /* signatureAlgorithm at 7 */
+    { (ASN_TAG_CLASS_UNIVERSAL | (16 << 2)), 4, -1, 0 }, /* signatureAlgorithm at 7 */
+    { (ASN_TAG_CLASS_CONTEXT | (0 << 2)), 3, 0, 0 } /* signedAttrs at 6 */
 };
 static asn_SEQUENCE_specifics_t asn_SPC_SignerInfo_specs_1 = {
     sizeof(struct SignerInfo),
     offsetof(struct SignerInfo, _asn_ctx),
     asn_MAP_SignerInfo_tag2el_1,
-    4,	/* Count of tags in the map */
+    5,	/* Count of tags in the map */
     0, 0, 0,	/* Optional elements (not needed) */
     -1,	/* Start extensions */
     -1	/* Stop extensions */

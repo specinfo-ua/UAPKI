@@ -112,7 +112,6 @@ static const int ERR_ATTRIBUTE_NOT_PRESENT = 0x1035;
 static const int ERR_CERT_NOT_FOUND = 0x1041;
 static const int ERR_CERT_STATUS_REVOKED = 0x1045;
 static const int ERR_CRL_NOT_FOUND = 0x1053;
-static const int ERR_OCSP_URL_NOT_PRESENT = 0x1060;
 static const int ERR_TSP_NOT_RESPONDING = 0x1071;
 static const int ERR_TRUST_LIST_INVALID = 0x1078;
 static const int ERR_TRUST_LIST_VERIFY_FAILED = 0x1079;
@@ -138,7 +137,7 @@ struct Options {
     bool        runTests;
 
     Options (void)
-        : storage("test-diia.p12")
+        : storage("pki/keys/dstu4145-m257.p12")
         , password("testpassword")
         , workDir("test-sessions-work")
         , countSessions(0)
@@ -1409,7 +1408,7 @@ struct SharedMemorySetup {
                 extraCrlsB64;
 };  //  end struct SharedMemorySetup
 
-//  The shared certificate base holds every certificate of the test data except the signer certificate,
+//  The shared certificate base holds certificates of the test CA (test/pki/README.md) without the signer certificate,
 //  which the tests add to sessions on purpose to show the session-private overlay, and the test CRL root
 static bool prepare_shared_memory_data (
         UapkiSessionLoader& loader,
@@ -1424,11 +1423,11 @@ static bool prepare_shared_memory_data (
     (void)MAKE_DIR(setup.crlDir.c_str());
 
     static const char* base_certs[] = {
-        "CAO-05E19E2CD92EA2990100000001000000C1000000.cer",
-        "diia-2023-tsp-05E19E2CD92EA29902000000010000004A010000.cer",
-        "diia-CA-05E19E2CD92EA2990100000001000000E1000000.cer",
-        "diia-ocsp-3ED5083160DBC59B0200000001000000202B0F00.cer",
-        "diia-test-kep-7775604.cer",
+        "root.cer",
+        "ca-dstu.cer",
+        "ca-ecdsa.cer",
+        "tsa.cer",
+        "dstu4145-encryption.cer",
     };
     for (const char* name : base_certs) {
         if (!copy_file(certSourceDir + name, setup.certDir + name)) {
@@ -1911,7 +1910,7 @@ static bool test_shared_memory_whitelist (
 {
     static const char* ALL_METHODS[] = {
         "VERSION", "INIT", "DEINIT", "PROVIDERS", "STORAGES", "STORAGE_INFO", "OPEN", "CLOSE", "KEYS", "SELECT_KEY",
-        "CREATE_KEY", "DELETE_KEY", "GET_CSR", "CHANGE_PASSWORD", "INIT_KEY_USAGE", "SIGN", "VERIFY", "BUILD_CMS_2PASS",
+        "CREATE_KEY", "DELETE_KEY", "GET_CSR", "CHANGE_PASSWORD", "INIT_KEY_USAGE", "SIGN", "VERIFY", "BUILD_CMS_2PASS", "BUILD_XADES_2PASS", "AUGMENT_XADES",
         "BUILD_CSR_2PASS", "ADD_CERT", "CERT_INFO", "GET_CERT", "LIST_CERTS", "REMOVE_CERT", "VERIFY_CERT", "ADD_CRL",
         "CRL_INFO", "LIST_CRLS", "REMOVE_CRL", "DECRYPT", "ENCRYPT", "RANDOM_BYTES", "CERT_STATUS_BY_OCSP", "DIGEST",
         "VERIFY_CSR", "GENERATE_CERTBUNDLE", "MODIFY_CMS", "ASN1_DECODE", "ASN1_ENCODE",
@@ -2293,8 +2292,8 @@ static bool test_verify_full_etsi (
                     "attached: the validation process is not LTA");
                 checker.check(json_object_dotget_string(jo_report, "signatureIdentifier.digestAlgAndValue.digestValue") != nullptr,
                     "attached: no hash in signatureIdentifier");
-                checker.check(json_object_dotget_string(jo_report, "validationTimeInfo.bestSignatureTime.poeObject") != nullptr,
-                    "attached: the best signature time is not proven by a time-stamp");
+                checker.check(json_object_dotget_string(jo_report, "validationTimeInfo.bestSignatureTime.poeObject") == nullptr,
+                    "attached: the best signature time is proven by a time-stamp of a TSA that is not trusted");
                 checker.check(!ParsonHelper::jsonObjectHasValue(jo_report, "signatureQuality"), "attached: the quality of a signature that did not pass");
                 checker.check(json_array_get_count(json_object_get_array(jo_report, "timeStamps")) > 0, "attached: no time-stamps in the report");
                 checker.check(json_array_get_count(json_object_get_array(resp.result, "signatureValidationObjects")) > 0, "attached: no validation objects");
@@ -2316,7 +2315,7 @@ static bool test_verify_full_etsi (
             //  The validation policy: by name, by values; what the library does not know is refused
             (void)expect(request(sig_attached, string(), "UkraineDefault", false), "INDETERMINATE", nullptr, "UkraineDefault", "the policy UkraineDefault");
             (void)expect(request(sig_attached, string(), "EtsiStrict", false), "INDETERMINATE", nullptr, "EtsiStrict", "the policy EtsiStrict");
-            jo_report = expect(request(sig_attached, string(), "{\"basedOn\":\"EtsiStrict\",\"revocationFreshness\":60}", true),
+            jo_report = expect(request(sig_attached, string(), "{\"basedOn\":\"EtsiStrict\",\"revocationFreshness\":3600}", true),
                 "INDETERMINATE", nullptr, "custom", "a custom policy");
             if (jo_report) {
                 checker.check(string(json_object_dotget_string(jo_report, "validationConstraintsEvaluationReport.signatureValidationPolicy.basedOn")
@@ -2341,8 +2340,46 @@ static bool test_verify_full_etsi (
     return checker.passed();
 }
 
-//  ADD_TRUST_LIST: the test trusted lists of data/trust-list (signed by the certificate trust-list-signer.cer, whose
-//  key is not kept) name the certificates of data/certs as trust services. trust-list.xml - sequence number 2;
+//  The best signature time of a signature with time-stamps: proven by a time-stamp when the root of its TSA is trusted,
+//  the validation time when it is not (ETSI EN 319 102-1, 5.5.4, step 3 b))
+static bool test_verify_signature_time (
+        UapkiSessionLoader& loader,
+        const Options& options
+)
+{
+    Checker checker;
+    Response resp;
+    const string signature = read_file_base64("pki/signatures/dstu4145-m257-cades-b-lta.p7s");
+    const string root_cert = read_file_base64(options.certDir + "root.cer");
+
+    if (checker.check(!signature.empty() && !root_cert.empty(), "the test signature or the root of the test CA is not found")) {
+        for (const bool is_trusted : { true, false }) {
+            const string what = is_trusted ? "the root is trusted" : "the root is not trusted";
+            UAPKI_SESSION* session = loader.sessionCreate();
+            if (!checker.check(session != nullptr, "uapki_session_create")) break;
+            Api api(loader, session);
+            const string req_init = string("{\"method\":\"INIT\",\"parameters\":{\"offline\":true,\"certCache\":{\"path\":\"\",\"trustedCerts\":[")
+                + (is_trusted ? "\"" + root_cert + "\"" : string()) + "]},\"crlCache\":{\"path\":\"\"}"
+                + (self_test_done ? ",\"skipSelfTest\":true" : "") + "}}";
+            const string req_verify = "{\"method\":\"VERIFY\",\"parameters\":{\"signature\":{\"bytes\":\"" + signature + "\"},\"options\":{\"validationType\":\"FULL-ETSI\"}}}";
+            if (call_ok(api, req_init, resp, checker, "INIT") && checker.check(api.call(req_verify, resp), what + ": no response")) {
+                JSON_Object* jo_report = json_array_get_object(json_object_get_array(resp.result, "signatureValidationReports"), 0);
+                const char* s_status = json_object_dotget_string(jo_report, "signatureValidationStatus.mainIndication");
+                const bool is_proven = (json_object_dotget_string(jo_report, "validationTimeInfo.bestSignatureTime.poeObject") != nullptr);
+                checker.check(s_status && (string(s_status) == (is_trusted ? "TOTAL-PASSED" : "INDETERMINATE")), what + ": the indication is " + (s_status ? s_status : "absent"));
+                checker.check(is_proven == is_trusted, what + ": the best signature time is " + (is_proven ? "" : "not ") + "proven by a time-stamp");
+            }
+            (void)api.call(request_method("DEINIT"));
+            loader.sessionFree(session);
+        }
+    }
+
+    checker.report("VERIFY: the signature time is proven only by a time-stamp of a trusted TSA");
+    return checker.passed();
+}
+
+//  ADD_TRUST_LIST: the test trusted lists of data/pki/trust-lists (signed by the key trust-list-signer of the test CA)
+//  name the certificates of the test CA as trust services. trust-list.xml - sequence number 2;
 //  trust-list-old.xml - 1; trust-list-withdrawn.xml - 3, the service of the CA is withdrawn
 static bool test_trust_list (
         UapkiSessionLoader& loader,
@@ -2351,13 +2388,13 @@ static bool test_trust_list (
 {
     Checker checker;
     Response resp;
-    const string DIR_LISTS = "trust-list/";
-    const string signer_cert = read_file_base64(DIR_LISTS + "trust-list-signer.cer");
+    const string DIR_LISTS = "pki/trust-lists/";
+    const string signer_cert = read_file_base64(options.certDir + "trust-list-signer.cer");
     const string list = read_file_base64(DIR_LISTS + "trust-list.xml");
     const string list_old = read_file_base64(DIR_LISTS + "trust-list-old.xml");
     const string list_withdrawn = read_file_base64(DIR_LISTS + "trust-list-withdrawn.xml");
-    const string ca_cert = read_file_base64(options.certDir + "diia-CA-05E19E2CD92EA2990100000001000000E1000000.cer");
-    const string tsa_cert = read_file_base64(options.certDir + "diia-2023-tsp-05E19E2CD92EA29902000000010000004A010000.cer");
+    const string ca_cert = read_file_base64(options.certDir + "ca-dstu.cer");
+    const string tsa_cert = read_file_base64(options.certDir + "tsa.cer");
     const string lists_dir = options.workDir + "/trust-lists/";
     string list_text;
     {
@@ -2371,7 +2408,7 @@ static bool test_trust_list (
     }
 
     const bool has_data = !signer_cert.empty() && !list.empty() && !list_old.empty() && !list_withdrawn.empty() && !ca_cert.empty() && !tsa_cert.empty() && !list_text.empty();
-    if (!checker.check(has_data, "the test trusted lists (trust-list, in the current directory) or the certificates (in the directory of --cert) are not found")) {
+    if (!checker.check(has_data, "the test trusted lists (pki/trust-lists, in the current directory) or the certificates (in the directory of --cert) are not found")) {
         checker.report("ADD_TRUST_LIST: trusted lists");
         return checker.passed();
     }
@@ -2680,6 +2717,123 @@ static bool test_build_cms_2pass (
     return checker.passed();
 }
 
+//  XAdES offline: a signature made by EU DSS; signatures made here with the storage of the options by SIGN and in two
+//  passes; changed data are found. The formats with time-stamps are verified by test/crosscheck/crosscheck-xades.py
+static bool test_xades (
+        UapkiSessionLoader& loader,
+        const Options& options
+)
+{
+    Checker checker;
+    Response resp;
+    UAPKI_SESSION* session = loader.sessionCreate();
+
+    if (checker.check(session != nullptr, "uapki_session_create")) {
+        Api api(loader, session);
+        const string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<doc a=\"1\"><b>text</b></doc>\n";
+        string cert_id, sign_algo;
+
+        //  The state of the first signature; content - of a detached one
+        const auto expect = [&](const vector<uint8_t>& document, const string& content, const char* format, const char* status, const char* statusDigest, const string& what) {
+            ParsonHelper json;
+            json.create();
+            json.setString("method", "VERIFY");
+            JSON_Object* jo_params = json.setObject("parameters");
+            json_object_dotset_string(jo_params, "signature.bytes", base64_encode(document).c_str());
+            json_object_dotset_string(jo_params, "options.validationType", "STRUCT");
+            if (!content.empty()) {
+                json_object_dotset_string(jo_params, "signature.content", content.c_str());
+            }
+            string request;
+            json.serialize(request);
+            if (!checker.check(api.call(request, resp) && (resp.result != nullptr), what + ": no report, " + resp.error)) return;
+            JSON_Object* jo_signinfo = json_array_get_object(json_object_get_array(resp.result, "signatureInfos"), 0);
+            checker.check(ParsonHelper::jsonObjectGetString(jo_signinfo, "signatureFormat") == string(format),
+                what + ": the format is " + ParsonHelper::jsonObjectGetString(jo_signinfo, "signatureFormat"));
+            checker.check(ParsonHelper::jsonObjectGetString(jo_signinfo, "status") == string(status),
+                what + ": the status is " + ParsonHelper::jsonObjectGetString(jo_signinfo, "status"));
+            checker.check(ParsonHelper::jsonObjectGetString(jo_signinfo, "statusMessageDigest") == string(statusDigest),
+                what + ": the digests of the data are " + ParsonHelper::jsonObjectGetString(jo_signinfo, "statusMessageDigest"));
+        };
+        //  The first occurrence is replaced
+        const auto changed = [](const vector<uint8_t>& document, const string& from, const string& to) -> vector<uint8_t> {
+            string rv(document.begin(), document.end());
+            const size_t pos = rv.find(from);
+            if (pos != string::npos) {
+                rv.replace(pos, from.size(), to);
+            }
+            return vector<uint8_t>(rv.begin(), rv.end());
+        };
+
+        bool ok = call_ok(api, request_init(true), resp, checker, "INIT");
+        const vector<uint8_t> dss_signature = base64_decode(read_file_base64("xades-dss-enveloped-lta.xml"));
+        if (ok && checker.check(!dss_signature.empty(), "xades-dss-enveloped-lta.xml is not found in the current directory")) {
+            expect(dss_signature, "", "XAdES-B-LTA", "TOTAL-VALID", "VALID", "EU DSS");
+            //  The archive time-stamp covers the data too: it is not one of this document any more
+            expect(changed(dss_signature, "</ds:Signature>", "</ds:Signature>.."), "", "XAdES-B-LT", "TOTAL-FAILED", "INVALID", "EU DSS, changed data");
+        }
+
+        if (ok && (ok = call_ok(api, request_add_cert(options.signerCertB64), resp, checker, "ADD_CERT"))) {
+            cert_id = ParsonHelper::jsonObjectGetString(json_array_get_object(json_object_get_array(resp.result, "added"), 0), "certId");
+        }
+        ok = ok && call_ok(api, request_open(options.storage, options.password, "RO"), resp, checker, "OPEN");
+        if (ok && (ok = call_ok(api, request_method("KEYS"), resp, checker, "KEYS"))) {
+            JSON_Object* jo_key = json_array_get_object(json_object_get_array(resp.result, "keys"), 0);
+            sign_algo = ParsonHelper::jsonArrayGetString(json_object_get_array(jo_key, "signAlgo"), 0);
+            ok = call_ok(api, request_select_key(ParsonHelper::jsonObjectGetString(jo_key, "id")), resp, checker, "SELECT_KEY");
+        }
+
+        const string data = base64_encode(vector<uint8_t>(xml.begin(), xml.end()));
+        for (const string packaging : { "ENVELOPED", "ENVELOPING", "DETACHED" }) {
+            if (!ok) break;
+            const string content = (packaging == "DETACHED") ? data : string();
+            const string params = "\"signAlgo\":\"" + sign_algo + "\",\"packaging\":\"" + packaging + "\"";
+            const auto check_signature = [&](const string& signature, const string& what) {
+                const vector<uint8_t> document = base64_decode(signature);
+                expect(document, content, "XAdES-B-B", "TOTAL-VALID", "VALID", what);
+                //  ENVELOPING: "PD94" - the first octets of the data, "<?x"
+                if (packaging == "DETACHED") expect(document, DATA_TBS_B64, "XAdES-B-B", "TOTAL-FAILED", "INVALID", what + ", other data");
+                else if (packaging == "ENVELOPED") expect(changed(document, "text", "texT"), "", "XAdES-B-B", "TOTAL-FAILED", "INVALID", what + ", changed data");
+                else expect(changed(document, "PD94", "PD95"), "", "XAdES-B-B", "TOTAL-FAILED", "INVALID", what + ", changed data");
+            };
+
+            //  The certificate of the test storage may be expired: its status is not the subject of this test
+            if (call_ok(api, "{\"method\":\"SIGN\",\"parameters\":{\"signParams\":{\"signatureFormat\":\"XAdES-B-B\"," + params + "},"
+                "\"options\":{\"ignoreCertStatus\":true},\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"" + data + "\"}]}}", resp, checker, "SIGN " + packaging)) {
+                check_signature(resp.signatureBytes(), "SIGN " + packaging);
+            }
+
+            if (!call_ok(api, "{\"method\":\"BUILD_XADES_2PASS\",\"parameters\":{\"step1\":{\"certId\":\"" + cert_id + "\"," + params + ",\"bytes\":\"" + data + "\"}}}",
+                resp, checker, "BUILD_XADES_2PASS, step1, " + packaging)) continue;
+            JSON_Object* jo_step1 = json_object_get_object(resp.result, "step1");
+            const string document = ParsonHelper::jsonObjectGetString(jo_step1, "bytes");
+            const string signature_id = ParsonHelper::jsonObjectGetString(jo_step1, "signatureId");
+            const string signed_info = ParsonHelper::jsonObjectGetString(jo_step1, "signedInfo");
+            const auto step2 = [&](const string& signValue, const char* format) -> string {
+                return "{\"method\":\"BUILD_XADES_2PASS\",\"parameters\":{\"step2\":{\"signatureFormat\":\"" + string(format) + "\",\"bytes\":\"" + document + "\","
+                    "\"signatureId\":\"" + signature_id + "\",\"signBytes\":\"" + signValue + "\"" + (content.empty() ? string() : ",\"content\":\"" + content + "\"") + ","
+                    "\"options\":{\"ignoreCertStatus\":true}}}}";
+            };
+            if (!call_ok(api, "{\"method\":\"SIGN\",\"parameters\":{\"signParams\":{\"signatureFormat\":\"RAW\",\"signAlgo\":\"" + sign_algo + "\"},"
+                "\"dataTbs\":[{\"id\":\"doc-0\",\"bytes\":\"" + signed_info + "\"}]}}", resp, checker, "SIGN of ds:SignedInfo (RAW)")) continue;
+            const string sign_value = resp.signatureBytes();
+            if (call_ok(api, step2(sign_value, "XAdES-B-B"), resp, checker, "BUILD_XADES_2PASS, step2, " + packaging)) {
+                check_signature(ParsonHelper::jsonObjectGetString(json_object_get_object(resp.result, "step2"), "bytes"), "BUILD_XADES_2PASS " + packaging);
+            }
+            checker.check(api.call(step2(sign_value, "XAdES-B-T"), resp) && (resp.errorCode == ERR_OFFLINE_MODE),
+                "BUILD_XADES_2PASS, XAdES-B-T offline: expected OFFLINE_MODE, got " + resp.error);
+            checker.check(api.call(step2("AAAA", "XAdES-B-B"), resp) && !resp.ok(), "BUILD_XADES_2PASS: a wrong signature value is accepted");
+        }
+
+        (void)api.call(request_method("CLOSE"));
+        (void)api.call(request_method("DEINIT"));
+        loader.sessionFree(session);
+    }
+
+    checker.report("XAdES: a signature of EU DSS, SIGN and BUILD_XADES_2PASS - enveloped, enveloping, detached");
+    return checker.passed();
+}
+
 //  The status of the signer certificate decides whether SIGN signs: a certificate revoked by the CRL of its
 //  issuer is refused with CERT_STATUS_REVOKED, a certificate that is not in the CRL signs. "ignoreCertStatus"
 //  lets a revoked certificate sign CMS, CAdES-BES and CAdES-T only: for CAdES-XL the status is determined all the same.
@@ -2787,26 +2941,26 @@ static bool test_sign_cert_status (
         (void)api.call(request_method("DEINIT"));
     }
     if (ok) {
-        //  Not offline: the status is asked by OCSP and the certificate names no OCSP responder. CAdES-T with
+        //  Not offline: the certificate names no OCSP responder, its status is determined by the CRL. CAdES-T with
         //  ignoreCertStatus goes on to the TSP service, which does not respond; CAdES-XL does not take the option
         UapkiSession session(loader);
         Api api(loader, session.getHandle());
         if (checker.check(session.isCreated(), "session not created") && prepare(api, false)) {
-            checker.check(sign_by(api, key_ids[0], "CAdES-T", false) == ERR_OCSP_URL_NOT_PRESENT,
-                "CAdES-T: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+            checker.check(sign_by(api, key_ids[0], "CAdES-T", false) == ERR_CERT_STATUS_REVOKED,
+                "CAdES-T: expected CERT_STATUS_REVOKED (the status is determined), got "
                 + (resp.ok() ? string("a signature") : resp.error));
             checker.check(sign_by(api, key_ids[0], "CAdES-T", true) == ERR_TSP_NOT_RESPONDING,
                 "CAdES-T with ignoreCertStatus: expected TSP_NOT_RESPONDING (the status is ignored), got "
                 + (resp.ok() ? string("a signature") : resp.error));
-            checker.check(sign_by(api, key_ids[0], "CMS", false) == ERR_OCSP_URL_NOT_PRESENT,
-                "CMS with the certificate: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+            checker.check(sign_by(api, key_ids[0], "CMS", false) == ERR_CERT_STATUS_REVOKED,
+                "CMS with the certificate: expected CERT_STATUS_REVOKED (the status is determined), got "
                 + (resp.ok() ? string("a signature") : resp.error));
             checker.check(sign_by(api, key_ids[0], "CMS", true) == 0,
                 "CMS with the certificate and ignoreCertStatus: " + resp.error);
             checker.check(sign_by(api, key_ids[0], "CMS", false, false) == 0,
                 "CMS without the certificate: " + resp.error);
-            checker.check(sign_by(api, key_ids[0], "CAdES-XL", true) == ERR_OCSP_URL_NOT_PRESENT,
-                "CAdES-XL with ignoreCertStatus: expected OCSP_URL_NOT_PRESENT (the status is determined), got "
+            checker.check(sign_by(api, key_ids[0], "CAdES-XL", true) == ERR_CERT_STATUS_REVOKED,
+                "CAdES-XL with ignoreCertStatus: expected CERT_STATUS_REVOKED (the status is determined), got "
                 + (resp.ok() ? string("a signature") : resp.error));
         }
         (void)api.call(request_method("CLOSE"));
@@ -3123,9 +3277,9 @@ static int show_usage (const char* msg)
 {
     if (msg) puts(msg);
     puts("Usage: test-sessions <libName> [options]");
-    puts("  --storage <file>     PKCS#12 storage for CAdES signing (default: test-diia.p12)");
+    puts("  --storage <file>     PKCS#12 storage for CAdES signing (default: pki/keys/dstu4145-m257.p12)");
     puts("  --password <pw>      storage password (default: testpassword)");
-    puts("  --cert <file>        DER certificate of the storage key, added to every session (default: certs/diia-test-sign-7775603.cer)");
+    puts("  --cert <file>        DER certificate of the storage key, added to every session (default: pki/certs/dstu4145-m257.cer)");
     puts("  --provider-dir <dir> directory of cm-pkcs12 (with trailing separator); used as a second spelling of the provider location");
     puts("  --sessions <N>       number of storages/sessions/threads (default: hardware threads)");
     puts("  --signs <M>          signatures per storage (default: 20)");
@@ -3143,7 +3297,7 @@ int main (int argc, char* argv[])
     if (argc < 2) return show_usage("Invalid count parameters");
 
     Options options;
-    string cert_file = "certs/diia-test-sign-7775603.cer";
+    string cert_file = "pki/certs/dstu4145-m257.cer";
     options.libName = argv[1];
     for (int i = 2; i < argc; i++) {
         const string arg = argv[i];
@@ -3232,9 +3386,11 @@ int main (int argc, char* argv[])
                 [&] { return test_shared_memory_lifecycle(loader, options, shared_setup); },
                 [&] { return test_verify_archive_timestamp_v2(loader, options); },
                 [&] { return test_build_cms_2pass(loader, options); },
+                [&] { return test_xades(loader, options); },
                 [&] { return test_sign_cert_status(loader, options, rsa); },
                 [&] { return test_verify_cert_id_twin(loader, options, rsa); },
                 [&] { return test_verify_full_etsi(loader, options); },
+                [&] { return test_verify_signature_time(loader, options); },
                 [&] { return test_trust_list(loader, options); },
             };
             for (const auto& it : tests) {

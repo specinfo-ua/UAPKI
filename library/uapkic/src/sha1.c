@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -32,6 +32,7 @@
 #include <memory.h>
 
 #include "sha1.h"
+#include "self-test-internal.h"
 
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
@@ -132,7 +133,7 @@ struct Sha1Ctx_st {
     uint8_t k_opad[64];
 };
 
-__inline static void sha1_compress(uint32_t *state, uint8_t *block8)
+__inline static void sha1_compress(uint32_t *state, const uint8_t *block8)
 {
     uint32_t block[16];
 
@@ -173,8 +174,6 @@ __inline static void sha1_compress(uint32_t *state, uint8_t *block8)
     state[2] += c;
     state[3] += d;
     state[4] += e;
-
-    uint32_to_uint8(block, 16, block8, 64);
 }
 
 static __inline int sha1_init(Sha1Ctx *ctx)
@@ -200,6 +199,10 @@ cleanup:
 
 Sha1Ctx *sha1_alloc(void)
 {
+    if (self_test_require(SELF_TEST_ID_SHA1) != RET_OK) {
+        return NULL;
+    }
+
     Sha1Ctx *ctx = NULL;
     int ret = RET_OK;
 
@@ -242,6 +245,9 @@ int sha1_update(Sha1Ctx *ctx, const ByteArray *msg_ba)
 
     msg_buf = msg_ba->buf;
     msg_buf_size = msg_ba->len;
+    if (msg_buf_size == 0) {
+        goto cleanup;
+    }
 
     ctx->msg_tot_len += msg_buf_size;
     summ = ctx->rem + msg_buf_size;
@@ -331,44 +337,4 @@ void sha1_free(Sha1Ctx *ctx)
     }
 }
 
-int sha1_self_test(void)
-{
-    // ДСТУ ISO/IEC 10118-3:2005. A.3.3, A.3.6
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0xA9, 0x99, 0x3E, 0x36, 0x47, 0x06, 0x81, 0x6A, 0xBA, 0x3E, 0x25, 0x71, 0x78, 0x50, 0xC2, 0x6C, 
-        0x9C, 0xD0, 0xD8, 0x9D };
-    static const uint8_t M2[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    static const uint8_t H2[] = {
-        0x76, 0x1C, 0x45, 0x7B, 0xF7, 0x3B, 0x14, 0xD2, 0x7E, 0x9E, 0x92, 0x65, 0xC4, 0x6F, 0x4B, 0x4D, 
-        0xDA, 0x11, 0xF9, 0x40 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sha1Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = sha1_alloc());
-    DO(sha1_update(ctx, &ba_M1));
-    DO(sha1_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(sha1_update(ctx, &ba_M2));
-    DO(sha1_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    sha1_free(ctx);
-    ba_free(H);
-    return ret;
-}
+#include "self-test/sha1.inc"

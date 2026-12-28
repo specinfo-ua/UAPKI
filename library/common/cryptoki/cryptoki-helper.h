@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -101,6 +101,8 @@ struct TokenInfo {
     uint32_t    rwSessionCount;
     uint32_t    maxPinLen;
     uint32_t    minPinLen;
+    uint32_t    pinTriesLeft;   //  255 - not known
+    bool        piv;            //  the token has PIV slots; known after the login only
     uint32_t    totalPublicMemory;
     uint32_t    freePublicMemory;
     uint32_t    totalPrivateMemory;
@@ -116,6 +118,8 @@ struct TokenInfo {
         , rwSessionCount(0)
         , maxPinLen(0)
         , minPinLen(0)
+        , pinTriesLeft(255)
+        , piv(false)
         , totalPublicMemory(0)
         , freePublicMemory(0)
         , totalPrivateMemory(0)
@@ -164,6 +168,10 @@ public:
         const CK_SLOT_ID slotId,
         TokenInfo& tokenInfo
     );
+    //  The token has PIV slots (CKA_SIS_PIV_SLOT): it tells its PIV state, under the login of the user only
+    bool hasPivSlots (
+        const CK_SLOT_ID slotId
+    ) const;
     CK_RV getMechanismList (
         const CK_SLOT_ID slotId,
         std::vector<CK_MECHANISM_TYPE>& mechanismTypes
@@ -230,6 +238,12 @@ public:
 
     CK_RV open (
         const CK_SLOT_ID slotId,
+        const CK_FLAGS flags
+    );
+    //  A crypto module by its address "10.0.0.5:3", without the slots of the library: SIS_OpenSession, only with a
+    //  library that has it (getApiSis()). CKR_ARGUMENTS_BAD - the string is not an address
+    CK_RV open (
+        const std::string& address,
         const CK_FLAGS flags
     );
     CK_RV close (void);
@@ -486,16 +500,35 @@ public:
         const CK_ATTRIBUTE_TYPE attrType,
         const std::string& text
     );
+    //  C_DecapsulateKey (PKCS #11 3.2): the shared key of a KEM as a key object by the template;
+    //  CKR_FUNCTION_NOT_SUPPORTED for a library without the functions of the version 3.2
+    CK_RV decapsulateKey (
+        const CK_MECHANISM_PTR pMechParam,
+        const CK_OBJECT_HANDLE hPrivateKey,
+        const Buffer& ciphertext,
+        const std::vector<CK_ATTRIBUTE>& templateAttrs,
+        CK_OBJECT_HANDLE& hKey
+    );
     CK_RV decrypt (
         const CK_OBJECT_HANDLE hObject,
         const CK_MECHANISM_PTR pMechParam,
         const Buffer& encryptedData,
         Buffer& data
     );
+    //  A signature of each of the data, all by one call of SIS_SignMulti; dataType - CK_SIS_DATA_... With a
+    //  library that does not have it (getApiSis()) - one by one by signHash(), not for CK_SIS_DATA_MU
+    CK_RV sign (
+        const CK_OBJECT_HANDLE hObject,
+        const CK_MECHANISM_PTR pMechParam,
+        const CK_ULONG dataType,
+        const std::vector<CK_SIS_SIGN_DATA>& data,
+        std::vector<Buffer>& signValues
+    );
+    //  C_SignInit and C_Sign: the mechanism decides what the data is - a hash or the message itself
     CK_RV signHash (
         const CK_OBJECT_HANDLE hObject,
         const CK_MECHANISM_PTR pMechParam,
-        const Buffer& hashValue,
+        const CK_SIS_SIGN_DATA& data,
         Buffer& signValue
     );
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -35,15 +35,6 @@
 #ifdef  __cplusplus
 extern "C" {
 #endif
-
-/**
- * Генерує особистий ключ SM2DSA.
- *
- * @param ctx контекст SM2DSA
- * @param d особистий ключ SM2DSA
- * @return код помилки
- */
-UAPKIC_EXPORT int sm2dsa_generate_privkey(const EcCtx *ctx, ByteArray **d);
 
 /**
  * Формує відкритий ключ за особистим.
@@ -91,10 +82,18 @@ UAPKIC_EXPORT int sm2dsa_verify(const EcCtx* ctx, const ByteArray* H, const Byte
 UAPKIC_EXPORT HashCtx* sm2dsa_hash_alloc(const EcCtx* ctx, HashAlg hash_alg, const ByteArray* id, const ByteArray* qx, const ByteArray* qy);
 
 /**
- * Виконує самотестування алгоритму SM2DSA.
- * @return код помилки або RET_OK, якщо самотестування пройдено
+ * Обчислює значення Z_A - геш ідентифікатора підписувача, параметрів кривої та відкритого ключа.
+ * Підписується геш від Z_A та повідомлення.
+ *
+ * @param ctx контекст параметрів еліптичної кривої
+ * @param hash_alg алгоритм гешування
+ * @param id ідентифікатор підписувача
+ * @param qx координата x відкритого ключа
+ * @param qy координата y відкритого ключа
+ * @param za значення Z_A
+ * @return код помилки
  */
-UAPKIC_EXPORT int sm2dsa_self_test(void);
+UAPKIC_EXPORT int sm2dsa_za(const EcCtx* ctx, HashAlg hash_alg, const ByteArray* id, const ByteArray* qx, const ByteArray* qy, ByteArray** za);
 
 #ifdef  __cplusplus
 }

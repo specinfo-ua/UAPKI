@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -38,32 +38,15 @@
 #include "dl-macros.h"
 
 
-struct CM_STATIC_PROVIDER_FUNCS {
-    cm_provider_info_f          info;
-    cm_provider_init_f          init;
-    cm_provider_deinit_f        deinit;
-    //  list_storages/storage_info are optional: providers backed by a single
-    //  file/URI (e.g. cm-pkcs12) leave them null; providers that need storage
-    //  discovery (e.g. cm-pkcs11 slot/token enumeration) supply them.
-    cm_provider_list_storages_f list_storages;
-    cm_provider_storage_info_f  storage_info;
-    cm_provider_open_f          open;
-    cm_provider_close_f         close;
-    cm_block_free_f             block_free;
-    cm_bytearray_free_f         bytearray_free;
-};
-
 
 class CmLoader
 {
     CM_PROVIDER_API m_Api;
+    //  The provider is built into the library uapki: m_Api.hlib is not a handle of a library (it is the address
+    //  of the table of the provider - different for different providers), unload() does not free it
+    bool    m_IsStatic;
 
 public:
-    //  Sentinel value for m_Api.hlib meaning "provider functions were wired
-    //  up directly (statically linked or WASM-embedded), not via dlopen()".
-    //  unload() must skip DL_FREE_LIBRARY() for this handle.
-    static void* const STATIC_HANDLE;
-
     CmLoader (void);
     ~CmLoader (void);
 
@@ -78,14 +61,14 @@ public:
         return (m_Api.hlib);
     }
     bool isStatic (void) const {
-        return (m_Api.hlib == STATIC_HANDLE);
+        return m_IsStatic;
     }
     bool load (
         const std::string& libName,
         const std::string& dir = std::string()
     );
     bool loadStatic (
-        const CM_STATIC_PROVIDER_FUNCS& funcs
+        const CM_PROVIDER_API* api
     );
     void unload (void);
 

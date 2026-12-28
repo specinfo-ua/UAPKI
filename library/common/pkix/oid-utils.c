@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -26,6 +26,7 @@
  */
 
 #include "oid-utils.h"
+#include "../../uapkic/include/slhdsa.h"
 
 
 const char* ecid_to_oid (EcParamsId ecid)
@@ -97,14 +98,6 @@ const char* ecid_to_oid (EcParamsId ecid)
         return OID_BRAINPOOL_P384R1;
     case EC_PARAMS_ID_BRAINPOOL_P512_R1:
         return OID_BRAINPOOL_P512R1;
-    case EC_PARAMS_ID_GOST_P256_A:
-        return OID_ECRDSA_256A;
-    case EC_PARAMS_ID_GOST_P256_B:
-        return OID_ECRDSA_256B;
-    case EC_PARAMS_ID_GOST_P512_A:
-        return OID_ECRDSA_512A;
-    case EC_PARAMS_ID_GOST_P512_B:
-        return OID_ECRDSA_512B;
     case EC_PARAMS_ID_SM2_P256:
         return OID_SM2DSA_P256;
     default:
@@ -147,10 +140,6 @@ EcParamsId ecid_from_oid (const char* oid)
     if (oid_is_equal(OID_BRAINPOOL_P256R1, oid)) return EC_PARAMS_ID_BRAINPOOL_P256_R1;
     if (oid_is_equal(OID_BRAINPOOL_P384R1, oid)) return EC_PARAMS_ID_BRAINPOOL_P384_R1;
     if (oid_is_equal(OID_BRAINPOOL_P512R1, oid)) return EC_PARAMS_ID_BRAINPOOL_P512_R1;
-    if (oid_is_equal(OID_ECRDSA_256A, oid)) return EC_PARAMS_ID_GOST_P256_A;
-    if (oid_is_equal(OID_ECRDSA_256B, oid)) return EC_PARAMS_ID_GOST_P256_B;
-    if (oid_is_equal(OID_ECRDSA_512A, oid)) return EC_PARAMS_ID_GOST_P512_A;
-    if (oid_is_equal(OID_ECRDSA_512B, oid)) return EC_PARAMS_ID_GOST_P512_B;
     if (oid_is_equal(OID_SM2DSA_P256, oid)) return EC_PARAMS_ID_SM2_P256;
     return EC_PARAMS_ID_UNDEFINED;
 }
@@ -193,6 +182,10 @@ const char* hash_to_oid (HashAlg hash)
         return OID_SHA384;
     case HASH_ALG_SHA512:
         return OID_SHA512;
+    case HASH_ALG_SHA512_224:
+        return OID_SHA512_224;
+    case HASH_ALG_SHA512_256:
+        return OID_SHA512_256;
     case HASH_ALG_SHA3_224:
         return OID_SHA3_224;
     case HASH_ALG_SHA3_256:
@@ -201,20 +194,12 @@ const char* hash_to_oid (HashAlg hash)
         return OID_SHA3_384;
     case HASH_ALG_SHA3_512:
         return OID_SHA3_512;
-    case HASH_ALG_WHIRLPOOL:
-        return OID_WHIRLPOOL;
+    case HASH_ALG_SHAKE128:
+        return OID_SHA3_SHAKE128;
+    case HASH_ALG_SHAKE256:
+        return OID_SHA3_SHAKE256;
     case HASH_ALG_SM3:
         return OID_SM3;
-    case HASH_ALG_GOSTR3411_2012_256:
-        return OID_STREEBOG_256;
-    case HASH_ALG_GOSTR3411_2012_512:
-        return OID_STREEBOG_512;
-    case HASH_ALG_RIPEMD128:
-        return OID_RIPEMD128;
-    case HASH_ALG_RIPEMD160:
-        return OID_RIPEMD160;
-    case HASH_ALG_MD5:
-        return OID_MD5;
     default:
         return NULL;
     }
@@ -241,36 +226,36 @@ HashAlg hash_from_oid (const char* oid)
     if (oid_is_equal(OID_SHA1, oid) ||
         oid_is_equal(OID_HMAC_SHA1, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA1, oid) ||
-        oid_is_equal(OID_ECKCDSA_WITH_SHA1, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_SHA1, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA1, oid))
         return HASH_ALG_SHA1;
     if (oid_is_equal(OID_SHA224, oid) ||
         oid_is_equal(OID_HMAC_SHA224, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA224, oid) ||
-        oid_is_equal(OID_ECKCDSA_WITH_SHA224, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_SHA224, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA224, oid))
         return HASH_ALG_SHA224;
     if (oid_is_equal(OID_SHA256, oid) ||
         oid_is_equal(OID_HMAC_SHA256, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA256, oid) ||
-        oid_is_equal(OID_ECKCDSA_WITH_SHA256, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_SHA256, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA256, oid))
         return HASH_ALG_SHA256;
     if (oid_is_equal(OID_SHA384, oid) ||
         oid_is_equal(OID_HMAC_SHA384, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA384, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_SHA384, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA384, oid))
         return HASH_ALG_SHA384;
     if (oid_is_equal(OID_SHA512, oid) ||
         oid_is_equal(OID_HMAC_SHA512, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA512, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_SHA512, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA512, oid))
         return HASH_ALG_SHA512;
+    if (oid_is_equal(OID_SHA512_224, oid) ||
+        oid_is_equal(OID_HMAC_SHA512_224, oid) ||
+        oid_is_equal(OID_RSA_WITH_SHA512_224, oid))
+        return HASH_ALG_SHA512_224;
+    if (oid_is_equal(OID_SHA512_256, oid) ||
+        oid_is_equal(OID_HMAC_SHA512_256, oid) ||
+        oid_is_equal(OID_RSA_WITH_SHA512_256, oid))
+        return HASH_ALG_SHA512_256;
     if (oid_is_equal(OID_SHA3_224, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA3_224, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA3_224, oid))
@@ -283,6 +268,10 @@ HashAlg hash_from_oid (const char* oid)
         oid_is_equal(OID_ECDSA_WITH_SHA3_384, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA3_384, oid))
         return HASH_ALG_SHA3_384;
+    if (oid_is_equal(OID_SHA3_SHAKE128, oid))
+        return HASH_ALG_SHAKE128;
+    if (oid_is_equal(OID_SHA3_SHAKE256, oid))
+        return HASH_ALG_SHAKE256;
     if (oid_is_equal(OID_SHA3_512, oid) ||
         oid_is_equal(OID_ECDSA_WITH_SHA3_512, oid) ||
         oid_is_equal(OID_RSA_WITH_SHA3_512, oid))
@@ -292,24 +281,6 @@ HashAlg hash_from_oid (const char* oid)
         oid_is_equal(OID_SM2_WITH_SM3, oid) ||
         oid_is_equal(OID_RSA_WITH_SM3, oid))
         return HASH_ALG_SM3;
-    if (oid_is_equal(OID_STREEBOG_256, oid) ||
-        oid_is_equal(OID_GOST_3410_2012_256, oid))
-        return HASH_ALG_GOSTR3411_2012_256;
-    if (oid_is_equal(OID_STREEBOG_512, oid) ||
-        oid_is_equal(OID_GOST_3410_2012_512, oid))
-        return HASH_ALG_GOSTR3411_2012_512;
-    if (oid_is_equal(OID_RIPEMD128, oid))
-        return HASH_ALG_RIPEMD128;
-    if (oid_is_equal(OID_RIPEMD160, oid) ||
-        oid_is_equal(OID_HMAC_RIPEMD160, oid) ||
-        oid_is_equal(OID_ECGDSA_SIGNATURE_WITH_RIPEMD160, oid))
-        return HASH_ALG_RIPEMD160;
-    if (oid_is_equal(OID_MD5, oid) ||
-        oid_is_equal(OID_HMAC_MD5, oid) ||
-        oid_is_equal(OID_RSA_WITH_MD5, oid))
-        return HASH_ALG_MD5;
-    if (oid_is_equal(OID_WHIRLPOOL, oid))
-        return HASH_ALG_WHIRLPOOL;
     return HASH_ALG_UNDEFINED;
 }
 
@@ -339,21 +310,30 @@ SignAlg signature_from_oid (const char* oid)
         return SIGN_ECDSA;
     }
 
-    if (oid_is_parent("1.2.410.200004.1.100.4", oid)) {
-        return SIGN_ECKCDSA;
-    }
-
-    if (oid_is_parent(OID_ECGDSA_SIGNATURE, oid)) {
-        return SIGN_ECGDSA;
-    }
-
-    if (oid_is_equal(OID_GOST_3410_2012_256, oid) ||
-        oid_is_equal(OID_GOST_3410_2012_512, oid)) {
-        return SIGN_ECRDSA;
-    }
-
     if (oid_is_equal(OID_SM2_WITH_SM3, oid)) {
         return SIGN_SM2DSA;
+    }
+
+    if (oid_is_equal(OID_ML_DSA_44, oid) ||
+        oid_is_equal(OID_ML_DSA_65, oid) ||
+        oid_is_equal(OID_ML_DSA_87, oid)) {
+        return SIGN_ML_DSA;
+    }
+
+    if (slhdsa_params_from_oid(oid) != 0) {
+        return SIGN_SLH_DSA;
+    }
+
+    //  DSTU 9212 "Vershyna": the identifiers are temporary, not agreed
+    if (oid_is_equal(OID_DSTU9212_128_64, oid) ||
+        oid_is_equal(OID_DSTU9212_256_128, oid) ||
+        oid_is_equal(OID_DSTU9212_384_192, oid) ||
+        oid_is_equal(OID_DSTU9212_512_256, oid)) {
+        return SIGN_DSTU9212;
+    }
+
+    if (oid_is_equal(OID_ED25519, oid) || oid_is_equal(OID_ED448, oid)) {
+        return SIGN_EDDSA;
     }
 
     //  Before the other OIDs of PKCS #1 (1.2.840.113549.1.1.*): RSASSA-PSS is 1.2.840.113549.1.1.10
@@ -371,6 +351,41 @@ SignAlg signature_from_oid (const char* oid)
     }
 
     return SIGN_UNDEFINED;
+}
+
+int slhdsa_params_from_oid (const char* oid)
+{
+    //  In the order of SlhdsaParams
+    const char* const oids[] = {
+        OID_SLH_DSA_SHA2_128S, OID_SLH_DSA_SHA2_128F, OID_SLH_DSA_SHA2_192S, OID_SLH_DSA_SHA2_192F,
+        OID_SLH_DSA_SHA2_256S, OID_SLH_DSA_SHA2_256F, OID_SLH_DSA_SHAKE_128S, OID_SLH_DSA_SHAKE_128F,
+        OID_SLH_DSA_SHAKE_192S, OID_SLH_DSA_SHAKE_192F, OID_SLH_DSA_SHAKE_256S, OID_SLH_DSA_SHAKE_256F
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(oids) / sizeof(oids[0]); i++) {
+        if (oid_is_equal(oids[i], oid)) return SLHDSA_SHA2_128S + (int)i;
+    }
+    return 0;
+}
+
+bool key_is_kem (const char* oid)
+{
+    return oid_is_equal(OID_ML_KEM_512, oid) || oid_is_equal(OID_ML_KEM_768, oid) || oid_is_equal(OID_ML_KEM_1024, oid)
+        || oid_is_equal(OID_DSTU8961_256_128, oid) || oid_is_equal(OID_DSTU8961_384_192, oid) || oid_is_equal(OID_DSTU8961_512_256, oid);
+}
+
+bool key_is_xdh (const char* oid)
+{
+    return oid_is_equal(OID_X25519, oid) || oid_is_equal(OID_X448, oid);
+}
+
+bool signature_signs_message (const char* oid)
+{
+    const SignAlg sign_alg = signature_from_oid(oid);
+
+    return (sign_alg == SIGN_ML_DSA) || (sign_alg == SIGN_DSTU9212) || (sign_alg == SIGN_SM2DSA) || (sign_alg == SIGN_EDDSA)
+        || (sign_alg == SIGN_SLH_DSA);
 }
 
 SignAlg signature_from_OID (const OBJECT_IDENTIFIER_t* oid)

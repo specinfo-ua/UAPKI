@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -115,7 +115,7 @@ int jks_buffer_read_int(JksBufferCtx *ctx, uint32_t *value)
 
     buffer = ba_get_buf(ctx->buffer);
 
-    *value =   buffer[ctx->read_off++] << 24;
+    *value =   (uint32_t)buffer[ctx->read_off++] << 24;
     *value |= (buffer[ctx->read_off++] & 0xff) << 16;
     *value |= (buffer[ctx->read_off++] & 0xff) << 8;
     *value |= (buffer[ctx->read_off++] & 0xff) << 0;

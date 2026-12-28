@@ -89,3 +89,5 @@ if(NOT UAPKI_DISABLE_COPY)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:test-sessions> ${CMAKE_SOURCE_DIR}/${OUT_DIR}/
     )
 endif()
+
+add_subdirectory(net)

@@ -10,14 +10,31 @@
       "method": "INIT",
       "parameters": {
         "certCache": {
-          "path": "certs/",
-          "trustedCerts": []
-        }
+          "path": "", // каталог, де зберігаються сертифікати; порожній рядок - лише в пам'яті
+          "trustedCerts": [
+            "MIICMzCCAbmgAwIBAgIEVQAAATAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBSb290IENBMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERNZBcDaqlTSB5WTqEFTvd+kNShajif0WhmulY6jt1xYQmE+1vsupeOB5bSMV7Gb0vn3hdflQMN/RInE3vj8tKdnBdz76b9WiS7pUc2GHT9X7s8fe6JUmczYZYzaiw1Hro2YwZDAdBgNVHQ4EFgQU5GqLs8TgObI5JPXfyAyXpj1GDM8wHwYDVR0jBBgwFoAU5GqLs8TgObI5JPXfyAyXpj1GDM8wDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8CAQEwCgYIKoZIzj0EAwMDaAAwZQIwOwstb25j0K87iJ/vjMATQK/EQ1sBbEJFMHPgaeZ//AHBdYGTSU0tSV4flYpP3+MTAjEAlSlaCysoA4wBDU0zUZW+toxdn6x5bCW0QNxiK5FrGbo2JDeVyOezjrHoNK3j0TsJ" // pki/certs/root.cer
+          ]
+        },
+        "crlCache": {
+          "path": "" // каталог, де зберігаються СВС; порожній рядок - лише в пам'яті
+        },
+        "offline": true // без мережі: статус сертифікатів перевіряється за СВС
       }
     },
     {
-      "comment": "Encrypt envelopedData, use ephemeral key",
-      "comment1": "Use UAPKI-default params (COFACTOR_DH_DSTU7564_KDF, DSTU7624_WRAP, DSTU7624_256_CFB)",
+      "comment": "Сертифікати тестового ЦСК",
+      "method": "ADD_CERT",
+      "parameters": {
+        "certificates": [
+          "MIICSjCCAdCgAwIBAgIEVQAAAjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBDQSBEU1RVMEYwHgYLKoYkAgEBAQEDAQEwDwYNKoYkAgEBAQEDAQECBgMkAAQhtUnR/TdsujIyt31YfxA3R6yBvKwzm76sGDntB1BtUscBo4GsMIGpMCkGA1UdDgQiBCDigPcsIHFxSSsosJj1MePJF90HDbbbaO9y5W5Ek/KaGTAfBgNVHSMEGDAWgBTkaouzxOA5sjkk9d/IDJemPUYMzzAOBgNVHQ8BAf8EBAMCAQYwEgYDVR0TAQH/BAgwBgEB/wIBADA3BgNVHR8EMDAuMCygKqAohiZodHRwOi8vcGtpLnVhcGtpLXRlc3QuaW52YWxpZC9yb290LmNybDAKBggqhkjOPQQDAwNoADBlAjBpkmLCGF+90g06nubA/thXHCn1QDOqsHXh4UgVmj9TK1fcgcx6EZ7FGUXNYBtc8b0CMQDSWwhha3m3a4k42SQXsftAcvxipjSUcN9kbNfKhu1k386HIEI6yxLeIJQqQeqUntI=", // pki/certs/ca-dstu.cer
+          "MIICPzCCAeagAwIBAgIEVQAASjAOBgwqhiQCAQEBAQMGAQEwTzELMAkGA1UEBhMCVUExIzAhBgNVBAoMGlVBUEtJIFRlc3QgUEtJIC0gVEVTVCBPTkxZMRswGQYDVQQDDBJVQVBLSSBUZXN0IENBIERTVFUwHhcNMjYwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjBbMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxJzAlBgNVBAMMHlVBUEtJIFRlc3QgZHN0dTQxNDUtZW5jcnlwdGlvbjBGMB4GCyqGJAIBAQEBAwEBMA8GDSqGJAIBAQEBAwEBAgYDJAAEITdLc7VaijmCaEvy47iIRl5Tt8/RHNjSvlxf7ZmzOlfTAaOBsjCBrzApBgNVHQ4EIgQg9FfJApgF2GK4GwOm6WovY1lWpMm4JXvKf52VCyhaeuowKwYDVR0jBCQwIoAg4oD3LCBxcUkrKLCY9THjyRfdBw2222jvcuVuRJPymhkwDgYDVR0PAQH/BAQDAgMIMAkGA1UdEwQCMAAwOgYDVR0fBDMwMTAvoC2gK4YpaHR0cDovL3BraS51YXBraS10ZXN0LmludmFsaWQvY2EtZHN0dS5jcmwwDgYMKoYkAgEBAQEDBgEBA0MABEDUSygecbjDE1qTZIr2LA+jg8nOZm7pr1XTPF/xkOX1NOgmUxal4p2kvIEbIvdXqd0dX6BKW2xKqlltfoHCXQQC", // pki/certs/dstu4145-encryption.cer
+          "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", // pki/certs/ca-pq.cer
+          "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" // pki/certs/ml-kem-768.cer
+        ]
+      }
+    },
+    {
+      "comment": "Encrypt envelopedData, use ephemeral key. UAPKI-default params (COFACTOR_DH_DSTU7564_KDF, DSTU7624_WRAP, DSTU7624_256_CFB)",
       "method": "ENCRYPT",
       "parameters": {
         "content": {
@@ -27,48 +44,41 @@
         },
         "recipientInfos": [
           {
-            "certId": "QA3oafOnLxTeHb8ZOYLZS2ArcbBP6mai0+U5Rk33Xi0=",
+            "certId": "jweLpLtff9fQoiQleiEkz4d4BcAXho4JcT3pRK2aMFk=", // pki/certs/dstu4145-encryption.cer certId
             "kdfAlgo": "1.2.804.2.1.1.1.1.3.7", // default: COFACTOR_DH_DSTU7564_KDF ("1.2.804.2.1.1.1.1.3.7")
             "keyWrapAlgo": "1.2.804.2.1.1.1.1.1.3.11" // optional, default: DSTU7624_WRAP ("1.2.804.2.1.1.1.1.1.3.11")
           }
         ]
-      },
-      "skip": false
+      }
     },
     {
-      "comment": "Encrypt envelopedData, use ephemeral key",
-      "comment1": "Use IIT-compatible params (COFACTOR_DH_GOST34311_KDF, GOST28147_WRAP, GOST28147_CFB)",
+      "comment": "Encrypt envelopedData for two recipients with keys of different algorithms: DSTU 4145 and ML-KEM-768",
       "method": "ENCRYPT",
       "parameters": {
         "content": {
-          "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==",
-          "encryptionAlgo": "1.2.804.2.1.1.1.1.1.1.3" // GOST28147_CFB
-          //"type": "1.2.840.113549.1.7.1" // optional, default PKCS7_DATA ("1.2.840.113549.1.7.1")
+          "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw=="
         },
         "recipientInfos": [
           {
-            "certId": "QA3oafOnLxTeHb8ZOYLZS2ArcbBP6mai0+U5Rk33Xi0=",
-            "kdfAlgo": "1.2.804.2.1.1.1.1.3.4" // COFACTOR_DH_GOST34311_KDF
-            //"keyWrapAlgo": "1.2.804.2.1.1.1.1.1.1.5" // optional, for COFACTOR_DH_GOST34311_KDF/OID_STD_DH_GOST34311_KDF default: GOST28147_WRAP
+            "certId": "jweLpLtff9fQoiQleiEkz4d4BcAXho4JcT3pRK2aMFk=" // pki/certs/dstu4145-encryption.cer certId
+          },
+          {
+            "certId": "X1NwU11iZVrT1dH96ha9Swo8T3pbjnsyB89IXrBKERk=" // pki/certs/ml-kem-768.cer certId
           }
         ]
-      },
-      "skip": false
+      }
     },
     {
-      "comment": "Encrypt envelopedData with ephemeral key",
-      "comment1": "Use IIT-compatible params (COFACTOR_DH_GOST34311_KDF, GOST28147_WRAP, GOST28147_CFB)",
-      "comment2": "Included 2 unprotected attributes",
+      "comment": "Encrypt envelopedData with ephemeral key and 2 unprotected attributes. IIT-compatible params (COFACTOR_DH_GOST34311_KDF, GOST28147_WRAP, GOST28147_CFB)",
       "method": "ENCRYPT",
       "parameters": {
         "content": {
           "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==",
           "encryptionAlgo": "1.2.804.2.1.1.1.1.1.1.3" // GOST28147_CFB
-          //"type": "1.2.840.113549.1.7.1" // optional, default PKCS7_DATA ("1.2.840.113549.1.7.1")
         },
         "recipientInfos": [
           {
-            "certId": "QA3oafOnLxTeHb8ZOYLZS2ArcbBP6mai0+U5Rk33Xi0=",
+            "certId": "jweLpLtff9fQoiQleiEkz4d4BcAXho4JcT3pRK2aMFk=", // pki/certs/dstu4145-encryption.cer certId
             "kdfAlgo": "1.2.804.2.1.1.1.1.3.4" // COFACTOR_DH_GOST34311_KDF
             //"keyWrapAlgo": "1.2.804.2.1.1.1.1.1.1.5" // optional, for COFACTOR_DH_GOST34311_KDF/OID_STD_DH_GOST34311_KDF default: GOST28147_WRAP
           }
@@ -83,8 +93,7 @@
             "bytes": "EwpUb2RvIGhlcmUu"
           }
         ] // optional
-      },
-      "skip": false
+      }
     },
     {
       "method": "DEINIT"

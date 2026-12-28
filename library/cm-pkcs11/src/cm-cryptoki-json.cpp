@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -149,8 +149,30 @@ cleanup:
     return cm_err;
 }   //  build_rsa_parameters
 
+//  A key named by its identifier: no parameters; the identifier is the only signature algorithm of a signature
+//  key, the other keys have none
+static CM_ERROR build_namedkey_parameters (
+        const CryptokiStorage::NamedKey& namedKey,
+        ParsonHelper& json
+)
+{
+    CM_ERROR cm_err = RET_OK;
+    JSON_Array* ja = nullptr;
+
+    CHECK_CM_JSON(json.setString("name", namedKey.name));
+    (void)json.setArray("keyParam");
+    ja = json.setArray("signAlgo");
+    if (namedKey.isSignKey()) {
+        DO_CM_JSON(json_array_append_string(ja, namedKey.oid));
+    }
+
+cleanup:
+    return cm_err;
+}
+
 static int device_info_to_json (
         const Cryptoki::TokenInfo& tokenInfo,
+        const string& moduleName,
         const char* description,
         JSON_Object* joResult
 )
@@ -158,6 +180,7 @@ static int device_info_to_json (
     CM_ERROR cm_err = RET_OK;
 
     DO_CM_JSON(json_object_set_string(joResult, "id", tokenInfo.serialNumber.c_str()));
+    DO_CM_JSON(json_object_set_string(joResult, "module", moduleName.c_str()));
     DO_CM_JSON(json_object_set_string(joResult, "description", description));
     DO_CM_JSON(json_object_set_string(joResult, "manufacturer", tokenInfo.manufacturerId.c_str()));
     DO_CM_JSON(json_object_set_string(joResult, "model", tokenInfo.model.c_str()));
@@ -199,6 +222,7 @@ static string get_session_description (
 
 CM_ERROR CmCryptoki::deviceInfoToJson (
         const Cryptoki::TokenInfo& tokenInfo,
+        const string& moduleName,
         JSON_Object* joResult,
         const bool isBasic
 )
@@ -206,6 +230,7 @@ CM_ERROR CmCryptoki::deviceInfoToJson (
     const string s_description = get_device_description(tokenInfo);
     CM_ERROR cm_err = device_info_to_json(
         tokenInfo,
+        moduleName,
         s_description.c_str(),
         joResult
     );
@@ -217,10 +242,7 @@ CM_ERROR CmCryptoki::deviceInfoToJson (
         const bool is_finaltry = (tokenInfo.flags & CKF_USER_PIN_FINAL_TRY);
         const bool is_locked = (tokenInfo.flags & CKF_USER_PIN_LOCKED);
         const bool is_tobechanged = (tokenInfo.flags & CKF_USER_PIN_TO_BE_CHANGED);
-        uint32_t password_attempts_left = 0;
-        if (!is_locked) {
-            password_attempts_left = 255;
-        }
+        const uint32_t password_attempts_left = is_locked ? 0 : tokenInfo.pinTriesLeft;
 
         DO_CM_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "passwordCountLow", is_countlow));
         DO_CM_JSON(ParsonHelper::jsonObjectSetBoolean(joResult, "passwordFinalTry", is_finaltry));
@@ -277,9 +299,27 @@ CM_ERROR CmCryptoki::keyInfoToJson (
     if (!keyInfo.label.empty()) {
         DO_CM_JSON(json_object_set_string(joResult, "label", keyInfo.label.c_str()));
     }
+    if (keyInfo.presence != CryptokiStorage::Presence::NONE) {
+        DO_CM_JSON(json_object_set_string(joResult, "presence", presenceToStr(keyInfo.presence)));
+    }
+    if (keyInfo.pivSlot != 0) {
+        DO_CM_JSON(json_object_set_string(joResult, "pivSlot", bufferToHex(Cryptoki::Buffer(1, keyInfo.pivSlot), false).c_str()));
+    }
 
 cleanup:
     return cm_err;
+}
+
+const char* CmCryptoki::presenceToStr (
+        const CryptokiStorage::Presence presence
+)
+{
+    switch (presence) {
+    case CryptokiStorage::Presence::CONFIRM:        return "CONFIRM";
+    case CryptokiStorage::Presence::BUTTON:         return "BUTTON";
+    case CryptokiStorage::Presence::BUTTON_EACH:    return "BUTTON_EACH";
+    default:                                        return "NONE";
+    }
 }
 
 CM_ERROR CmCryptoki::listMechanismsToJson (
@@ -304,6 +344,9 @@ CM_ERROR CmCryptoki::listMechanismsToJson (
     }
     if (!supp_signalgos.rsa.empty()) {
         DO_CM_JSON(json_array_append_string(jaMechanisms, OID_RSA));
+    }
+    for (const auto& it : storage.getSupportedKeyParams().namedKeys) {
+        DO_CM_JSON(json_array_append_string(jaMechanisms, it.c_str()));
     }
 
 cleanup:
@@ -353,6 +396,11 @@ CM_ERROR CmCryptoki::mechanismParamsToJson (
             json
         );
     }
+    for (const auto& it : supp_keyparams.namedKeys) {
+        if (oid_is_equal(it.c_str(), mechanismId)) {
+            cm_err = build_namedkey_parameters(*CryptokiStorage::namedKey(it), json);
+        }
+    }
     if (cm_err != RET_OK) return cm_err;
 
     CHECK_CM_JSON(json.serialize((char**)jsonResult));
@@ -371,8 +419,46 @@ CM_ERROR CmCryptoki::providerInfoToJson (
     return (*jsonResult != nullptr) ? RET_OK : RET_CM_GENERAL_ERROR;
 }
 
+CM_ERROR CmCryptoki::providerInfoWithModules (
+        CM_JSON_PCHAR* jsonResult
+)
+{
+    if (!jsonResult) return RET_CM_INVALID_PARAMETER;
+
+    ParsonHelper json;
+    JSON_Object* jo_info = json.parse(JSON_PROVIDER_INFO);
+    if (!jo_info) return RET_CM_GENERAL_ERROR;
+
+    CM_ERROR cm_err = RET_OK;
+    JSON_Array* ja_modules = json.setArray("modules");
+    if (!ja_modules) return RET_CM_JSON_FAILURE;
+
+    for (auto& it : m_CryptokiProviders) {
+        DO_CM_JSON(json_array_append_value(ja_modules, json_value_init_object()));
+        JSON_Object* jo_module = json_array_get_object(ja_modules, json_array_get_count(ja_modules) - 1);
+        DO_CM_JSON(json_object_set_string(jo_module, "name", it.libName.c_str()));
+        DO_CM_JSON(json_object_set_boolean(jo_module, "loaded", it.helper.isInitialized() ? 1 : 0));
+
+        Cryptoki::LibraryInfo lib_info;
+        if (it.helper.isInitialized() && (it.helper.getInfo(lib_info) == CKR_OK)) {
+            const string s_libversion = to_string(lib_info.libraryVersion.major) + "." + to_string(lib_info.libraryVersion.minor);
+            const string s_ckversion = to_string(lib_info.cryptokiVersion.major) + "." + to_string(lib_info.cryptokiVersion.minor);
+            DO_CM_JSON(json_object_set_string(jo_module, "description", lib_info.libraryDescription.c_str()));
+            DO_CM_JSON(json_object_set_string(jo_module, "manufacturer", lib_info.manufacturerId.c_str()));
+            DO_CM_JSON(json_object_set_string(jo_module, "libVersion", s_libversion.c_str()));
+            DO_CM_JSON(json_object_set_string(jo_module, "cryptokiVersion", s_ckversion.c_str()));
+        }
+    }
+
+    CHECK_CM_JSON(json.serialize((char**)jsonResult));
+
+cleanup:
+    return cm_err;
+}
+
 CM_ERROR CmCryptoki::sessionInfoToJson (
         const CryptokiStorage& storage,
+        const string& moduleName,
         CM_JSON_PCHAR* jsonResult
 )
 {
@@ -383,10 +469,15 @@ CM_ERROR CmCryptoki::sessionInfoToJson (
     const string s_description = get_session_description(token_info);
     CM_ERROR cm_err = device_info_to_json(
         token_info,
+        moduleName,
         s_description.c_str(),
         json.rootObject()
     );
     if (cm_err != RET_OK) return cm_err;
+
+    if (token_info.piv) {
+        CHECK_CM_JSON(json.setBoolean("piv", true));
+    }
 
     cm_err = listMechanismsToJson(storage, json.setArray("mechanisms"));
     if (cm_err != RET_OK) return cm_err;

@@ -44,7 +44,7 @@ int uapki_add_crl (Context& context, JSON_Object* joParams, JSON_Object* joResul
 
     int ret = RET_OK;
     LibraryConfig* lib_config = context.config();
-    Crl::CrlStore* crl_store = context.crlStore();
+    Crl::CrlStore* crl_store = context.sessionCrlStore();
     Crl::CrlItem* crl_item = nullptr;
     const bool permanent = ParsonHelper::jsonObjectGetBoolean(joParams, "permanent", false);
     SmartBA sba_encoded;

@@ -27,8 +27,10 @@
 
 #define FILE_MARKER "uapki/crl-item.cpp"
 
+#include <algorithm>
 #include <map>
 #include <string.h>
+#include <iterator>
 #include "crl-item.h"
 #include "ba-utils.h"
 #include "dirent-internal.h"
@@ -170,57 +172,32 @@ cleanup:
     return ret;
 }   //  encode_crlidentifier
 
-static size_t search_offset (
-        const vector<RevokedCertOffset>& revokedCertOffsets,
-        const size_t offsetSn
-)
-{
-    //  Note: 0 (and 1) - impossible offset value
-    if (revokedCertOffsets.empty()) return 0;
-
-    size_t left = 0, right = revokedCertOffsets.size() - 1;
-    while (left <= right) {
-        size_t mid = left + (right - left) / 2;
-        const RevokedCertOffset& item = revokedCertOffsets[mid];
-        if (item.offsetSn < offsetSn) {
-            left = mid + 1;
-        }
-        else if (item.offsetSn > offsetSn) {
-            //  Less than the first one: not an offset of a serial number (mid - 1 would wrap around)
-            if (mid == 0) break;
-            right = mid - 1;
-        }
-        else {
-            return item.offset;
-        }
-    }
-
-    return 0;
-}   //  search_offset
-
+//  The entries of the certificate. The serial numbers are compared as numbers: a CA may write one with extra leading octets, also a
+//  negative one (RFC 5280, 4.1.2.2)
 static vector<size_t> find_equal_sn (
         const uint8_t* bufEncoded,
-        size_t lenEncoded,
-        const uint8_t* bufSerialNumber,
-        size_t lenSerialNumber,
+        const size_t lenEncoded,
+        const INTEGER_t& serialNumber,
         const vector<RevokedCertOffset>& revokedCertOffsets
 )
 {
-    vector<size_t> sn_offsets, rv_offsets;
-    lenEncoded -= lenSerialNumber;
-    for (size_t i = 0; i < lenEncoded; i++, bufEncoded++) {
-        if (memcmp(bufEncoded, bufSerialNumber, lenSerialNumber) == 0) {
-            sn_offsets.push_back(i);
+    vector<size_t> rv_offsets;
+    for (const auto& it : revokedCertOffsets) {
+        const uint8_t* buf = bufEncoded + it.offsetSn;
+        const size_t len = lenEncoded - it.offsetSn;
+        uint32_t tag = 0;
+        size_t hlen = 0, vlen = 0;
+        if (!Util::decodeAsn1Header(buf, len, tag, hlen, vlen) || (tag != 0x02) || (hlen + vlen > len)) continue;
+
+        buf += hlen;
+        while ((vlen > 1) && (((buf[0] == 0x00) && (buf[1] < 0x80)) || ((buf[0] == 0xff) && (buf[1] >= 0x80)))) {
+            buf++;
+            vlen--;
+        }
+        if ((vlen == (size_t)serialNumber.size) && (memcmp(buf, serialNumber.buf, vlen) == 0)) {
+            rv_offsets.push_back(it.offset);
         }
     }
-
-    for (const auto& it_sn : sn_offsets) {
-        const size_t offset = search_offset(revokedCertOffsets, it_sn);
-        if (offset > 0) {
-            rv_offsets.push_back(offset);
-        }
-    }
-
     return rv_offsets;
 }   //  find_equal_sn
 
@@ -233,13 +210,16 @@ CrlItem::CrlItem (
     , m_Encoded(nullptr)
     , m_TbsCrl(nullptr)
     , m_CrlId(nullptr)
+    , m_Fingerprint(nullptr)
     , m_Issuer(nullptr)
+    , m_SignHashAlgo(HASH_ALG_UNDEFINED)
     , m_ThisUpdate(0)
     , m_NextUpdate(0)
     , m_ExpiredCertsOnCrl(0)
     , m_AuthorityKeyId(nullptr)
     , m_CrlNumber(nullptr)
     , m_DeltaCrl(nullptr)
+    , m_UnknownCriticalExtension(false)
     , m_StatusSign(Cert::VerifyStatus::UNDEFINED)
     , m_VerifyError(RET_OK)
     , m_CrlIdentifier(nullptr)
@@ -252,6 +232,7 @@ CrlItem::~CrlItem (void)
     ba_free((ByteArray*)m_Encoded);
     asn_free(get_TBSCertListAlt_desc(), (TBSCertListAlt_t*)m_TbsCrl);
     ba_free((ByteArray*)m_CrlId);
+    ba_free((ByteArray*)m_Fingerprint);
     ba_free((ByteArray*)m_Issuer);
     m_ThisUpdate = 0;
     m_NextUpdate = 0;
@@ -337,10 +318,7 @@ int CrlItem::verify (
     if (!cerCrlSigner) return RET_OK;
     const std::string issuerKey((const char*)ba_get_buf_const(cerCrlSigner->getSpki()),
                                ba_get_len(cerCrlSigner->getSpki()));
-    if (!force && m_VerifyIssuer == issuerKey &&
-            m_StatusSign.load() > Cert::VerifyStatus::INDETERMINATE) {
-        return m_VerifyError;
-    }
+    if (!force && (m_VerifyIssuer == issuerKey)) return m_VerifyError;
     Cert::VerifyStatus status = Cert::VerifyStatus::FAILED;
 
     int ret = RET_OK;
@@ -394,7 +372,10 @@ int CrlItem::verify (
 cleanup:
     m_VerifyIssuer = issuerKey;
     m_VerifyError = ret;
-    m_StatusSign.store(status);
+    //  Verified once, it stays so: the next certificate that is tried may only pretend to be the signer
+    if (m_StatusSign.load() != Cert::VerifyStatus::VALID) {
+        m_StatusSign.store(status);
+    }
     asn_free(get_X509Tbs_desc(), x509_tbs);
     return ret;
 }
@@ -436,6 +417,9 @@ bool CrlItem::coversCert (
 ) const
 {
     if (!cerSubject) return false;
+    //  RFC 5280, 5.2: "the application MUST NOT use that CRL to determine the status of certificates". The entries are not
+    //  looked through for their critical extensions: a CRL may have hundreds of thousands of them
+    if (m_UnknownCriticalExtension) return false;
     if (!m_Idp.present) return true;    //  A complete CRL of the issuer
 
     if (m_Idp.indirectCrl || m_Idp.onlySomeReasons || m_Idp.onlyContainsAttributeCerts) return false;
@@ -445,16 +429,17 @@ bool CrlItem::coversCert (
     if (m_Idp.onlyContainsCaCerts && !is_ca) return false;
 
     if (m_Idp.nameRelativeToCrlIssuer) return false;
-    if (m_Idp.uris.empty()) return true;    //  No distributionPoint: the segment is only by the kind
+    if (!m_Idp.hasDistributionPoint) return true;   //  The segment is only by the kind
 
-    //  One of the distribution points of the certificate is the one of this CRL
-    const vector<string>& cert_uris = (m_Type == Type::DELTA) ? cerSubject->getUris().deltaCrl : cerSubject->getUris().fullCrl;
-    for (const auto& it_crl : m_Idp.uris) {
-        for (const auto& it_cert : cert_uris) {
-            if (it_crl == it_cert) return true;
-        }
-    }
-    return false;
+    //  One of the distribution points of the certificate is the one of this CRL. A point named another way than by a URI
+    //  is not compared: it is not known that the certificate belongs to its segment
+    //  A delta CRL has the point of the full one (RFC 5280, 5.2.4); some CAs write its own address (freshestCRL) there
+    const auto is_of_cert = [this](const vector<string>& uris) {
+        return std::any_of(uris.begin(), uris.end(), [this](const string& it) {
+            return (std::find(m_Idp.uris.begin(), m_Idp.uris.end(), it) != m_Idp.uris.end());
+        });
+    };
+    return is_of_cert(cerSubject->getUris().fullCrl) || ((m_Type == Type::DELTA) && is_of_cert(cerSubject->getUris().deltaCrl));
 }
 
 //  IssuingDistributionPoint ::= SEQUENCE {
@@ -485,6 +470,7 @@ static int parse_idp (
         case 0xA0: {
             DistributionPointName_t* dp_name = (DistributionPointName_t*)asn_decode_with_alloc(get_DistributionPointName_desc(), value, vlen);
             if (!dp_name) return RET_UAPKI_INVALID_STRUCT;
+            idp.hasDistributionPoint = true;
             if (dp_name->present == DistributionPointName_PR_fullName) {
                 for (int i = 0; i < dp_name->choice.fullName.list.count; i++) {
                     const GeneralName_t* general_name = dp_name->choice.fullName.list.array[i];
@@ -565,24 +551,14 @@ int CrlItem::revokedCerts (
     if (!cerSubject) return RET_UAPKI_INVALID_PARAMETER;
 
     int ret = RET_OK;
-    SmartBA sba_snencoded;
-    vector<size_t> offsets;
-
-    DEBUG_OUTCON(printf("CrlItem::revokedCerts() cerSubject->baSerialNumber, hex: "); ba_print(stdout, cerSubject->getSerialNumber()));
-    DO(Util::encodeInteger(cerSubject->getSerialNumber(), &sba_snencoded));
-
     if (m_RevokedCertOffsets.empty()) return RET_OK;
-    //  A serial number longer than the whole list is not in it
-    if (sba_snencoded.size() > (size_t)m_TbsCrl->revokedCertificates.size) return RET_OK;
 
-    offsets = find_equal_sn(
+    const vector<size_t> offsets = find_equal_sn(
         m_TbsCrl->revokedCertificates.buf,
         (size_t)m_TbsCrl->revokedCertificates.size,
-        sba_snencoded.buf(),
-        sba_snencoded.size(),
+        cerSubject->getCert()->tbsCertificate.serialNumber,
         m_RevokedCertOffsets
     );
-
     for (const auto& it : offsets) {
         DO(add_revokedcert(
             m_TbsCrl->revokedCertificates.buf,
@@ -649,7 +625,7 @@ const RevokedCertItem* findNearBefore (
     if (!revokedItems.empty()) {
         //  Search first near
         for (auto& it : revokedItems) {
-            if (validateTime > it->getDate()) {
+            if (validateTime >= it->revocationDate) {
                 rv_item = it;
                 break;
             }
@@ -657,11 +633,12 @@ const RevokedCertItem* findNearBefore (
 
         //  Search nearest
         if (rv_item) {
-            uint64_t near_date = rv_item->getDate();
+            uint64_t near_date = rv_item->revocationDate;
             for (auto& it : revokedItems) {
                 if (it != rv_item) {
-                    const uint64_t cur_date = it->getDate();
-                    if ((validateTime > cur_date) && (cur_date > near_date)) {
+                    const uint64_t cur_date = it->revocationDate;
+                    //  Of the same date - the later one: the entries of the delta CRL follow the ones of the full CRL
+                    if ((validateTime >= cur_date) && (cur_date >= near_date)) {
                         near_date = cur_date;
                         rv_item = it;
                     }
@@ -670,6 +647,17 @@ const RevokedCertItem* findNearBefore (
         }
     }
     return rv_item;
+}
+
+vector<const RevokedCertItem*> entriesInForce (
+        const vector<const RevokedCertItem*>& revokedItems
+)
+{
+    if (revokedItems.empty() || (revokedItems.back()->crlReason != UapkiNS::CrlReason::REMOVE_FROM_CRL)) return revokedItems;
+
+    vector<const RevokedCertItem*> rv_items;
+    std::copy_if(revokedItems.begin(), revokedItems.end(), std::back_inserter(rv_items), [](const RevokedCertItem* it) { return it->isFinal(); });
+    return rv_items;
 }
 
 bool findRevokedCert (
@@ -684,24 +672,16 @@ bool findRevokedCert (
         status = UapkiNS::CertStatus::GOOD;
     }
     else {
-        const RevokedCertItem* revcert_before = findNearBefore(revokedItems, validateTime);
+        const RevokedCertItem* revcert_before = findNearBefore(entriesInForce(revokedItems), validateTime);
         if (revcert_before) {
             DEBUG_OUTCON(printf("revocationDate: %lld  crlReason: %i  invalidityDate: %lld\n",
                 revcert_before->revocationDate, revcert_before->crlReason, revcert_before->invalidityDate));
-            //  RFC 5280: a certificate listed in a CRL is revoked, the reason code is optional;
-            //  removeFromCRL (delta CRL) takes it off the list
-            switch (revcert_before->crlReason) {
-            case UapkiNS::CrlReason::REMOVE_FROM_CRL:
-                status = UapkiNS::CertStatus::GOOD;
-                break;
-            default:
-                status = UapkiNS::CertStatus::REVOKED;
-                revokedCertItem.revocationDate = revcert_before->revocationDate;
-                revokedCertItem.crlReason = (revcert_before->crlReason == UapkiNS::CrlReason::UNDEFINED)
-                    ? UapkiNS::CrlReason::UNSPECIFIED : revcert_before->crlReason;
-                revokedCertItem.invalidityDate = revcert_before->invalidityDate;
-                break;
-            }
+            //  RFC 5280: a certificate listed in a CRL is revoked, the reason code is optional
+            status = UapkiNS::CertStatus::REVOKED;
+            revokedCertItem.revocationDate = revcert_before->revocationDate;
+            revokedCertItem.crlReason = (revcert_before->crlReason == UapkiNS::CrlReason::UNDEFINED)
+                ? UapkiNS::CrlReason::UNSPECIFIED : revcert_before->crlReason;
+            revokedCertItem.invalidityDate = revcert_before->invalidityDate;
             rv_isfound = true;
         }
         else {
@@ -782,7 +762,7 @@ int parseCrl (
     Extensions_t* extns = nullptr;
     unsigned long version = 0;
     SmartBA sba_authoritykeyid;
-    SmartBA sba_crlid;
+    SmartBA sba_crlid, sba_fingerprint;
     SmartBA sba_crlident;
     SmartBA sba_crlnumber;
     SmartBA sba_deltacrl;
@@ -791,6 +771,7 @@ int parseCrl (
     Type crl_type = Type::UNDEFINED;
     uint64_t this_update = 0, next_update = 0, expired_certs_oncrl = 0;
     vector<RevokedCertOffset> revcert_offsets;
+    UapkiNS::AlgorithmIdentifier sign_algo;
     CrlItem::Uris uris;
     CrlItem::IssuingDistributionPoint idp;
 
@@ -879,15 +860,18 @@ int parseCrl (
     }
     ret = RET_OK;
 
+    DO(Util::algorithmIdentifierFromAsn1(tbs->signature, sign_algo));
+    DO(::hash(HASH_ALG_SHA256, baEncoded, &sba_fingerprint));
     crl_item = new CrlItem(crl_type);
     if (crl_item) {
         crl_item->m_Encoded = baEncoded;
         crl_item->m_Version = (uint32_t)version;
         crl_item->m_TbsCrl = tbs;
         crl_item->m_CrlId = sba_crlid.pop();
+        crl_item->m_Fingerprint = sba_fingerprint.pop();
         crl_item->m_Issuer = sba_issuer.pop();
         crl_item->m_ThisUpdate = this_update;
-        (void)Util::oidFromAsn1(&tbs->signature.algorithm, crl_item->m_SignAlgo);
+        crl_item->m_SignHashAlgo = Verify::signatureHashAlgo(sign_algo.algorithm.c_str(), sign_algo.baParameters);
         crl_item->m_NextUpdate = next_update;
         crl_item->m_ExpiredCertsOnCrl = expired_certs_oncrl;
         crl_item->m_RevokedCertOffsets = revcert_offsets;
@@ -897,6 +881,10 @@ int parseCrl (
         crl_item->m_CrlIdentifier = sba_crlident.pop();
         crl_item->m_Uris = uris;
         crl_item->m_Idp = idp;
+        crl_item->m_UnknownCriticalExtension = Util::hasUnknownCriticalExtension(extns, {
+            OID_X509v3_AuthorityKeyIdentifier, OID_X509v3_CRLNumber, OID_X509v3_DeltaCRLIndicator,
+            OID_X509v3_CRLIssuingDistributionPoint, OID_X509v3_FreshestCRL, OID_X509v3_ExpiredCertsOnCRL
+        });
 
         tbs = nullptr;
 

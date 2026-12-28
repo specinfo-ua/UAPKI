@@ -21,6 +21,7 @@
 #define JITTERENTROPY_SHA3_H
 
 #include "jitterentropy-internal.h"
+#include "sha3-internal.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -33,12 +34,11 @@ extern "C"
 #define JENT_SHA3_MAX_SIZE_BLOCK	JENT_SHA3_256_SIZE_BLOCK
 
 /*
- * UAPKI: the SHA-3 of the uapkic library is used (sha3.h) instead of a second implementation of it; the context
- * holds the context of that implementation. It is allocated by the first update and released by the final
- * operation, which also leaves the context ready for the next message, as the original does.
+ * UAPKI: the SHA-3 of the uapkic library is used (sha3-internal.h) instead of a second implementation of it.
+ * The context is in the memory of the caller, as in the original: nothing can fail while the noise is hashed.
  */
 struct jent_sha_ctx {
-	void *impl;
+	struct Sha3Ctx_st impl;
 };
 
 #define JENT_SHA_MAX_CTX_SIZE	(sizeof(struct jent_sha_ctx))

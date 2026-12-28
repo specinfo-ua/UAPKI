@@ -54,9 +54,6 @@ int uapki_generate_certbundle (Context& context, JSON_Object* joParams, JSON_Obj
 
     DO(sdata_builder.init());
 
-    //  =version=
-    DO(sdata_builder.setVersion(1));
-
     //  =digestAlgorithms=
     //  Cert-bundle must be not contain
 

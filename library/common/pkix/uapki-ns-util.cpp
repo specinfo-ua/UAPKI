@@ -34,6 +34,7 @@
 #include "oid-utils.h"
 #include "time-util.h"
 #include "uapki-errors.h"
+#include <algorithm>
 
 
 using namespace std;
@@ -369,6 +370,24 @@ const Extension_t* Util::extensionFromExtensions (
     return nullptr;
 }
 
+bool Util::hasUnknownCriticalExtension (
+        const Extensions_t* extns,
+        const vector<const char*>& knownExtensions
+)
+{
+    for (int i = 0; extns && (i < extns->list.count); i++) {
+        const Extension_t* extn = extns->list.array[i];
+        if (!extn->critical || !*extn->critical) continue;
+
+        const auto is_same = [extn](const char* oid) { return OID_is_equal_oid(&extn->extnID, oid); };
+        if (std::none_of(knownExtensions.begin(), knownExtensions.end(), is_same)) return true;
+        for (int j = 0; j < extns->list.count; j++) {
+            if ((j != i) && equalValuePrimitiveType(extn->extnID, extns->list.array[j]->extnID)) return true;
+        }
+    }
+    return false;
+}
+
 int Util::extnValueFromExtensions (
         const Extensions_t* extns,
         const char* extnId,
@@ -388,7 +407,7 @@ int Util::extnValueFromExtensions (
     if (critical) {
         *critical = false;
         if (extn->critical) {
-            *critical = (extn->critical != 0);
+            *critical = (*extn->critical != 0);
         }
     }
 
@@ -518,10 +537,24 @@ int Util::genTimeFromAsn1 (
         uint64_t& msTime
 )
 {
-    if (!genTime) return RET_UAPKI_INVALID_PARAMETER;
+    if (!genTime || !genTime->buf) return RET_UAPKI_INVALID_PARAMETER;
 
-    msTime = asn_GT2time(genTime, nullptr);
-    return RET_OK;
+    //  YYYYMMDDhhmmss[.s...]Z: any number of digits after the second (RFC 3161, 2.4.2), three of them are milliseconds
+    static const int MAX_SIZE = 19;
+    uint8_t buf[MAX_SIZE];
+    GeneralizedTime_t gen_time = *genTime;
+    if (gen_time.size > MAX_SIZE) {
+        for (int i = MAX_SIZE - 1; i < genTime->size - 1; i++) {
+            if ((genTime->buf[i] < '0') || (genTime->buf[i] > '9')) return RET_UAPKI_INVALID_STRUCT;
+        }
+        memcpy(buf, genTime->buf, MAX_SIZE - 1);
+        buf[MAX_SIZE - 1] = genTime->buf[genTime->size - 1];
+        gen_time.buf = buf;
+        gen_time.size = MAX_SIZE;
+    }
+
+    msTime = asn_GT2time(&gen_time, nullptr);
+    return (msTime > 0) ? RET_OK : RET_UAPKI_INVALID_STRUCT;
 }
 
 int Util::pkixTimeFromAsn1 (
@@ -698,7 +731,9 @@ bool Util::decodeAsn1Header (
         vlen = v;
     }
     else {
-        const size_t size = v & 0x07;
+        //  The indefinite length (0x80, BER) is not decoded here: see Der::childrenBer()
+        const size_t size = v & 0x7F;
+        if ((size == 0) || (size > sizeof(size_t))) return false;
         hlen += size;
         if (lenEncoded < size + 2) return false;
         for (size_t i = 2; i < hlen; i++) {
@@ -708,6 +743,70 @@ bool Util::decodeAsn1Header (
         }
     }
     return true;
+}
+
+//  A string goes to the JSON, which has only UTF-8: another octet (of a wrong certificate, of TeletexString) is shown as "?"
+static void replace_invalid_utf8 (
+        string& text
+)
+{
+    for (size_t i = 0; i < text.size(); ) {
+        const uint8_t c = (uint8_t)text[i];
+        const size_t cnt = (c < 0x80) ? 0 : ((c >= 0xC2) && (c <= 0xDF)) ? 1 : ((c & 0xF0) == 0xE0) ? 2 : ((c >= 0xF0) && (c <= 0xF4)) ? 3 : 4;
+        bool ok = (cnt < 4) && (i + cnt < text.size());
+        for (size_t j = 1; ok && (j <= cnt); j++) {
+            ok = (((uint8_t)text[i + j] & 0xC0) == 0x80);
+        }
+        //  Overlong forms, surrogates, above U+10FFFF
+        const uint8_t next = (ok && (cnt > 1)) ? (uint8_t)text[i + 1] : 0;
+        ok &= !((c == 0xE0) && (next < 0xA0)) && !((c == 0xED) && (next > 0x9F)) && !((c == 0xF0) && (next < 0x90)) && !((c == 0xF4) && (next > 0x8F));
+        if (!ok) text[i] = '?';
+        i += ok ? (cnt + 1) : 1;
+    }
+}
+
+//  UniversalString and BMPString: 4 and 2 octets of a character, the most significant is the first; a surrogate pair is not
+//  a character of BMPString (ITU-T X.690, 8.23)
+static int decode_wide_string (
+        const uint8_t* buf,
+        const size_t len,
+        const size_t width,
+        string& sValue
+)
+{
+    uint32_t tag = 0;
+    size_t hlen = 0, vlen = 0;
+    if (!Util::decodeAsn1Header(buf, len, tag, hlen, vlen) || (hlen + vlen > len) || ((vlen % width) != 0)) return RET_UAPKI_INVALID_STRUCT;
+
+    sValue.clear();
+    for (size_t i = hlen; i < hlen + vlen; i += width) {
+        uint32_t code = 0;
+        for (size_t j = 0; j < width; j++) {
+            code = (code << 8) | buf[i + j];
+        }
+        if ((code > 0x10FFFF) || ((code >= 0xD800) && (code <= 0xDFFF))) {
+            sValue += "?";
+        }
+        else if (code < 0x80) {
+            sValue += (char)code;
+        }
+        else if (code < 0x800) {
+            sValue += (char)(0xC0 | (code >> 6));
+            sValue += (char)(0x80 | (code & 0x3F));
+        }
+        else if (code < 0x10000) {
+            sValue += (char)(0xE0 | (code >> 12));
+            sValue += (char)(0x80 | ((code >> 6) & 0x3F));
+            sValue += (char)(0x80 | (code & 0x3F));
+        }
+        else {
+            sValue += (char)(0xF0 | (code >> 18));
+            sValue += (char)(0x80 | ((code >> 12) & 0x3F));
+            sValue += (char)(0x80 | ((code >> 6) & 0x3F));
+            sValue += (char)(0x80 | (code & 0x3F));
+        }
+    }
+    return RET_OK;
 }
 
 int Util::decodeAnyString (
@@ -725,11 +824,21 @@ int Util::decodeAnyString (
 
     switch (buf[0]) {
     case 0x0C: desc = get_UTF8String_desc();      break;
+    case 0x12: desc = get_NumericString_desc();   break;
     case 0x13: desc = get_PrintableString_desc(); break;
     case 0x14: desc = get_TeletexString_desc();   break;
     case 0x16: desc = get_IA5String_desc();       break;
-    default:
-        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    case 0x1C:
+    case 0x1E:
+        //  UniversalString, BMPString: DirectoryString of a name may be any of them (RFC 5280, 4.1.2.4)
+        return decode_wide_string(buf, len, (buf[0] == 0x1C) ? 4 : 2, sValue);
+    default: {
+        //  Another type of an attribute of a name: its encoding is shown
+        SmartBA sba_encoded;
+        if (!sba_encoded.set(ba_alloc_from_uint8(buf, len))) return RET_UAPKI_GENERAL_ERROR;
+        sValue = "#" + baToHex(sba_encoded.get());
+        return RET_OK;
+    }
     }
 
     octet_str = (OCTET_STRING_t*)asn_decode_with_alloc(desc, buf, len);
@@ -738,6 +847,7 @@ int Util::decodeAnyString (
     }
 
     DO(Util::pbufToStr(octet_str->buf, (size_t)octet_str->size, sValue));
+    replace_invalid_utf8(sValue);
 
 cleanup:
     asn_free(get_OCTET_STRING_desc(), octet_str);

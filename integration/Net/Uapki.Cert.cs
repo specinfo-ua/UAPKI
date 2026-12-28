@@ -129,7 +129,8 @@ public partial class Uapki
         public string PublicKey => Hex.ToHexString(PublicKeyRaw);
 
         [JsonIgnore]
-        public KeyAlgo Algorithm => AlgorithmRaw.ToKeyAlgo();
+        //  The identifier of a key of SM2 is that of ECDSA, only the curve tells them apart
+        public KeyAlgo Algorithm => ParametersRaw?.DerToKeyParameter(KeyAlgo.Ecdsa) == KeyParameter.Sm2 ? KeyAlgo.Sm2 : AlgorithmRaw.ToKeyAlgo();
 
         [JsonIgnore]
         public KeyParameter? Parameters
@@ -140,7 +141,7 @@ public partial class Uapki
                 {
                     try { return ParametersRaw!.DerToKeyParameter(KeyAlgo.Dstu4145); } catch { return null; }
                 }
-                else if (Algorithm == KeyAlgo.Ecdsa)
+                else if (Algorithm == KeyAlgo.Ecdsa || Algorithm == KeyAlgo.Sm2)
                 {
                     try { return ParametersRaw!.DerToKeyParameter(KeyAlgo.Ecdsa); } catch { return null; }
                 }
@@ -181,8 +182,8 @@ public partial class Uapki
         {
             get
             {
-                if (Algorithm == KeyAlgo.Dstu4145) return PublicKeyRaw.Length * 8;
-                else if (Algorithm == KeyAlgo.Ecdsa)
+                if (Algorithm == KeyAlgo.Unsupported) return 0;
+                else if (Algorithm == KeyAlgo.Ecdsa || Algorithm == KeyAlgo.Sm2)
                 {
                     if (PublicKeyRaw.Length == 0)
                         return 0;
@@ -202,7 +203,7 @@ public partial class Uapki
 
                     return (PublicKeyRaw[offset] == 0 ? length - 1 : length) * 8;
                 }
-                return 0;
+                return PublicKeyRaw.Length * 8;
             }
         }
     }
@@ -390,7 +391,7 @@ public partial class Uapki
                                     if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.1.1") DRFO = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.2.1") EDRPOU = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.3.1") NBU = attrib.Value;
-                                    else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.4.1") SPMF = attrib.Value;
+                                    else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.4.1") SPFM = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.5.1") ORG = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.6.1") UNIT = attrib.Value;
                                     else if (attrib.Type == "1.2.804.2.1.1.1.11.1.4.7.1") USER = attrib.Value;
@@ -464,8 +465,6 @@ public partial class Uapki
         [JsonIgnore]
         public List<string>? OtherEkus { get; private set; }
         [JsonIgnore]
-        public List<string>? OtherStatetments { get; private set; }
-        [JsonIgnore]
         public List<string>? CertificatePolicies { get; private set; }
         [JsonIgnore]
         public List<string>? CRLDistributionPoints { get; private set; }
@@ -485,21 +484,15 @@ public partial class Uapki
         public string? EDDR { get; private set; }
         [JsonIgnore]
         public string? NBU { get; private set; }
+        /// <summary>The code of a subject of primary financial monitoring (СПФМ)</summary>
         [JsonIgnore]
-        public string? SPMF { get; private set; }
+        public string? SPFM { get; private set; }
         [JsonIgnore]
         public string? ORG { get; private set; }
         [JsonIgnore]
         public string? UNIT { get; private set; }
         [JsonIgnore]
         public string? USER { get; private set; }
-    }
-
-    public class CertInfoResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public Certificate? Result { get; init; }
     }
 
     /// <summary>
@@ -510,31 +503,30 @@ public partial class Uapki
     {
         CheckInit();
 
-        string cert_info_cmd = Request("CERT_INFO", p => p.WriteBase64String("bytes", cert));
-
-        var ret = JsonSerializer.Deserialize(Process(cert_info_cmd), jsonCtx.CertInfoResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result ?? throw new UapkiException(0x1005);
+        return Call(Request("CERT_INFO", p => p.WriteBase64String("bytes", cert)), jsonCtx.Certificate);
     }
 
     public Certificate GetCertInfo(string certId)
     {
         CheckInit();
 
-        string cert_info_cmd = Request("CERT_INFO", p => p.WriteString("certId", certId));
-
-        var ret = JsonSerializer.Deserialize(Process(cert_info_cmd), jsonCtx.CertInfoResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x1005);
-
-        var cert = ret.Result;
+        var cert = Call(Request("CERT_INFO", p => p.WriteString("certId", certId)), jsonCtx.Certificate);
         cert.Id = certId;
         return cert;
+    }
+
+    /// <summary>What the library knows about the revocation status of a certificate</summary>
+    public class CertStatusInfo
+    {
+        /// <summary>"GOOD", "REVOKED", "UNKNOWN" or "UNDEFINED"</summary>
+        public string Status { get; init; } = string.Empty;
+
+        [JsonPropertyName("validTime")]
+        public string ValidTimeRaw { get; init; } = string.Empty;
+
+        /// <summary>The status is known to be valid until this time</summary>
+        [JsonIgnore]
+        public DateTime ValidTime => ConvertUtcTimeToDateTime(ValidTimeRaw);
     }
 
     public class CertificateShortInfo
@@ -565,6 +557,13 @@ public partial class Uapki
         public bool? IsOcsp { get; init; }
         [JsonPropertyName("isCmp")]
         public bool? IsCmp { get; init; }
+        /// <summary>The library gives ExtendedKeyUsage under the old name too</summary>
+        [JsonInclude, JsonPropertyName("extKeyUsage")]
+        internal List<string>? OldExtKeyUsage { get; init; }
+        [JsonPropertyName("statusByCRL")]
+        public CertStatusInfo? StatusByCrl { get; init; }
+        [JsonPropertyName("statusByOCSP")]
+        public CertStatusInfo? StatusByOcsp { get; init; }
 
         [JsonPropertyName("keyAlgo")]
         public string KeyAlgoRaw { get; init; } = string.Empty;
@@ -576,99 +575,87 @@ public partial class Uapki
         public string KeyAlgoName => KeyAlgo.DisplayName();
     }
 
-    private class CertsList
+    /// <summary>A part of the list of the certificates</summary>
+    public class CertsList
     {
-        [JsonPropertyName("certIds")]
-        public List<string>? CertIds { get; init; }
-        [JsonPropertyName("certInfos")]
+        public List<string> CertIds { get; init; } = new List<string>();
+        /// <summary>null - not asked for</summary>
         public List<CertificateShortInfo>? CertInfos { get; init; }
+        /// <summary>How many certificates match the request</summary>
+        public int Count { get; init; }
+        public int Offset { get; init; }
+        public int PageSize { get; init; }
     }
 
-    private class CertsListResult
+    /// <summary>
+    /// What certificates to list (the method LIST_CERTS); null - the default of the library
+    /// </summary>
+    public class ListCertsParams
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public CertsList? Result { get; init; }
-    }
-
-    private class ListCertsParams
-    {
+        /// <summary>The certificates of the opened key storage, not of the cache</summary>
         public bool? Storage { get; init; }
+        /// <summary>With the information about every certificate, not only the identifiers</summary>
         public bool? ShowCertInfos { get; init; }
+        /// <summary>From this number, the first is 0</summary>
         public int? Offset { get; init; }
+        /// <summary>At most so many; null - all</summary>
         public int? PageSize { get; init; }
+        /// <summary>Only the certificates of the keys with these identifiers</summary>
         public List<string>? SubjectKeyIdentifiers { get; init; }
+        /// <summary>Only the certificates of this public key</summary>
+        public byte[]? PublicKeyBytes { get; init; }
+    }
+
+    public CertsList ListCerts(ListCertsParams parameters)
+    {
+        CheckInit();
+
+        return Call(Request("LIST_CERTS", parameters, jsonCtx.ListCertsParams), jsonCtx.CertsList);
     }
 
     public List<CertificateShortInfo> GetCertsShortInfoList(bool storage = false, int offset = 0, int? pageSize = null, List<string>? keyIds = null)
     {
-        CheckInit();
-
-        var parameters = new ListCertsParams()
+        return ListCerts(new ListCertsParams()
         {
             Storage = storage,
             ShowCertInfos = true,
             Offset = offset,
             PageSize = pageSize,
             SubjectKeyIdentifiers = keyIds
-        };
-
-        string list_certs_cmd = Request("LIST_CERTS", parameters, jsonCtx.ListCertsParams);
-
-        var ret = JsonSerializer.Deserialize(Process(list_certs_cmd), jsonCtx.CertsListResult) ?? throw new UapkiException(0x2001);
-        //  An error is not an empty list: the caller tells "no certificates" from "the list is not given"
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result?.CertInfos is null)
-            return new List<CertificateShortInfo>();
-
-        return ret.Result.CertInfos;
+        }).CertInfos ?? new List<CertificateShortInfo>();
     }
 
     public List<string> GetCerts(bool storage = false, List<string>? keyIds = null)
     {
-        CheckInit();
-
-        var parameters = new ListCertsParams()
-        {
-            Storage = storage,
-            ShowCertInfos = false,
-            SubjectKeyIdentifiers = keyIds
-        };
-
-        string list_certs_cmd = Request("LIST_CERTS", parameters, jsonCtx.ListCertsParams);
-
-        var ret = JsonSerializer.Deserialize(Process(list_certs_cmd), jsonCtx.CertsListResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result?.CertIds is null)
-            return new List<string>();
-
-        return ret.Result.CertIds;
+        return ListCerts(new ListCertsParams() { Storage = storage, SubjectKeyIdentifiers = keyIds }).CertIds;
     }
 
     private class CertRemoveParams
     {
         public string? CertId { get; init; }
+        public byte[]? Bytes { get; init; }
         public bool? Storage { get; init; }
         public bool? Permanent { get; init; }
     }
 
-    public void RemoveCert(string certId, bool storage = false, bool permanent = true)
+    private void RemoveCertRequest(CertRemoveParams parameters)
     {
         CheckInit();
 
-        if (storage)
+        if (parameters.Storage == true)
             CheckStorage(KeyStorageOpenMode.RW);
 
-        var parameters = new CertRemoveParams() { CertId = certId, Storage = storage, Permanent = permanent };
-        string cert_remove_cmd = Request("REMOVE_CERT", parameters, jsonCtx.CertRemoveParams);
+        Call(Request("REMOVE_CERT", parameters, jsonCtx.CertRemoveParams));
+    }
 
-        var ret = JsonSerializer.Deserialize(Process(cert_remove_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+    public void RemoveCert(string certId, bool storage = false, bool permanent = true)
+    {
+        RemoveCertRequest(new CertRemoveParams() { CertId = certId, Storage = storage, Permanent = permanent });
+    }
+
+    public void RemoveCert(byte[] cert, bool storage = false, bool permanent = true)
+    {
+        RemoveCertRequest(new CertRemoveParams() { Bytes = cert, Storage = storage, Permanent = permanent });
     }
 
     public void RemoveCert(Certificate cert, bool storage = false, bool permanent = true)
@@ -676,29 +663,19 @@ public partial class Uapki
         RemoveCert(cert.Id, storage, permanent);
     }
 
-    private class BytesOnly
+    /// <summary>
+    /// Removes the certificates that verified signatures brought into the cache
+    /// </summary>
+    public void RemoveTemporaryCerts()
     {
-        public byte[]? Bytes { get; init; }
-    }
-
-    private class BytesResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public BytesOnly? Result { get; init; }
+        RemoveCertRequest(new CertRemoveParams());
     }
 
     public byte[]? GetCert(string certId)
     {
         CheckInit();
 
-        string get_cert_cmd = Request("GET_CERT", p => p.WriteString("certId", certId));
-
-        var ret = JsonSerializer.Deserialize(Process(get_cert_cmd), jsonCtx.BytesResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result?.Bytes;
+        return CallForBytes(Request("GET_CERT", p => p.WriteString("certId", certId)));
     }
 
     private class CertsAddParams
@@ -711,7 +688,10 @@ public partial class Uapki
 
     public class AddedCert
     {
+        /// <summary>0 - added; otherwise the certificate is not added and has no CertId</summary>
+        public int ErrorCode { get; init; }
         public string CertId { get; init; } = string.Empty;
+        /// <summary>The certificate was not there before</summary>
         public bool IsUnique { get; init; }
     }
 
@@ -720,74 +700,92 @@ public partial class Uapki
         public List<AddedCert>? Added { get; init; }
     }
 
-    private class CertsAddResult
+    private List<AddedCert> AddCertsRequest(CertsAddParams parameters)
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public AddedCerts? Result { get; init; }
+        if (parameters.Storage == true)
+            CheckStorage(KeyStorageOpenMode.RW);
+        else CheckInit();
+
+        return Call(Request("ADD_CERT", parameters, jsonCtx.CertsAddParams), jsonCtx.AddedCerts).Added ?? new List<AddedCert>();
     }
 
+    /// <summary>
+    /// Adds certificates; the result is in their order. A certificate that is not added has an ErrorCode, the others
+    /// are added all the same
+    /// </summary>
     public List<AddedCert> ImportCerts(List<byte[]> certs, bool storage = false, bool permanent = true)
     {
-        if (storage)
-            CheckStorage(KeyStorageOpenMode.RW);
-        else CheckInit();
-
-        var parameters = new CertsAddParams()
-        {
-            Certificates = certs,
-            Permanent = permanent,
-            Storage = storage
-        };
-
-        string cert_add_cmd = Request("ADD_CERT", parameters, jsonCtx.CertsAddParams);
-
-        var ret = JsonSerializer.Deserialize(Process(cert_add_cmd), jsonCtx.CertsAddResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result?.Added is null ? new List<AddedCert>() : ret.Result.Added;
+        return AddCertsRequest(new CertsAddParams() { Certificates = certs, Permanent = permanent, Storage = storage });
     }
 
+    /// <summary>
+    /// Adds one certificate; if it is not added, UapkiException
+    /// </summary>
     public AddedCert? ImportCert(byte[] cert, bool storage = false, bool permanent = true)
     {
-        var addedCerts = ImportCerts(new List<byte[]>() { cert }, storage, permanent);
-        return addedCerts.Count > 0 ? addedCerts[0] : null;
+        var added = ImportCerts(new List<byte[]>() { cert }, storage, permanent).FirstOrDefault();
+        if (added is not null && added.ErrorCode != 0)
+            throw new UapkiException(added.ErrorCode);
+        return added;
     }
 
+    /// <summary>
+    /// Adds the certificates of a bundle (PKCS #7); the result is in their order
+    /// </summary>
+    public List<AddedCert> ImportCertsOfBundle(byte[] bundle, bool storage = false, bool permanent = true)
+    {
+        return AddCertsRequest(new CertsAddParams() { Bundle = bundle, Permanent = permanent, Storage = storage });
+    }
+
+    /// <summary>
+    /// Adds the certificates of a bundle (PKCS #7); the result is how many of them were not there before
+    /// </summary>
     public int ImportCertBundle(byte[] bundle, bool storage = false, bool permanent = true)
     {
-        if (storage)
-            CheckStorage(KeyStorageOpenMode.RW);
-        else CheckInit();
-
-        var parameters = new CertsAddParams()
-        {
-            Bundle = bundle,
-            Permanent = permanent,
-            Storage = storage
-        };
-
-        string cert_add_bundle_cmd = Request("ADD_CERT", parameters, jsonCtx.CertsAddParams);
-
-        var ret = JsonSerializer.Deserialize(Process(cert_add_bundle_cmd), jsonCtx.CertsAddResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result?.Added is null)
-            return 0;
-
-        return ret.Result.Added.Where(r => r.IsUnique).Count();
+        return ImportCertsOfBundle(bundle, storage, permanent).Count(it => it.IsUnique);
     }
 
-    private class CertVerifyParams
+    private class CertsSearchParams
     {
-        public byte[]? Bytes { get; init; }
-        public string? CertId { get; init; }
-        public string? ValidationType { get; init; }
-        public string? ValidateTime { get; init; }
-        //  Sent only when true: the chain must end in a trusted root
-        public bool? CheckTrustedRoot { get; init; }
+        public List<string>? Urls { get; init; }
+        public List<string>? KeyIds { get; init; }
+        public bool? Permanent { get; init; }
+    }
+
+    public class FoundCerts
+    {
+        /// <summary>The certificates of the answer, they are in the certificate cache; empty - not found</summary>
+        public List<AddedCert> Added { get; init; } = new();
+        /// <summary>The server that has the certificate</summary>
+        public string? Url { get; init; }
+        /// <summary>Not found: the servers that did not answer or whose answer cannot be used</summary>
+        public List<string>? NotAnswered { get; init; }
+    }
+
+    /// <summary>
+    /// Finds the certificates of a key on the CMP servers of CAs and adds them to the cache (the method SEARCH_CERTS). All
+    /// the servers are asked at once; if none of them answers, UapkiException (CONNECTION_ERROR)
+    /// </summary>
+    /// <param name="keyIds">Identifiers of one key, from 1 to 4: Key.Id and Key.KeyId2</param>
+    public FoundCerts SearchCerts(List<string> urls, List<string> keyIds, bool permanent = true)
+    {
+        CheckInit();
+
+        return Call(Request("SEARCH_CERTS", new CertsSearchParams() { Urls = urls, KeyIds = keyIds, Permanent = permanent }, jsonCtx.CertsSearchParams), jsonCtx.FoundCerts);
+    }
+
+    /// <summary>
+    /// A bundle (PKCS #7) of certificates and CRLs (the method GENERATE_CERTBUNDLE)
+    /// </summary>
+    public byte[] GenerateCertBundle(IEnumerable<byte[]>? certificates, IEnumerable<byte[]>? crls = null)
+    {
+        CheckInit();
+
+        return CallForBytes(Request("GENERATE_CERTBUNDLE", p =>
+        {
+            WriteBytesArray(p, "certificates", certificates);
+            WriteBytesArray(p, "crls", crls);
+        }));
     }
 
     public class CrlShortInfo
@@ -811,8 +809,21 @@ public partial class Uapki
         public CrlShortInfo? Delta { get; init; }
     }
 
+    /// <summary>The answer of an OCSP responder about a certificate</summary>
     public class ValidateByOcspInfo
     {
+        /// <summary>The request and the response (DER); CERT_STATUS_BY_OCSP only</summary>
+        public byte[]? RequestBytes { get; init; }
+        public byte[]? Bytes { get; init; }
+
+        /// <summary>The certificate is of an OCSP responder with the extension ocsp-no-check: its status is not asked for</summary>
+        public bool OcspNoCheck { get; init; }
+
+        /// <summary>
+        /// Why the status is not asked for: "ocspNoCheck" or "noRevocationAvailable" (the extensions noRevAvail and
+        /// validity-assured-short-term); null - it is asked for
+        /// </summary>
+        public string? RevocationNotChecked { get; init; }
         public string Status { get; init; } = string.Empty;
         public string? RevocationReason { get; init; }
 
@@ -843,7 +854,12 @@ public partial class Uapki
 
         [JsonIgnore]
         public  DateTime? NextUpdate => NextUpdateRaw != null ? ConvertUtcTimeToDateTime(NextUpdateRaw) : null;
+        /// <summary>The certificates of the response / the one that signs it</summary>
         public List<string>? CertIds { get; init; }
+        public string? CertId { get; init; }
+
+        /// <summary>The certificate tells its status itself: the response is signed with its key, the CA does not confirm it; CERT_STATUS_BY_OCSP only</summary>
+        public bool SignedBySubject { get; init; }
     }
 
     public class CertValidation
@@ -864,44 +880,17 @@ public partial class Uapki
         public ValidateByOcspInfo? ValidateByOCSP { get; init; }
     }
 
-    private class CertVerifyResult
+    private class CertVerifyParams
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public CertValidation? Result { get; init; }
+        public byte[]? Bytes { get; init; }
+        public string? CertId { get; init; }
+        public string? ValidationType { get; init; }
+        public string? ValidateTime { get; init; }
+        //  Sent only when true: the chain must end in a trusted root
+        public bool? CheckTrustedRoot { get; init; }
     }
 
-    /// <param name="checkTrustedRoot">the chain of the certificate must end in a trusted root (error CERT_NOT_TRUSTED otherwise)</param>
-    public CertValidation VerifyCert(byte[] cert, bool useOCSP = false, bool useCRL = false, DateTime? validateTime = null, bool checkTrustedRoot = false)
-    {
-        string? validationType = null;
-        if (validateTime != null || useCRL)
-            validationType = "CRL";
-        else if (useOCSP)
-            validationType = "OCSP";
-
-        var parameters = new CertVerifyParams()
-        {
-            Bytes = cert,
-            ValidationType = validationType,
-            ValidateTime = validateTime?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
-            CheckTrustedRoot = checkTrustedRoot ? true : null
-        };
-
-        string verify_cert_cmd = Request("VERIFY_CERT", parameters, jsonCtx.CertVerifyParams);
-
-        var ret = JsonSerializer.Deserialize(Process(verify_cert_cmd), jsonCtx.CertVerifyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
-        return ret.Result;
-    }
-
-    /// <param name="checkTrustedRoot">the chain of the certificate must end in a trusted root (error CERT_NOT_TRUSTED otherwise)</param>
-    public CertValidation VerifyCert(string certId, bool useOCSP = false, bool useCRL = false, DateTime? validateTime = null, bool checkTrustedRoot = false)
+    private CertValidation VerifyCertRequest(byte[]? cert, string? certId, bool useOCSP, bool useCRL, DateTime? validateTime, bool checkTrustedRoot)
     {
         string? validationType = null;
         if (validateTime is not null || useCRL)
@@ -909,49 +898,76 @@ public partial class Uapki
         else if (useOCSP)
             validationType = "OCSP";
 
-        var parameters = new CertVerifyParams()
+        return Call(Request("VERIFY_CERT", new CertVerifyParams()
         {
+            Bytes = cert,
             CertId = certId,
             ValidationType = validationType,
-            ValidateTime = validateTime?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+            ValidateTime = TimeString(validateTime),
             CheckTrustedRoot = checkTrustedRoot ? true : null
-        };
-
-        string verify_cert_cmd = Request("VERIFY_CERT", parameters, jsonCtx.CertVerifyParams);
-
-        var ret = JsonSerializer.Deserialize(Process(verify_cert_cmd), jsonCtx.CertVerifyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
-        return ret.Result;
+        }, jsonCtx.CertVerifyParams), jsonCtx.CertValidation);
     }
 
-    private class GetCertByOcspResult
+    /// <summary>
+    /// Verifies a certificate. If a certificate or a CRL is missing, the exception has it in Details
+    /// </summary>
+    /// <param name="checkTrustedRoot">the chain of the certificate must end in a trusted root (error CERT_NOT_TRUSTED otherwise)</param>
+    public CertValidation VerifyCert(byte[] cert, bool useOCSP = false, bool useCRL = false, DateTime? validateTime = null, bool checkTrustedRoot = false)
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public ValidateByOcspInfo? Result { get; init; }
+        return VerifyCertRequest(cert, null, useOCSP, useCRL, validateTime, checkTrustedRoot);
+    }
+
+    /// <summary>
+    /// Verifies a certificate of the cache. If a certificate or a CRL is missing, the exception has it in Details
+    /// </summary>
+    /// <param name="checkTrustedRoot">the chain of the certificate must end in a trusted root (error CERT_NOT_TRUSTED otherwise)</param>
+    public CertValidation VerifyCert(string certId, bool useOCSP = false, bool useCRL = false, DateTime? validateTime = null, bool checkTrustedRoot = false)
+    {
+        return VerifyCertRequest(null, certId, useOCSP, useCRL, validateTime, checkTrustedRoot);
+    }
+
+    /// <summary>
+    /// The certificate to ask an OCSP responder about: its serial number and its issuer. The issuer is IssuerCertId - a
+    /// certificate of the cache, or IssuerBytes with IssuerKeyHash, or IssuerNameHash with IssuerKeyHash
+    /// </summary>
+    public class OcspRequestParams
+    {
+        /// <summary>The address of the responder; null - the request is not sent, the result has only RequestBytes</summary>
+        public string? Url { get; init; }
+        public string SerialNumber { get; init; } = string.Empty;
+        public string? IssuerCertId { get; init; }
+        /// <summary>The hash algorithm of IssuerNameHash and IssuerKeyHash</summary>
+        public HashAlgo? HashAlgo { get; init; }
+        /// <summary>The name of the issuer (DER)</summary>
+        public byte[]? IssuerBytes { get; init; }
+        /// <summary>Hexadecimal</summary>
+        public string? IssuerNameHash { get; init; }
+        /// <summary>Hexadecimal</summary>
+        public string? IssuerKeyHash { get; init; }
+        /// <summary>The length of the nonce of the request; null or 0 - no nonce</summary>
+        public int? NonceLen { get; init; }
+    }
+
+    /// <summary>
+    /// The status of a certificate by OCSP (the method CERT_STATUS_BY_OCSP)
+    /// </summary>
+    public ValidateByOcspInfo GetCertStatusByOcsp(OcspRequestParams parameters)
+    {
+        return Call(Request("CERT_STATUS_BY_OCSP", p =>
+        {
+            WriteOptional(p, "url", parameters.Url);
+            p.WriteString("serialNumber", parameters.SerialNumber);
+            WriteOptional(p, "issuerCertId", parameters.IssuerCertId);
+            WriteOptional(p, "hashAlgo", parameters.HashAlgo?.Oid());
+            WriteOptional(p, "issuerBytes", parameters.IssuerBytes);
+            WriteOptional(p, "issuerNameHash", parameters.IssuerNameHash);
+            WriteOptional(p, "issuerKeyHash", parameters.IssuerKeyHash);
+            WriteOptional(p, "nonceLen", parameters.NonceLen);
+        }), jsonCtx.ValidateByOcspInfo);
     }
 
     public ValidateByOcspInfo GetCertByOcsp(string url, string issuerCertId, string serialNumber)
     {
-        string get_cert_by_ocsp_cmd = Request("CERT_STATUS_BY_OCSP", p =>
-        {
-            p.WriteString("url", url);
-            p.WriteString("issuerCertId", issuerCertId);
-            p.WriteString("serialNumber", serialNumber);
-        });
-
-        var ret = JsonSerializer.Deserialize(Process(get_cert_by_ocsp_cmd), jsonCtx.GetCertByOcspResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result is null)
-            throw new UapkiException(0x2001);
-
-        return ret.Result;
+        return GetCertStatusByOcsp(new OcspRequestParams() { Url = url, IssuerCertId = issuerCertId, SerialNumber = serialNumber });
     }
 }

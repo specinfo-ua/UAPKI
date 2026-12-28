@@ -48,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class UapkiModifyCmsTest {
     private static final byte[] DATA = "The quick brown fox jumps over the lazy dog".getBytes(StandardCharsets.US_ASCII);
-    private static final String CA_CERT = "diia-CA-05E19E2CD92EA2990100000001000000E1000000.cer";
 
     private static TestEnv env;
     private static Uapki uapki;
@@ -60,10 +59,8 @@ class UapkiModifyCmsTest {
         env = TestEnv.create("modifycms");
         uapki = new Uapki();
         uapki.init(env.config(env.certDir("certs"), true));
-        uapki.openKeyStorage(env.storageCopy("storage"), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO);
-        uapki.selectKey(uapki.getOpenedKeyStorage().storage().keys().get(0));
-        List<byte[]> signatures = uapki.sign(List.of(DATA, DATA), SignAlgo.DSTU4145_GOST34311, SignatureFormat.CADES_BES,
-                false, true, true);
+        env.selectKey(uapki, "dstu4145-m257");
+        List<byte[]> signatures = uapki.sign(List.of(DATA, DATA), SignAlgo.DSTU4145_GOST34311, SignatureFormat.CADES_BES, false);
         cms = signatures.get(0);
         cms2 = signatures.get(1);
     }
@@ -124,7 +121,7 @@ class UapkiModifyCmsTest {
         assertEquals(1, r.signatureInfos().size());
 
         //  add the content and the CA certificate
-        byte[] caCert = env.testCert(CA_CERT);
+        byte[] caCert = env.cert("ca-dstu");
         ModifyCmsResult added = uapki.modifyCms(stripped,
                 new AddSignature().setContent(DATA).setCertificates(List.of(caCert)));
         assertNotNull(added.bytes());
@@ -180,7 +177,7 @@ class UapkiModifyCmsTest {
 
     @Test
     void legacyOverload() throws Exception {
-        byte[] caCert = env.testCert(CA_CERT);
+        byte[] caCert = env.cert("ca-dstu");
         ModifyCmsResult r = uapki.modifyCms(cms, cms2, List.of(caCert), true, true, false, false);
         assertNotNull(r.bytes(), "the signature and the certificate are added");
         assertArrayEquals(DATA, r.content().bytes(), "returnContent (of the input)");

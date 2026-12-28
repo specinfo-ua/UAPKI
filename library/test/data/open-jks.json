@@ -18,11 +18,11 @@
           ]
         },
         "certCache": {
-          "path": "certs/", // full path
+          "path": "",
           "trustedCerts": []
         },
         "crlCache": {
-          "path": "crls/" // full path
+          "path": ""
         },
         "offline": true
       }
@@ -46,7 +46,7 @@
       "method": "CLOSE"
     },
     {
-      "comment": "Негативний тест: невірний пароль має давати INVALID_PASSWORD (вмикати вручну - тест-раннер реєструє будь-яку помилку як збій)",
+      "comment": "Невірний пароль",
       "method": "OPEN",
       "parameters": {
         "provider": "PKCS12",
@@ -54,7 +54,7 @@
         "password": "wrongpassword",
         "mode": "RO"
       },
-      "skip": true
+      "expectedError": "INVALID_PASSWORD"
     },
     {
       "method": "DEINIT"

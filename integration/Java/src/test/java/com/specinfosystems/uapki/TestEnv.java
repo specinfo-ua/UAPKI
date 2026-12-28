@@ -27,66 +27,90 @@
 
 package com.specinfosystems.uapki;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Test environment: UAPKI_CM_PROVIDERS (directory with cm-pkcs12), UAPKI_TEST_DATA (library/test/data).
+ * Test environment: UAPKI_TEST_DATA (library/test/data). The keys, certificates and CRLs are of the test CA
+ * (library/test/pki/README.md), named as in its index.json.
  * The native uapki library is found by JNA (jna.library.path, PATH, LD_LIBRARY_PATH).
- * The test data is never modified: certificates and key storages are copied into a temporary directory.
+ * The test data is never modified: the caches of the library work on copies in a temporary directory.
  */
 final class TestEnv {
     static final String P12_PASSWORD = "testpassword";
 
-    final String providersDir;
     final Path testData;
+    final Path pki;
     final Path work;
     final String crlDir;
+    private final Map<String, JsonObject> certificates = new HashMap<>();
 
-    private TestEnv(String providersDir, Path testData, Path work) throws IOException {
-        this.providersDir = providersDir;
+    private TestEnv(Path testData, Path work) throws IOException {
         this.testData = testData;
+        this.pki = testData.resolve("pki");
         this.work = work;
-        this.crlDir = dir("crls");
+        this.crlDir = copy("crls", "crls");
+        JsonObject index = JsonParser.parseString(Files.readString(pki.resolve("index.json"))).getAsJsonObject();
+        for (JsonElement it : index.getAsJsonArray("certificates"))
+            certificates.put(it.getAsJsonObject().get("name").getAsString(), it.getAsJsonObject());
     }
 
     /**
-     * Skips the test (assumption) if the environment variables are not set
+     * Skips the test (assumption) if the environment variable is not set
      */
     static TestEnv create(String name) throws IOException {
-        String providers = System.getenv("UAPKI_CM_PROVIDERS");
         String data = System.getenv("UAPKI_TEST_DATA");
-        assumeTrue(providers != null && !providers.isEmpty(), "UAPKI_CM_PROVIDERS is not set");
         assumeTrue(data != null && !data.isEmpty(), "UAPKI_TEST_DATA is not set");
-        if (!providers.endsWith("/") && !providers.endsWith("\\"))
-            providers += File.separator;     //  the library appends the platform file name to dir
-        return new TestEnv(providers, Path.of(data), Files.createTempDirectory("uapki-java-" + name + "-"));
+        StrictJson.use();
+        return new TestEnv(Path.of(data), Files.createTempDirectory("uapki-java-" + name + "-"));
     }
 
-    byte[] p12() throws IOException {
-        return Files.readAllBytes(testData.resolve("test-diia.p12"));
+    String keyFile(String name) {
+        return pki.resolve(certificates.get(name).get("key").getAsString()).toString();
     }
 
-    byte[] testCert(String fileName) throws IOException {
-        return Files.readAllBytes(testData.resolve("certs").resolve(fileName));
+    byte[] cert(String name) throws IOException {
+        return Files.readAllBytes(pki.resolve(certificates.get(name).get("cert").getAsString()));
+    }
+
+    String certId(String name) {
+        return certificates.get(name).get("certId").getAsString();
+    }
+
+    byte[] signature(String file) throws IOException {
+        return Files.readAllBytes(pki.resolve("signatures").resolve(file));
     }
 
     /**
-     * Copies test-diia.p12 into the work directory
+     * The sample signatures with their expected status
      */
-    String storageCopy(String name) throws IOException {
-        Path storage = work.resolve(name + ".p12");
-        Files.write(storage, p12());
-        return storage.toString();
+    JsonArray signatures() throws IOException {
+        return JsonParser.parseString(Files.readString(pki.resolve("signatures/index.json"))).getAsJsonArray();
+    }
+
+    /**
+     * Opens the storage of the key and selects the key
+     */
+    void selectKey(Uapki uapki, String name) {
+        uapki.openKeyStorage(keyFile(name), P12_PASSWORD, KeyStorageOpenMode.RO);
+        uapki.selectKey(uapki.getOpenedKeyStorage().storage().keys().get(0));
     }
 
     String dir(String name) throws IOException {
@@ -95,16 +119,29 @@ final class TestEnv {
         return path + File.separator;
     }
 
-    /**
-     * The certificate cache renames files, so every instance gets its own copy
-     */
-    String certDir(String name) throws IOException {
+    private String copy(String folder, String name) throws IOException {
         String path = dir(name);
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(testData.resolve("certs"), "*.cer")) {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(pki.resolve(folder))) {
             for (Path file : files)
                 Files.copy(file, Path.of(path).resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
         }
         return path;
+    }
+
+    /**
+     * The certificate cache renames files, so every instance gets its own copy
+     */
+    String certDir(String name) throws IOException {
+        return copy("certs", name);
+    }
+
+    /**
+     * The configuration that trusts the root of the test CA
+     */
+    Config trustingConfig(String certDir) throws IOException {
+        Config config = config(certDir, true);
+        config.setCertCache(new CertCacheParams().setPath(certDir).setTrustedCerts(List.of(Base64.getEncoder().encodeToString(cert("root")))));
+        return config;
     }
 
     Config config(String certDir, boolean withProviders) {
@@ -114,7 +151,6 @@ final class TestEnv {
                 .setOffline(true);
         if (withProviders) {
             config.setCmProviders(new CmProvidersParams()
-                    .setDir(providersDir)
                     .setAllowedProviders(List.of(new CmProviderParams("cm-pkcs12"))));
         }
         return config;

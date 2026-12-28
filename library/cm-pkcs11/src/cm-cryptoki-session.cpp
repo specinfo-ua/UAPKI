@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -96,6 +96,20 @@ static CryptokiStorage::GenerateKeyFlags parse_genkey_flags (
     return rv_flags;
 }   //  parse_genkey_flags
 
+static bool parse_piv_slot (
+        const char* slot,
+        CK_BYTE& pivSlot
+)
+{
+    const string s_slot = string(slot ? slot : "");
+    if (s_slot == "9A")      pivSlot = 0x9A;
+    else if (s_slot == "9C") pivSlot = 0x9C;
+    else if (s_slot == "9D") pivSlot = 0x9D;
+    else if (s_slot == "9E") pivSlot = 0x9E;
+    else return false;
+    return true;
+}   //  parse_piv_slot
+
 
 static CM_ERROR cm_session_info (
         CM_SESSION_API* session,
@@ -115,6 +129,7 @@ static CM_ERROR cm_session_info (
 
     return CmCryptoki::sessionInfoToJson(
         storage,
+        ss_ctx->getModuleName(),
         (CM_JSON_PCHAR*)sessionInfo
     );
 }   //  cm_session_info
@@ -307,6 +322,9 @@ static CM_ERROR cm_session_create_key (
     if (!json.getString("mechanismId", new_keyinfo.mechanismId)) return RET_CM_INVALID_PARAMETER;
     json.getString("parameterId", new_keyinfo.parameterId);
     json.getString("label", new_keyinfo.label);
+    if (json.hasValue("pivSlot") && !parse_piv_slot(json.getString("pivSlot"), new_keyinfo.pivSlot)) {
+        return RET_CM_INVALID_PARAMETER;
+    }
 
     CryptokiStorage::GenerateKeyFlags flags = parse_genkey_flags(json.getObject("flags"));
     CM_ERROR cm_err = storage.buildGenKeyPairParams(new_keyinfo);
@@ -323,6 +341,51 @@ static CM_ERROR cm_session_create_key (
     *key = ss_ctx->getKeyApi();
     return RET_OK;
 }   //  cm_session_create_key
+
+//  A key from PKCS #8 PrivateKeyInfo, not encrypted - what the export of a key gives (cm-pkcs12): an interface
+//  between the components of the library, the password is not used. keyParam: "label", "flags" as in createKey
+static CM_ERROR cm_session_import_key (
+        CM_SESSION_API* session,
+        const CM_BYTEARRAY* baP8container,
+        const CM_UTF8_CHAR* password,
+        const CM_JSON_PCHAR keyParam,
+        const CM_KEY_API** key
+)
+{
+    DEBUG_OUTPUT("cm_session_import_key()");
+    (void)password;
+    if (!session) return RET_CM_NO_SESSION;
+    if (!baP8container || !baP8container->buf || (baP8container->len == 0) || !key) return RET_CM_INVALID_PARAMETER;
+
+    *key = nullptr;
+    CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
+    if (!ss_ctx) return RET_CM_NO_SESSION;
+
+    CryptokiStorage& storage = ss_ctx->getStorage();
+    if (!storage.isOpened()) return RET_CM_STORAGE_NOT_OPEN;
+    if (storage.isReadOnly()) return RET_CM_READONLY_SESSION;
+    if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
+
+    CryptokiStorage::KeyInfo new_keyinfo;
+    CryptokiStorage::GenerateKeyFlags flags;
+    if (keyParam) {
+        ParsonHelper json;
+        if (!json.parse((const char*)keyParam)) return RET_CM_INVALID_JSON;
+        json.getString("label", new_keyinfo.label);
+        flags = parse_genkey_flags(json.getObject("flags"));
+    }
+
+    storage.selectKey();
+    CM_ERROR cm_err = storage.importKeyPair((const ByteArray*)baP8container, flags, new_keyinfo);
+    if (cm_err != RET_OK) return cm_err;
+
+    cm_err = storage.getKeyInfo(new_keyinfo.hPrivateKey, new_keyinfo);
+    if (cm_err != RET_OK) return cm_err;
+
+    storage.selectKey(new_keyinfo);
+    *key = ss_ctx->getKeyApi();
+    return RET_OK;
+}   //  cm_session_import_key
 
 static CM_ERROR cm_session_delete_key (
         CM_SESSION_API* session,
@@ -458,6 +521,23 @@ static CM_ERROR cm_session_add_certificate (
     if (storage.isReadOnly()) return RET_CM_READONLY_SESSION;
     if (!storage.isAuthorized()) return RET_CM_NOT_AUTHORIZED;
 
+    const CryptokiStorage::KeyInfo* found_keyinfo = nullptr;
+    vector<CryptokiStorage::KeyInfo> list_keyinfos;
+    cm_err = storage.findKeyPairs(list_keyinfos);
+    DEBUG_OUTPUT(string("cm_session_add_certificate(), count keys: ") + to_string(list_keyinfos.size()));
+    if (cm_err != RET_OK) return cm_err;
+
+    for (const auto& it : list_keyinfos) {
+        if (it.equalPublicKey(sba_publickey.buf(), sba_publickey.size())) {
+            found_keyinfo = &it;
+            DEBUG_OUTPUT(string("cm_session_add_certificate() - key found in storage"));
+            break;
+        }
+    }
+
+    //  The certificate of a key of a PIV slot goes to the slot
+    if (found_keyinfo && (found_keyinfo->pivSlot != 0)) return storage.writePivCert(*found_keyinfo, buf_cert);
+
     vector<CK_OBJECT_HANDLE> list_certobjects;
     cm_err = storage.findCerts(
         false,
@@ -475,20 +555,6 @@ static CM_ERROR cm_session_add_certificate (
         if (CryptokiStorage::cmpBuffers(buf_encoded, buf_cert)) {
             DEBUG_OUTPUT(string("cm_session_add_certificate() - certificate found in storage"));
             return RET_OK;
-        }
-    }
-
-    const CryptokiStorage::KeyInfo* found_keyinfo = nullptr;
-    vector<CryptokiStorage::KeyInfo> list_keyinfos;
-    cm_err = storage.findKeyPairs(list_keyinfos);
-    DEBUG_OUTPUT(string("cm_session_add_certificate(), count keys: ") + to_string(list_keyinfos.size()));
-    if (cm_err != RET_OK) return cm_err;
-
-    for (const auto& it : list_keyinfos) {
-        if (it.equalPublicKey(sba_publickey.buf(), sba_publickey.size())) {
-            found_keyinfo = &it;
-            DEBUG_OUTPUT(string("cm_session_add_certificate() - key found in storage"));
-            break;
         }
     }
 
@@ -541,14 +607,16 @@ static CM_ERROR cm_session_add_certificate (
     return cm_err;
 }   //  cm_session_add_certificate
 
+//  The certificate is found by its identifier - SHA-256 of the DER encoding: one certificate, not the first
+//  certificate of the key
 static CM_ERROR cm_session_delete_certificate (
         CM_SESSION_API* session,
-        const CM_BYTEARRAY* baKeyId
+        const CM_BYTEARRAY* baCertId
 )
 {
     DEBUG_OUTPUT("cm_session_delete_certificate()");
     if (!session) return RET_CM_NO_SESSION;
-    if (!baKeyId || !baKeyId->buf || (baKeyId->len == 0)) return RET_CM_INVALID_PARAMETER;
+    if (!baCertId || !baCertId->buf || (baCertId->len == 0)) return RET_CM_INVALID_PARAMETER;
 
     CmCryptoki::SessionContext* ss_ctx = (CmCryptoki::SessionContext*)session->ctx;
     if (!ss_ctx) return RET_CM_NO_SESSION;
@@ -572,17 +640,12 @@ static CM_ERROR cm_session_delete_certificate (
         cm_err = storage.readFile(it, buf_encoded);
         if (cm_err != RET_OK) return cm_err;
 
-        SmartBA sba_subjectkeyid;
-        cm_err = data_from_cert(
-            buf_encoded.data(),
-            buf_encoded.size(),
-            nullptr,
-            nullptr,
-            &sba_subjectkeyid
-        );
+        SmartBA sba_encoded, sba_certid;
+        if (!sba_encoded.set(ba_alloc_from_uint8(buf_encoded.data(), buf_encoded.size()))) return RET_CM_GENERAL_ERROR;
+        cm_err = (CM_ERROR)::hash(HASH_ALG_SHA256, sba_encoded.get(), &sba_certid);
         if (cm_err != RET_OK) return cm_err;
 
-        if ((baKeyId->len == sba_subjectkeyid.size()) && (memcmp(baKeyId->buf, sba_subjectkeyid.buf(), sba_subjectkeyid.size()) == 0)) {
+        if ((baCertId->len == sba_certid.size()) && (memcmp(baCertId->buf, sba_certid.buf(), sba_certid.size()) == 0)) {
             cm_err = storage.deleteFile(it);
             return cm_err;
         }
@@ -645,7 +708,7 @@ void CmCryptoki::SessionContext::assignSessionApi (
     session.listKeys = cm_session_list_keys;
     session.selectKey = cm_session_select_key;
     session.createKey = cm_session_create_key;
-    session.importKey = nullptr;
+    session.importKey = cm_session_import_key;
     session.deleteKey = cm_session_delete_key;
     session.getSelectedKey = cm_session_get_selected_key;
     session.getCertificates = cm_session_get_certificates;

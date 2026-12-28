@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -88,6 +88,9 @@ static int json_object_copy_storageinfo (
     int ret = RET_OK;
 
     DO_JSON(json_object_copy_string(joDestStorageInfo,  joSrcStorageInfo, "id"));
+    if (json_object_has_value(joSrcStorageInfo, "module")) {
+        DO_JSON(json_object_copy_string(joDestStorageInfo, joSrcStorageInfo, "module"));
+    }
     DO_JSON(json_object_copy_string(joDestStorageInfo,  joSrcStorageInfo, "description"));
     DO_JSON(json_object_copy_string(joDestStorageInfo,  joSrcStorageInfo, "manufacturer"));
     DO_JSON(json_object_copy_string(joDestStorageInfo,  joSrcStorageInfo, "model"));
@@ -146,11 +149,11 @@ int CmProvider::loadLibrary (
 }
 
 int CmProvider::loadStatic (
-        const CM_STATIC_PROVIDER_FUNCS& funcs
+        const CM_PROVIDER_API* api
 )
 {
     DEBUG_OUTCON(puts("CmProvider::loadStatic()"));
-    return m_CmLoader.loadStatic(funcs) ? RET_OK : RET_CM_LIBRARY_NOT_LOADED;
+    return m_CmLoader.loadStatic(api) ? RET_OK : RET_CM_LIBRARY_NOT_LOADED;
 }
 
 int CmProvider::init (
@@ -205,6 +208,11 @@ int CmProvider::getInfo (
     if (json.hasValue("flags", JSONNumber)) {
         const int flags = json.getInt("flags");
         if (flags >= 0) ParsonHelper::jsonObjectSetUint32(joResult, "flags", (uint32_t)flags);
+    }
+    if (json.hasValue("modules", JSONArray)) {
+        //  The libraries the provider works through (PKCS11: the Cryptoki libraries, loaded or not)
+        DO_JSON(json_object_set_value(joResult, "modules", json_value_init_array()));
+        DO_JSON(json_array_copy_all_items(json_object_get_array(joResult, "modules"), json.getArray("modules")));
     }
 
 cleanup:
@@ -345,30 +353,51 @@ CmProviderRegistry& CmProviderRegistry::instance (void)
     return *registry;
 }
 
-int CmProviderRegistry::registerStatic (
-        const string& libName,
-        const CM_STATIC_PROVIDER_FUNCS& funcs,
-        const string& jsonParams
+//  The providers built into the library: found by the name of the library ("cm-pkcs12") and, as in configurations
+//  written for a statically linked provider, by the identifier of the provider ("PKCS12")
+#ifdef UAPKI_BUILTIN_CM_PKCS12
+extern "C" const CM_PROVIDER_API* cm_pkcs12_provider_api (void);
+#endif
+#ifdef UAPKI_BUILTIN_CM_PKCS11
+extern "C" const CM_PROVIDER_API* cm_pkcs11_provider_api (void);
+#endif
+
+static const struct {
+    const char* libName;
+    const char* id;
+    cm_provider_api_f api;
+} BUILTIN_PROVIDERS[] = {
+#ifdef UAPKI_BUILTIN_CM_PKCS12
+    { "cm-pkcs12", "PKCS12", cm_pkcs12_provider_api },
+#endif
+#ifdef UAPKI_BUILTIN_CM_PKCS11
+    { "cm-pkcs11", "PKCS11", cm_pkcs11_provider_api },
+#endif
+    { nullptr, nullptr, nullptr }
+};
+
+static bool names_are_equal (
+        const string& name,
+        const char* other
 )
 {
-    if (libName.empty()) return RET_UAPKI_INVALID_PARAMETER;
+    const string s_other = string(other);
+    return (name.size() == s_other.size()) && std::equal(name.begin(), name.end(), s_other.begin(),
+        [] (char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); });
+}
 
-    lock_guard<mutex> lock(m_Mutex);
-
-    if (m_StaticProviders.find(libName) != m_StaticProviders.end()) {
-        return RET_CM_ALREADY_INITIALIZED;
+static const CM_PROVIDER_API* builtin_provider (
+        const string& libName,
+        string& key
+)
+{
+    for (size_t i = 0; BUILTIN_PROVIDERS[i].libName; i++) {
+        if (names_are_equal(libName, BUILTIN_PROVIDERS[i].libName) || names_are_equal(libName, BUILTIN_PROVIDERS[i].id)) {
+            key = string("builtin|") + BUILTIN_PROVIDERS[i].libName;
+            return BUILTIN_PROVIDERS[i].api();
+        }
     }
-
-    shared_ptr<CmProvider> provider(new CmProvider());
-    int ret = provider->loadStatic(funcs);
-    if (ret != RET_OK) return ret;
-
-    ret = provider->init(jsonParams);
-    DEBUG_OUTCON(printf("CmProviderRegistry::registerStatic(libName: '%s'), init ret: %d\n", libName.c_str(), ret));
-    if (ret != RET_OK) return ret;
-
-    m_StaticProviders[libName] = std::move(provider);
-    return RET_OK;
+    return nullptr;
 }
 
 int CmProviderRegistry::acquire (
@@ -380,24 +409,8 @@ int CmProviderRegistry::acquire (
 {
     unique_lock<mutex> lock(m_Mutex);
 
-    {
-        auto it_static = m_StaticProviders.find(libName);
-        if (it_static != m_StaticProviders.end()) {
-            provider = it_static->second;
-            return RET_OK;
-        }
-        //  Configs written for the old static loader name the provider by its id ("PKCS12")
-        for (const auto& it : m_StaticProviders) {
-            const string& id = it.second->getId();
-            if ((id.size() == libName.size()) && std::equal(id.begin(), id.end(), libName.begin(),
-                    [] (char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); })) {
-                provider = it.second;
-                return RET_OK;
-            }
-        }
-    }
-
-    const string key = dir + '|' + libName;
+    string key = dir + '|' + libName;
+    const CM_PROVIDER_API* const builtin = builtin_provider(libName, key);
     for (;;) {
         auto it = m_Providers.find(key);
         if (it != m_Providers.end()) {
@@ -410,7 +423,7 @@ int CmProviderRegistry::acquire (
         }
 
         unique_ptr<CmProvider> loaded(new CmProvider());
-        int ret = loaded->loadLibrary(dir, libName);
+        int ret = builtin ? loaded->loadStatic(builtin) : loaded->loadLibrary(dir, libName);
         if (ret != RET_OK) return ret;
 
         //  The same library named through another directory spelling is the same process-wide provider

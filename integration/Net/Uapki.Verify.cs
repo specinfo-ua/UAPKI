@@ -58,6 +58,12 @@ public partial class Uapki
 
         public string StatusDigest { get; init; } = string.Empty;
         public string StatusSignature { get; init; } = string.Empty;
+        /// <summary>
+        /// Status of the certificate of the TSA at the time of the time-stamp: "VALID" - the time-stamp is used, "INVALID",
+        /// "INDETERMINATE" - it is not used. null - not validated: the validation type STRUCT or a time-stamp that is not
+        /// valid itself
+        /// </summary>
+        public string? StatusCertificate { get; init; }
         public string SignerCertId { get; init; } = string.Empty;
     }
 
@@ -77,7 +83,7 @@ public partial class Uapki
         public string? Status { get; init; }
     }
 
-    public class CrlId
+    public class CrlIdentifier
     {
         public DistinguishedName? CrlIssuer { get; init; }
 
@@ -91,7 +97,13 @@ public partial class Uapki
         public string? CrlNumberRaw { get; init; }
 
         [JsonIgnore]
-        public  BigInteger? CrlNumber => CrlNumberRaw != null ? BigInteger.Parse(CrlNumberRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture) : null;
+        public  BigInteger? CrlNumber => ParseCrlNumber(CrlNumberRaw);
+    }
+
+    public class CrlId
+    {
+        public HashInfo? CrlHash { get; init; }
+        public CrlIdentifier? CrlIdentifier { get; init; }
     }
 
     [JsonConverter(typeof(KeyIdOrDistinguishedNameConverter))]
@@ -115,13 +127,91 @@ public partial class Uapki
     public class OcspId
     {
         public OcspIdentifier OcspIdentifier { get; init; } = new OcspIdentifier();
-        public HashInfo? OcspHash { get; init; } = new HashInfo();
+        public HashInfo? OcspHash { get; init; }
     }
 
     public class RevocationRefInfo
     {
         public List<CrlId>? CrlIds { get; init; }
         public List<OcspId>? OcspIds { get; init; }
+        /// <summary>References of another kind</summary>
+        public AttributeInfo? OtherRev { get; init; }
+    }
+
+    /// <summary>
+    /// The CRL that tells the status of a certificate of the chain
+    /// </summary>
+    public class ChainCrlInfo
+    {
+        public string CrlId { get; init; } = string.Empty;
+        /// <summary>The name of the issuer of the CRL</summary>
+        [JsonPropertyName("CN")]
+        public string CN { get; init; } = string.Empty;
+        public string? IssuerCertId { get; init; }
+        public string StatusSignature { get; init; } = string.Empty;
+        /// <summary>"GOOD", "REVOKED", "UNKNOWN" or "UNDEFINED"</summary>
+        public string Status { get; init; } = string.Empty;
+        public string? RevocationReason { get; init; }
+
+        [JsonPropertyName("thisUpdate")]
+        public string ThisUpdateRaw { get; init; } = string.Empty;
+        [JsonPropertyName("nextUpdate")]
+        public string NextUpdateRaw { get; init; } = string.Empty;
+        [JsonPropertyName("revocationTime")]
+        public string? RevocationTimeRaw { get; init; }
+        [JsonPropertyName("crlNumber")]
+        public string? CrlNumberRaw { get; init; }
+        [JsonPropertyName("deltaCrlIndicator")]
+        public string? DeltaCrlIndicatorRaw { get; init; }
+
+        [JsonIgnore]
+        public DateTime ThisUpdate => ConvertUtcTimeToDateTime(ThisUpdateRaw);
+        [JsonIgnore]
+        public DateTime NextUpdate => ConvertUtcTimeToDateTime(NextUpdateRaw);
+        [JsonIgnore]
+        public DateTime? RevocationTime => RevocationTimeRaw != null ? ConvertUtcTimeToDateTime(RevocationTimeRaw) : null;
+        [JsonIgnore]
+        public BigInteger? CrlNumber => ParseCrlNumber(CrlNumberRaw);
+        [JsonIgnore]
+        public BigInteger? DeltaCrlIndicator => ParseCrlNumber(DeltaCrlIndicatorRaw);
+    }
+
+    /// <summary>
+    /// The OCSP response that tells the status of a certificate of the chain
+    /// </summary>
+    public class ChainOcspInfo
+    {
+        /// <summary>Where the response is from: "SIGNATURE", "CACHE"...</summary>
+        public string Source { get; init; } = string.Empty;
+        public string ResponseStatus { get; init; } = string.Empty;
+        public string StatusSignature { get; init; } = string.Empty;
+        /// <summary>The certificate that signs the response</summary>
+        public string? SignerCertId { get; init; }
+        /// <summary>The responder is recognized by a trusted list, not by the key of the CA</summary>
+        public bool ResponderByTrustList { get; init; }
+        /// <summary>The responder is not authorized for the CA of the certificate</summary>
+        public bool ResponderNotAuthorized { get; init; }
+        /// <summary>"GOOD", "REVOKED", "UNKNOWN" or "UNDEFINED"</summary>
+        public string Status { get; init; } = string.Empty;
+        public string? RevocationReason { get; init; }
+
+        [JsonPropertyName("producedAt")]
+        public string ProducedAtRaw { get; init; } = string.Empty;
+        [JsonPropertyName("thisUpdate")]
+        public string ThisUpdateRaw { get; init; } = string.Empty;
+        [JsonPropertyName("nextUpdate")]
+        public string? NextUpdateRaw { get; init; }
+        [JsonPropertyName("revocationTime")]
+        public string? RevocationTimeRaw { get; init; }
+
+        [JsonIgnore]
+        public DateTime ProducedAt => ConvertUtcTimeToDateTime(ProducedAtRaw);
+        [JsonIgnore]
+        public DateTime ThisUpdate => ConvertUtcTimeToDateTime(ThisUpdateRaw);
+        [JsonIgnore]
+        public DateTime? NextUpdate => NextUpdateRaw != null ? ConvertUtcTimeToDateTime(NextUpdateRaw) : null;
+        [JsonIgnore]
+        public DateTime? RevocationTime => RevocationTimeRaw != null ? ConvertUtcTimeToDateTime(RevocationTimeRaw) : null;
     }
 
     public class CertChainInfo
@@ -138,6 +228,11 @@ public partial class Uapki
         public string IssuerCertId { get; init; } = string.Empty;
         public string StatusSignature { get; init; } = string.Empty;
         public string StatusValidation { get; init; } = string.Empty;
+        /// <summary>What the status of the certificate is known by; null - not used</summary>
+        [JsonPropertyName("validateByCRL")]
+        public ChainCrlInfo? ValidateByCrl { get; init; }
+        [JsonPropertyName("validateByOCSP")]
+        public ChainOcspInfo? ValidateByOcsp { get; init; }
     }
 
     public class ExpectedCertInfo
@@ -145,7 +240,11 @@ public partial class Uapki
         public string Entity { get; init; } = string.Empty;
         public DistinguishedName? Issuer { get; init; }
         public string? SerialNumber { get; init; }
+        /// <summary>The name of the issuer (DER)</summary>
+        public byte[]? IssuerBytes { get; init; }
         public string? KeyId { get; init; }
+        /// <summary>The certificate of an OCSP responder: the name or the key identifier of the responder</summary>
+        public OcspResponderIdentifier? ResponderId { get; init; }
     }
 
     public class CrlFullInfo
@@ -200,8 +299,14 @@ public partial class Uapki
 
         public SignaturePolicy? SignaturePolicy { get; init; }
         public string StatusEssCert { get; init; } = string.Empty;
+        /// <summary>The content time-stamp, of several valid ones - the latest</summary>
         public TimeStampInfo? ContentTS { get; init; }
+        /// <summary>All the content time-stamps, if there is more than one</summary>
+        public List<TimeStampInfo>? ContentTimeStamps { get; init; }
+        /// <summary>The signature time-stamp, of several valid ones - the earliest</summary>
         public TimeStampInfo? SignatureTS { get; init; }
+        /// <summary>All the signature time-stamps, if there is more than one</summary>
+        public List<TimeStampInfo>? SignatureTimeStamps { get; init; }
         public TimeStampInfo? ArchiveTS { get; init; }
         /// <summary>All the archive time-stamps (re-archiving), if there is more than one; ArchiveTS is the first</summary>
         public List<TimeStampInfo>? ArchiveTimeStamps { get; init; }
@@ -211,10 +316,15 @@ public partial class Uapki
         public List<RevocationRefInfo>? RevocationRefs { get; init; }
         public List<AttributeInfo>? SignedAttributes { get; init; }
         public List<AttributeInfo>? UnsignedAttributes { get; init; }
+        /// <summary>XAdES: what is signed</summary>
+        public List<XadesReference>? References { get; init; }
         public List<CertChainInfo>? CertificateChain { get; init; }
         public List<ExpectedCertInfo>? ExpectedCerts { get; init; }
         public List<ExpectedCrlInfo>? ExpectedCrls { get; init; }
         public List<string>? Warnings { get; init; }
+
+        /// <summary>The report on this signature is not complete: the error; null - complete</summary>
+        public string? ReportError { get; init; }
     }
 
     public class ContentInfo
@@ -228,14 +338,6 @@ public partial class Uapki
         public ContentInfo? Content { get; init; }
         public List<string>? CertIds { get; init; }
         public List<SignatureData>? SignatureInfos { get; init; }
-        public string? StatusSignature { get; init; } = string.Empty;
-    }
-
-    private class VerifyResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public ValidationResult? Result { get; init; }
     }
 
     private class SignedData
@@ -248,6 +350,8 @@ public partial class Uapki
         public ulong? Size { get; init; }
         // Content is the hash of the data (AUGMENT_CMS, VERIFY)
         public bool? IsDigest { get; init; }
+        // OID of its algorithm (VERIFY)
+        public string? DigestAlgo { get; init; }
     }
 
     /// <summary>
@@ -283,33 +387,18 @@ public partial class Uapki
     /// <summary>
     /// Verifies a signature with all the options of the VERIFY method
     /// </summary>
-    public ValidationResult Verify(byte[] signature, byte[]? content, ValidationOptions options)
+    /// <param name="isDigest">content is the hash of the data</param>
+    /// <param name="returnContent">the result has the content of the signature; null - the default of the library</param>
+    /// <param name="digestAlgo">the algorithm of the hash with isDigest; null - by its length</param>
+    public ValidationResult Verify(byte[] signature, byte[]? content, ValidationOptions options, bool isDigest = false, bool? returnContent = null,
+        HashAlgo? digestAlgo = null)
     {
-        var parameters = new VerifyParams()
+        return VerifyRequest(new VerifyParams()
         {
-            Signature = new SignedData()
-            {
-                Bytes = signature,
-                Content = content
-            },
-            Options = options
-        };
-
-        string verify_cmd = Request("VERIFY", parameters, jsonCtx.VerifyParams);
-
-        var ret = JsonSerializer.Deserialize(Process(verify_cmd), jsonCtx.VerifyResult) ?? throw new UapkiException(0x2001);
-        if (ret.Result?.SignatureInfos is not null)
-        {
-            // add signer cert info?
-            return ret.Result;
-        }
-        else
-        {
-            if (ret.ErrorCode != 0)
-                throw new UapkiException(ret.ErrorCode);
-
-            return ret.Result!;
-        }
+            Signature = new SignedData() { Bytes = signature, Content = content, IsDigest = isDigest ? true : null, DigestAlgo = digestAlgo?.Oid() },
+            Options = options,
+            ReturnContent = returnContent
+        });
     }
 
     /// <summary>
@@ -327,12 +416,9 @@ public partial class Uapki
     /// </summary>
     public ValidationResult Verify(byte[] signature, IntPtr content, ulong contentSize, ValidationOptions options)
     {
-        var address = (ulong)content.ToInt64();
-        var ptr = IntPtr.Size == 8 ? address.ToString("X16") : ((uint)address).ToString("X8");
-
         return VerifyRequest(new VerifyParams()
         {
-            Signature = new SignedData() { Bytes = signature, Ptr = ptr, Size = contentSize },
+            Signature = new SignedData() { Bytes = signature, Ptr = AddressHex(content), Size = contentSize },
             Options = options,
             ReturnContent = false
         });
@@ -362,15 +448,46 @@ public partial class Uapki
 
     private ValidationResult VerifyRequest(VerifyParams parameters)
     {
-        string verify_cmd = Request("VERIFY", parameters, jsonCtx.VerifyParams);
+        return CallVerify(Request("VERIFY", parameters, jsonCtx.VerifyParams));
+    }
 
-        var ret = JsonSerializer.Deserialize(Process(verify_cmd), jsonCtx.VerifyResult) ?? throw new UapkiException(0x2001);
-        if (ret.Result?.SignatureInfos is not null)
-            return ret.Result;
+    private ValidationResult CallVerify(string request)
+    {
+        using var response = JsonDocument.Parse(Process(request));
+        var result = ResultOf(response, jsonCtx.ValidationResult);
+        //  With a report on the signatures the error is only that they are not valid: the report tells it
+        if (result?.SignatureInfos is null)
+            ThrowOnError(response);
+        return result ?? throw UnexpectedResponse();
+    }
 
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+    private class RawVerifyResult
+    {
+        public string StatusSignature { get; init; } = string.Empty;
+    }
 
-        return ret.Result!;
+    /// <summary>
+    /// Verifies the value of a signature (the format RAW: no CMS) by the public key of the signer. data.IsDigest -
+    /// Bytes is the hash of the data. digestAlgo - for RSASSA-PSS only: its hash, null - SHA-256.
+    /// The result is "VALID", "INVALID" or "FAILED" (not verified)
+    /// </summary>
+    public string VerifyRaw(SignSource data, byte[] signature, SignAlgo signAlgo, SignerPublicKey signerKey, HashAlgo? digestAlgo = null)
+    {
+        return Call(Request("VERIFY", p =>
+        {
+            p.WriteStartObject("signature");
+            p.WriteBase64String("bytes", signature);
+            if (data.Bytes is not null)
+                p.WriteBase64String("content", data.Bytes);
+            else
+                WriteData(p, data);
+            p.WriteBoolean("isDigest", data.IsDigest);
+            p.WriteEndObject();
+            p.WriteStartObject("signParams");
+            p.WriteString("signAlgo", signAlgo.Oid());
+            WriteOptional(p, "digestAlgo", digestAlgo?.Oid());
+            p.WriteEndObject();
+            WriteSignerPublicKey(p, signerKey);
+        }), jsonCtx.RawVerifyResult).StatusSignature;
     }
 }

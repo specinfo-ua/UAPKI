@@ -1,5 +1,5 @@
 ﻿/*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "dstu8845.h"
+#include "self-test-internal.h"
 #include "drbg.h"
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
@@ -824,8 +825,12 @@ static void next_gamma(Dstu8845Ctx *ctx)
 }
 
 
-Dstu8845Ctx *dstu8845_alloc()
+Dstu8845Ctx *dstu8845_alloc(void)
 {
+    if (self_test_require(SELF_TEST_ID_DSTU8845) != RET_OK) {
+        return NULL;
+    }
+
     Dstu8845Ctx *ctx = NULL;
 
     ctx = calloc(1, sizeof(Dstu8845Ctx));
@@ -844,6 +849,12 @@ int dstu8845_set_iv(Dstu8845Ctx* ctx, const ByteArray* iv)
     uint64_t  iv64[4];
 
     CHECK_PARAM(ctx != NULL);
+    CHECK_PARAM(iv != NULL);
+
+    /* Вектор ініціалізації задається до ключа, який уже є (dstu8845_init). */
+    if (ctx->key_size == 0) {
+        SET_ERROR(RET_CONTEXT_NOT_READY);
+    }
 
     if (iv->len != 32) {
         SET_ERROR(RET_INVALID_IV_SIZE);
@@ -1020,6 +1031,11 @@ int dstu8845_crypt(Dstu8845Ctx *ctx, ByteArray *inout)
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(inout != NULL);
 
+    /* Без ключа гами немає: дані лишилися б незашифрованими. */
+    if (ctx->key_size == 0) {
+        SET_ERROR(RET_CONTEXT_NOT_READY);
+    }
+
     in = inout->buf;
     in_len = inout->len;
     gamma = (uint8_t*)ctx->gamma;
@@ -1093,151 +1109,4 @@ cleanup:
     return ret;
 }
 
-int dstu8845_self_test(void)
-{
-    // ДСТУ 8845:2019
-    static const uint8_t iv_1[] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    static const uint8_t iv_2[] = {
-        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    static const uint8_t k256_1[] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80 };
-    static const uint8_t k256_2[] = {
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
-    static const uint8_t k512_1[] = {
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80 };
-    static const uint8_t k512_2[] = {
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
-        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
-
-    static const uint64_t k256_1_iv_1[] = {
-        0xe442d15345dc66caULL, 0xf47d700ecc66408aULL, 0xb4cb284b5477e641ULL, 0xa2afc9092e4124b0ULL,
-        0x728e5fa26b11a7d9ULL, 0xe6a7b9288c68f972ULL, 0x70eb3606de8ba44cULL, 0xaced7956bd3e3de7ULL };
-    static const uint64_t k256_2_iv_1[] = {
-        0xa7510b38c7a95d1dULL, 0xcd5ea28a15b8654fULL, 0xc5e2e2771d0373b2ULL, 0x98ae829686d5fceeULL,
-        0x45bddf65c523dbb8ULL, 0x32a93fcdd950001fULL, 0x752a7fb588af8c51ULL, 0x9de92736664212d4ULL };
-    static const uint64_t k256_1_iv_2[] = {
-        0xfe44a2508b5a2acdULL, 0xaf355b4ed21d2742ULL, 0xdcd7fdd6a57a9e71ULL, 0x5d267bd2739fb5ebULL,
-        0xb22eee96b2832072ULL, 0xc7de6a4cdaa9a847ULL, 0x72d5da93812680f2ULL, 0x4a0acb7e93da2ce0ULL };
-    static const uint64_t k256_2_iv_2[] = {
-        0xe6d0efd9cea5abcdULL, 0x1e78ba1a9b0e401eULL, 0xbcfbea2c02ba0781ULL, 0x1bd375588ae08794ULL,
-        0x5493cf21e114c209ULL, 0x66cd5d7cc7d0e69aULL, 0xa5cdb9f3380d07faULL, 0x2940d61a4d4e9ce4ULL };
-    static const uint64_t k512_1_iv_1[] = {
-        0xf5b9ab51100f8317ULL, 0x898ef2086a4af395ULL, 0x59571fecb5158d0bULL, 0xb7c45b6744c71fbbULL,
-        0xff2efcf05d8d8db9ULL, 0x7a585871e5c419c0ULL, 0x6b5c4691b9125e71ULL, 0xa55be7d2b358ec6eULL };
-    static const uint64_t k512_2_iv_1[] = {
-        0xd2a6103c50bd4e04ULL, 0xdc6a21af5eb13b73ULL, 0xdf4ca6cb07797265ULL, 0xf453c253d8d01876ULL,
-        0x039a64dc7a01800cULL, 0x688ce327dccb7e84ULL, 0x41e0250b5e526403ULL, 0x9936e478aa200f22ULL };
-    static const uint64_t k512_1_iv_2[] = {
-        0xcca12eae8133aaaaULL, 0x528d85507ce8501dULL, 0xda83c7fe3e1823f1ULL, 0x21416ebf63b71a42ULL,
-        0x26d76d2bf1a625ebULL, 0xeec66ee0cd0b1efcULL, 0x02dd68f338a345a8ULL, 0x47538790a5411adbULL };
-    static const uint64_t k512_2_iv_2[] = {
-        0x965648e775c717d5ULL, 0xa63c2a7376e92df3ULL, 0x0b0eb0bbd47ca267ULL, 0xea593d979ae5bd39ULL,
-        0xd773b5e5193cafe1ULL, 0xb0a26671d259422bULL, 0x85b2aa326b280156ULL, 0x511ace6451435f0cULL };
-
-    /* 200 байт гами для key256_1/iv_1 (перетинає межу генерації 128-байтового блоку гами) */
-    static const uint64_t k256_1_iv_1_200[] = {
-        0xe442d15345dc66caULL, 0xf47d700ecc66408aULL, 0xb4cb284b5477e641ULL, 0xa2afc9092e4124b0ULL,
-        0x728e5fa26b11a7d9ULL, 0xe6a7b9288c68f972ULL, 0x70eb3606de8ba44cULL, 0xaced7956bd3e3de7ULL,
-        0x5af7ec2a83c7063eULL, 0x78b4b5fe3bae5e01ULL, 0x6bfaebec04790b89ULL, 0x67e8459e6c68a5adULL,
-        0x9ccc62a0335dc0bdULL, 0x43fffe09a1949ed8ULL, 0xdc1977716723fedaULL, 0x28b86cf4a53d0335ULL,
-        0x723f15ab6f3b620eULL, 0xd645d0a40fcb4705ULL, 0xc4c7bea786ad5745ULL, 0xedcc8f19bccf042fULL,
-        0xe1ec562e27cca869ULL, 0x5212bd227d267fb4ULL, 0x8e476714a7ca4db9ULL, 0x622bd70b93e09077ULL,
-        0x038caab66ba1a09cULL };
-
-
-    static const ByteArray ba_iv_1 = { (uint8_t*)iv_1, sizeof(iv_1) };
-    static const ByteArray ba_iv_2 = { (uint8_t*)iv_2, sizeof(iv_2) };
-    static const ByteArray ba_k256_1 = { (uint8_t*)k256_1, sizeof(k256_1) };
-    static const ByteArray ba_k256_2 = { (uint8_t*)k256_2, sizeof(k256_2) };
-    static const ByteArray ba_k512_1 = { (uint8_t*)k512_1, sizeof(k512_1) };
-    static const ByteArray ba_k512_2 = { (uint8_t*)k512_2, sizeof(k512_2) };
-
-    int ret = RET_OK;
-    Dstu8845Ctx* ctx = NULL;
-    ByteArray* Z = NULL;
-    ByteArray* Z2 = NULL;
-
-    CHECK_NOT_NULL(Z = ba_alloc_by_len(64));
-    CHECK_NOT_NULL(ctx = dstu8845_alloc());
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k256_1, &ba_iv_1));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k256_1_iv_1, sizeof(k256_1_iv_1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k256_2, &ba_iv_1));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k256_2_iv_1, sizeof(k256_2_iv_1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k256_1, &ba_iv_2));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k256_1_iv_2, sizeof(k256_1_iv_2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k256_2, &ba_iv_2));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k256_2_iv_2, sizeof(k256_2_iv_2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k512_1, &ba_iv_1));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k512_1_iv_1, sizeof(k512_1_iv_1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k512_2, &ba_iv_1));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k512_2_iv_1, sizeof(k512_2_iv_1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k512_1, &ba_iv_2));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k512_1_iv_2, sizeof(k512_1_iv_2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    memset(Z->buf, 0, Z->len);
-    DO(dstu8845_init(ctx, &ba_k512_2, &ba_iv_2));
-    DO(dstu8845_crypt(ctx, Z));
-    if (memcmp(Z->buf, k512_2_iv_2, sizeof(k512_2_iv_2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    /* Гама довша за 128 байт: перевірка переходу між блоками гами в межах одного виклику */
-    CHECK_NOT_NULL(Z2 = ba_alloc_by_len(200));
-    memset(Z2->buf, 0, Z2->len);
-    DO(dstu8845_init(ctx, &ba_k256_1, &ba_iv_1));
-    DO(dstu8845_crypt(ctx, Z2));
-    if (memcmp(Z2->buf, k256_1_iv_1_200, sizeof(k256_1_iv_1_200)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(Z);
-    ba_free(Z2);
-    dstu8845_free(ctx);
-    return ret;
-}
+#include "self-test/dstu8845.inc"

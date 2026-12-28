@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -35,54 +35,51 @@
 #include "word-internal.h"
 #include "ec.h"
 #include "math-ec-point-internal.h"
+#include "math-int-internal.h"
 #include "math-ec2m-internal.h"
 #include "math-ecp-internal.h"
-
-#define EC_DEFAULT_WIN_WIDTH 5
 
 #ifdef  __cplusplus
 extern "C" {
 #endif
 
 typedef struct EcParamsCtx_st EcParamsCtx;
+typedef struct EcPrecomp_st EcPrecomp;
 
 struct EcParamsCtx_st {
+    volatile long ref_count;        /* Кількість власників */
     EcFieldType ec_field;           /* Тип основного поля (просте чи розширене) */
     ECPoint* p;                     /* Базова точка (генератор підгрупи) */
     WordArray* n;                   /* Порядок підгрупи групи точок еліптичної кривої. */
+    GfpCtx* gfn;                    /* Арифметика за модулем n */
     EcGfpCtx* ecp;                  /* Параметри простого поля */
     EcGf2mCtx* ec2m;                /* Параметри розширеного поля */
     bool is_onb;                    /* Чи є формат подання у розширеному полі ОНБ */
     size_t m;                       /* Степінь основного поля (ОНБ) */
     WordArray** to_pb;              /* Матриця перетворення елемента з ОНБ у ПБ */
     WordArray** to_onb;             /* Матриця перетворення елемента з ПБ у ОНБ */
-    EcParamsId params_id;           /* Ідентифікатор стандартних параметрів */
-    EcPrecomp* precomp_p;
+    EcPrecomp* base;                /* Таблиця кратних базової точки */
 };
 
+/* Контекст має або особистий ключ (для формування підпису), або відкритий (для перевірки) */
 struct EcCtx_st {
     EcParamsCtx* params;            /* Параметри еліптичної кривої */
     WordArray* priv_key;            /* Особистий ключ */
-    ECPoint* pub_key;               /* Відкритий ключ */
-    EcPrecomp* precomp_q;
-    bool sign_status;               /* Готовність контексту для формування підпису */
-    bool verify_status;             /* Готовність контексту для перевірки підпису */
+    EcPrecomp* pub_key;             /* Таблиця кратних відкритого ключа */
 };
 
-EcCtx* ec_alloc_new(EcParamsId params_id);
+/* Довжина координати точки в словах і в байтах */
+static inline size_t ec_field_len(const EcParamsCtx* params)
+{
+    return (params->ec_field == EC_FIELD_PRIME) ? params->ecp->len : params->ec2m->len;
+}
 
-EcCtx* ec_alloc_prime_new(const ByteArray* p, const ByteArray* a, const ByteArray* b, const ByteArray* q,
-    const ByteArray* px, const ByteArray* py);
+static inline size_t ec_field_bytes(const EcParamsCtx* params)
+{
+    return (params->ec_field == EC_FIELD_PRIME) ? (int_bit_len(params->ecp->gfp->p) + 7) / 8 : (params->m + 7) / 8;
+}
 
-EcCtx* ec_alloc_binary_pb_new(const int* f, size_t f_len, size_t a, const ByteArray* b, const ByteArray* n,
-    const ByteArray* px, const ByteArray* py);
-
-EcCtx* ec_alloc_binary_onb_new(size_t m, size_t a, const ByteArray* b, const ByteArray* n, const ByteArray* px,
-    const ByteArray* py);
-
-int ec_set_sign_precomp(const EcCtx* ctx, int sign_comb_opt_level, int sign_win_opt_level);
-
-int ec_set_verify_precomp(EcCtx* ctx, int verify_comb_opt_level, int verify_win_opt_level);
+void ec_params_free_default(void);
 
 const int *get_defaut_f_onb(size_t m);
 
@@ -116,6 +113,9 @@ int public_key_to_ec_point(const EcParamsCtx* params, const ByteArray* qx, const
  * @return код помилки
  */
 int ec_generate_privkey(const EcCtx* ctx, ByteArray** d);
+
+/* Відкритий ключ d * P; числа - старшим байтом уперед */
+int ec_calc_pubkey(const EcCtx* ctx, const ByteArray* d, ByteArray** qx, ByteArray** qy);
 
 #ifdef  __cplusplus
 }

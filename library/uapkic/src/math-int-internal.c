@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -101,7 +101,10 @@ static void words_rshift(word_t a_hi, const word_t *a, size_t len, size_t shift,
 
     for (; i < len; out[i++] = 0);
 
-    out[len - 1] |= a_hi << s;
+    /* При зсуві на ціле число слів (m = 0) біти старшого слова в молодші len слів не потрапляють */
+    if (m != 0) {
+        out[len - 1] |= a_hi << s;
+    }
 }
 
 /**
@@ -131,10 +134,7 @@ static void word_add_word_64(const Dword *a, word_t b, Dword *out)
 {
     word_t out_lo = a->lo + b;
 
-    out->hi = a->hi;
-    if (out_lo < a->lo) {
-        out->hi = out->hi + 1;
-    }
+    out->hi = a->hi + (out_lo < b);
     out->lo = out_lo;
 }
 
@@ -169,46 +169,6 @@ static void word_sub_word_64(const Dword *a, word_t b, Dword *out)
     out->lo = a->lo - b;
 }
 
-int words_add_64(const word_t *a, const word_t *b, size_t len, word_t *out)
-{
-    Dword sum = {0, 0};
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        sum.lo = sum.hi;
-        sum.hi = 0;
-        word_add_word_64(&sum, a[i], &sum);
-        word_add_word_64(&sum, b[i], &sum);
-        out[i] = sum.lo;
-    }
-
-    return (int) sum.hi;
-}
-
-int words_sub_64(const word_t *a, const word_t *b, size_t len, word_t *out)
-{
-    Dword sub = {0, 0};
-    word_t mask = ((uint64_t)1) << (WORD_BIT_LENGTH - 1);
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        if (sub.hi & mask) {
-            sub.hi = 0;
-            sub.lo = a[i];
-            word_sub_word_64(&sub, b[i], &sub);
-            word_sub_word_64(&sub, 1, &sub);
-        } else {
-            sub.hi = 0;
-            sub.lo = a[i];
-            word_sub_word_64(&sub, b[i], &sub);
-        }
-
-        out[i] = sub.lo;
-    }
-
-    return (int) sub.hi;
-}
-
 static int word_cmp_64(const Dword *a, const Dword *b)
 {
     if (a->hi > b->hi) {
@@ -226,7 +186,7 @@ static int word_cmp_64(const Dword *a, const Dword *b)
     }
 }
 
-void word_div(Dword *a, word_t b, Dword *q, word_t *r)
+static void word_div(Dword *a, word_t b, Dword *q, word_t *r)
 {
     Dword qh = {0, 0};
     Dword rh = {0, 0};
@@ -285,7 +245,7 @@ static void word_mul_64(word_t a, word_t b, Dword *out)
     out->hi = ab_hi + WORD_HI(ab_mid) + WORD_HI(ba_mid) + carry_bit;
 }
 
-void words_mul_64(const word_t *a, const word_t *b, size_t len, word_t *out)
+static void words_mul(const word_t *a, const word_t *b, size_t len, word_t *out)
 {
     size_t i, j;
     Dword c;
@@ -306,7 +266,7 @@ void words_mul_64(const word_t *a, const word_t *b, size_t len, word_t *out)
     }
 }
 
-void words_div(const word_t *a, size_t a_len, const word_t *b, size_t b_len, word_t *q, word_t *r)
+static void words_div(const word_t *a, size_t a_len, const word_t *b, size_t b_len, word_t *q, word_t *r)
 {
 #define DIV_MAX_A_LEN (16384 / WORD_BIT_LENGTH)
 #define DIV_MAX_B_LEN (DIV_MAX_A_LEN / 2)
@@ -435,105 +395,6 @@ void words_div(const word_t *a, size_t a_len, const word_t *b, size_t b_len, wor
     }
 }
 
-#ifdef ARCH32
-
-typedef uint64_t dword_t;
-
-static int words_add_32(const word_t *a, const word_t *b, size_t len, word_t *out)
-{
-    dword_t sum = 0;
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        sum = (dword_t)a[i] + (dword_t)b[i] + (sum >> WORD_BIT_LENGTH);
-        out[i] = (word_t)sum;
-    }
-
-    return (int)(sum >> WORD_BIT_LENGTH);
-}
-
-int words_sub_32(const word_t *a, const word_t *b, size_t len, word_t *out)
-{
-    dword_t sub = 0;
-    size_t i;
-
-    for (i = 0; i < len; i++) {
-        sub = (dword_t)a[i] - (dword_t)b[i] - (sub >> (DWORD_BIT_LENGTH - 1));
-        out[i] = (word_t)sub;
-    }
-
-    return (int)(sub >> WORD_BIT_LENGTH);
-}
-
-static dword_t word_lshift_32(dword_t a, int shift)
-{
-    word_t low = (word_t)(a & WORD_MASK);
-    shift &= DWORD_BIT_LENGTH - 1;
-
-    if (shift == 0) {
-        return a;
-    }
-
-    if (shift < WORD_BIT_LENGTH) {
-        word_t high = (word_t)(a >> WORD_BIT_LENGTH);
-        return ((dword_t)((high << shift) | (low >> (WORD_BIT_LENGTH - shift))) << WORD_BIT_LENGTH) | (dword_t)(low << shift);
-    } else {
-        return (dword_t)(low << (shift - WORD_BIT_LENGTH)) << WORD_BIT_LENGTH;
-    }
-}
-
-void word_div_32(dword_t a, word_t b, dword_t *q, word_t *r)
-{
-    dword_t qh = 0;
-    dword_t rh = a;
-    word_t div = b;
-
-    while (rh >= div) {
-
-        int rshift;
-        rshift = word_bit_len(rh >> WORD_BIT_LENGTH);
-        rshift += (rshift == 0) ? word_bit_len(rh & WORD_MASK) : WORD_BIT_LENGTH;
-        rshift -= word_bit_len(div);
-
-        if (rh < word_lshift_32((dword_t)div, rshift)) {
-            rshift--;
-        }
-
-        rh -= word_lshift_32((dword_t)div, rshift);
-        qh += word_lshift_32(1, rshift);
-    }
-
-    if (q != NULL) {
-        *q = qh;
-    }
-    if (r != NULL) {
-        *r = (word_t)rh;
-    }
-}
-
-static dword_t word_mul_32(word_t a, word_t b)
-{
-    return (dword_t)a * b;
-}
-
-void words_mul_32(const word_t *a, const word_t *b, size_t len, word_t *out)
-{
-    size_t i, j;
-    dword_t c;
-
-    memset(out, 0, 2 * len * WORD_BYTE_LENGTH);
-
-    for (i = 0; i < len; i++) {
-        c = 0;
-        for (j = 0; j < len; j++) {
-            c = out[i + j] + (dword_t)a[i] * (dword_t)b[j] + (c >> WORD_BIT_LENGTH);
-            out[i + j] = (word_t)c;
-        }
-        out[i + len] = (word_t)(c >> WORD_BIT_LENGTH);
-    }
-}
-#endif
-
 bool int_is_zero(const WordArray *a)
 {
     size_t i;
@@ -608,34 +469,45 @@ int int_cmp(const WordArray *a, const WordArray *b)
     return 0;
 }
 
+/* Додавання і віднімання не мають розгалужень, які залежать від значень: серед них є таємні */
 word_t int_add(const WordArray *a, const WordArray *b, WordArray *out)
 {
-    ASSERT(a != NULL);
-    ASSERT(b != NULL);
-    ASSERT(out != NULL);
+    word_t carry = 0;
+    size_t i;
+
     ASSERT(a->len == b->len);
     ASSERT(a->len == out->len);
 
-#ifdef ARCH64
-    return words_add_64(a->buf, b->buf, a->len, out->buf);
-#else
-    return words_add_32(a->buf, b->buf, a->len, out->buf);
-#endif
+    for (i = 0; i < a->len; i++) {
+        const word_t bi = b->buf[i];
+        const word_t t = a->buf[i] + carry;
+        const word_t s = t + bi;
+
+        carry = (word_t)(t < carry) | (word_t)(s < bi);
+        out->buf[i] = s;
+    }
+
+    return carry;
 }
 
 int int_sub(const WordArray *a, const WordArray *b, WordArray *out)
 {
-    ASSERT(a != NULL);
-    ASSERT(b != NULL);
-    ASSERT(out != NULL);
+    word_t borrow = 0;
+    size_t i;
+
     ASSERT(a->len == b->len);
     ASSERT(a->len == out->len);
 
-#ifdef ARCH64
-    return words_sub_64(a->buf, b->buf, a->len, out->buf);
-#else
-    return words_sub_32(a->buf, b->buf, a->len, out->buf);
-#endif
+    for (i = 0; i < a->len; i++) {
+        const word_t ai = a->buf[i];
+        const word_t t = ai - b->buf[i];
+        const word_t s = t - borrow;
+
+        borrow = (word_t)(ai < b->buf[i]) | (word_t)(t < borrow);
+        out->buf[i] = s;
+    }
+
+    return -(int)borrow;
 }
 
 size_t int_word_len(const WordArray *a)
@@ -706,11 +578,7 @@ void int_mul(const WordArray *a, const WordArray *b, WordArray *out)
     ASSERT(a->len == b->len);
     ASSERT(2 * a->len == out->len);
 
-#ifdef ARCH64
-    words_mul_64(a->buf, b->buf, a->len, out->buf);
-#else
-    words_mul_32(a->buf, b->buf, a->len, out->buf);
-#endif
+    words_mul(a->buf, b->buf, a->len, out->buf);
 }
 
 void int_sqr(const WordArray *a, WordArray *out)
@@ -742,49 +610,106 @@ void int_div(const WordArray *a, const WordArray *b, WordArray *q, WordArray *r)
     words_div(a->buf, a->len, b->buf, b->len, q_buf, r_buf);
 }
 
-void int_sqrt(const WordArray *in, WordArray *out)
+int int_gcd(const WordArray *a, const WordArray *b, WordArray *out)
 {
-    size_t len = in->len;
-    size_t n2 = len << 1;
-    WordArray *xn_sqrt = NULL;
-    WordArray *pxn_sqrt = NULL;
-    WordArray *t_sqrt = NULL;
-    WordArray *k_sqrt = NULL;
-    WordArray *dt_sqrt = NULL;
+    WordArray *x = NULL;
+    WordArray *y = NULL;
+    WordArray *r = NULL;
     int ret = RET_OK;
 
-    CHECK_NOT_NULL(t_sqrt = wa_alloc_with_zero(len));
-    CHECK_NOT_NULL(xn_sqrt = wa_alloc(len));
-    int_rshift(0, in, 1, xn_sqrt);
-    CHECK_NOT_NULL(pxn_sqrt = wa_copy_with_alloc(in));
-    CHECK_NOT_NULL(k_sqrt = wa_copy_with_alloc(in));
-    wa_change_len(k_sqrt, n2);
-    CHECK_NOT_NULL(dt_sqrt = wa_alloc(n2));
+    CHECK_PARAM(a != NULL);
+    CHECK_PARAM(b != NULL);
+    CHECK_PARAM(out != NULL);
+    CHECK_PARAM(a->len == b->len);
 
-    while (true) {
-        word_t carry;
+    CHECK_NOT_NULL(x = wa_copy_with_alloc(a));
+    DO(wa_change_len(x, 2 * a->len));
+    CHECK_NOT_NULL(y = wa_copy_with_alloc(b));
+    CHECK_NOT_NULL(r = wa_alloc(b->len));
 
-        int_div(k_sqrt, xn_sqrt, dt_sqrt, NULL);
-        wa_copy_part(dt_sqrt, 0, len, t_sqrt);
-        carry = int_add(t_sqrt, xn_sqrt, xn_sqrt);
-        int_rshift(carry, xn_sqrt, 1, xn_sqrt);
-
-        if (int_cmp(pxn_sqrt, xn_sqrt) > 0) {
-            wa_copy(xn_sqrt, pxn_sqrt);
-        } else {
-            break;
-        }
+    /* Алгоритм Евкліда */
+    while (!int_is_zero(y)) {
+        int_div(x, y, NULL, r);
+        DO(wa_copy(y, x));
+        DO(wa_copy(r, y));
     }
 
-    wa_copy(pxn_sqrt, out);
+    DO(wa_copy_part(x, 0, a->len, out));
 
 cleanup:
 
-    wa_free(xn_sqrt);
-    wa_free(pxn_sqrt);
-    wa_free(t_sqrt);
-    wa_free(k_sqrt);
-    wa_free(dt_sqrt);
+    wa_free_private(x);
+    wa_free_private(y);
+    wa_free_private(r);
+
+    return ret;
+}
+
+/* Розширений алгоритм Евкліда: на кожному кроці a * t0 = r0, a * t1 = r1 (mod m) */
+int int_mod_inv(const WordArray *a, const WordArray *m, WordArray *out)
+{
+    WordArray *r0 = NULL;
+    WordArray *r1 = NULL;
+    WordArray *r2 = NULL;
+    WordArray *t0 = NULL;
+    WordArray *t1 = NULL;
+    WordArray *t2 = NULL;
+    WordArray *q = NULL;
+    WordArray *prod = NULL;
+    size_t len;
+    int ret = RET_OK;
+
+    CHECK_PARAM(a != NULL);
+    CHECK_PARAM(m != NULL);
+    CHECK_PARAM(out != NULL);
+    CHECK_PARAM(a->len == m->len);
+    CHECK_PARAM(out->len == m->len);
+
+    len = m->len;
+    CHECK_NOT_NULL(r0 = wa_copy_with_alloc(m));
+    DO(wa_change_len(r0, 2 * len));
+    CHECK_NOT_NULL(r1 = wa_copy_with_alloc(a));
+    CHECK_NOT_NULL(r2 = wa_alloc(len));
+    CHECK_NOT_NULL(t0 = wa_alloc_with_zero(len));
+    CHECK_NOT_NULL(t1 = wa_alloc_with_one(len));
+    CHECK_NOT_NULL(t2 = wa_alloc(len));
+    CHECK_NOT_NULL(q = wa_alloc(2 * len));
+    CHECK_NOT_NULL(prod = wa_alloc(2 * len));
+
+    while (!int_is_zero(r1)) {
+        int_div(r0, r1, q, r2);
+
+        /* t2 = t0 - q * t1 mod m */
+        DO(wa_copy_part(q, 0, len, t2));
+        int_mul(t2, t1, prod);
+        int_div(prod, m, NULL, t2);
+        if (int_sub(t0, t2, t2) < 0) {
+            int_add(t2, m, t2);
+        }
+
+        DO(wa_copy(r1, r0));
+        DO(wa_copy(r2, r1));
+        DO(wa_copy(t1, t0));
+        DO(wa_copy(t2, t1));
+    }
+
+    if (!int_is_one(r0)) {
+        SET_ERROR(RET_INVALID_PARAM);
+    }
+    DO(wa_copy(t0, out));
+
+cleanup:
+
+    wa_free_private(r0);
+    wa_free_private(r1);
+    wa_free_private(r2);
+    wa_free_private(t0);
+    wa_free_private(t1);
+    wa_free_private(t2);
+    wa_free_private(q);
+    wa_free_private(prod);
+
+    return ret;
 }
 
 int int_rand(const WordArray *in, WordArray *out)
@@ -808,318 +733,70 @@ int int_rand(const WordArray *in, WordArray *out)
 
 cleanup:
 
-    ba_free(e);
+    ba_free_private(e);
 
     return ret;
 }
 
-int int_prand(const WordArray *in, WordArray *out)
+int int_is_prime(const WordArray *w, size_t iterations, bool *is_prime)
 {
-    size_t i;
-    size_t n_bit_len;
-    uint16_t *buf16;
-    size_t buf16_len;
-
-    ASSERT(in != NULL);
-    ASSERT(out != NULL);
-    ASSERT(in->len == out->len);
-
-    buf16 = (uint16_t *)out->buf;
-    buf16_len = out->len * WORD_BYTE_LENGTH / 2;
-    n_bit_len = int_bit_len(in);
-
-    do {
-        for (i = 0; i < buf16_len; i++) {
-            buf16[i] = (uint16_t)rand();
-        }
-
-        int_truncate(out, n_bit_len);
-    } while (int_cmp(out, in) >= 0 || int_is_zero(out));
-
-    return RET_OK;
-}
-
-static int int_gen_odd(const size_t bits, WordArray **out)
-{
-    WordArray *wa = NULL;
-    ByteArray *ba = NULL;
+    WordArray *w1 = NULL;
+    WordArray *m = NULL;
+    WordArray *b = NULL;
+    WordArray *z = NULL;
+    GfpCtx *gfp = NULL;
+    size_t a, i, j;
     int ret = RET_OK;
 
-    CHECK_PARAM(bits >= 2);
-    CHECK_PARAM(out);
-
-    CHECK_NOT_NULL(ba = ba_alloc_by_len((bits + 7) >> 3));
-    DO(drbg_random(ba));
-    CHECK_NOT_NULL(wa = wa_alloc_from_ba(ba));
-    int_truncate(wa, bits);
-    wa->buf[0] |= 1;
-
-    *out = wa;
-    wa = NULL;
-
-cleanup:
-
-    ba_free(ba);
-    wa_free(wa);
-
-    return ret;
-}
-
-int int_fermat_primary_test(WordArray *num, bool *is_prime)
-{
-    WordArray *rnd_num = NULL;
-    WordArray *out = NULL;
-    WordArray *num_to_check = NULL;
-    GfpCtx *mod_ctx = NULL;
-    int ret = RET_OK;
-    size_t bits;
-    *is_prime = false;
-
-    CHECK_PARAM(num != NULL);
+    CHECK_PARAM(w != NULL);
+    CHECK_PARAM((w->buf[0] & 1) == 1 && int_bit_len(w) > 2);
+    CHECK_PARAM(iterations > 0);
     CHECK_PARAM(is_prime != NULL);
 
-    CHECK_NOT_NULL(num_to_check = wa_copy_with_alloc(num));
-    //Встановлюємо модуль, що дорівнює числу, яке ми перевіряємо
-    CHECK_NOT_NULL(mod_ctx = gfp_alloc(num_to_check));
-    num_to_check->buf[0]--;
-
-    //Генеруємо випадкове число, менше за число, яке ми перевіряємо.
-    bits = int_bit_len(num_to_check);
-    DO(int_gen_odd(bits - 1, &rnd_num));
-
-    CHECK_NOT_NULL(out = wa_alloc_with_zero(mod_ctx->p->len));
-
-    wa_change_len(rnd_num, out->len);
-    //Якщо піднесення цього числа до степеня (n - 1) за модулем числа n, яке ми перевіряємо, == 1, то, ймовірно, це число просте.
-    gfp_mod_pow(mod_ctx, rnd_num, num_to_check, out);
-
-    *is_prime = int_is_one(out);
-
-cleanup:
-
-    wa_free(num_to_check);
-    gfp_free(mod_ctx);
-    wa_free(out);
-    wa_free(rnd_num);
-
-    return ret;
-}
-
-int int_rabin_miller_primary_test(WordArray *num, bool *is_prime)
-{
-    WordArray *rnd_num = NULL;
-    WordArray *pow = NULL;
-    WordArray *pow_two = NULL;
-    WordArray *d = NULL;
-    WordArray *res = NULL;
-    WordArray *mul = NULL;
-    WordArray *mul_pow = NULL;
-    WordArray *num_to_check = wa_copy_with_alloc(num);
-    GfpCtx *mod = NULL;
-    size_t counter = 1;
-    size_t i = 0;
     *is_prime = false;
-    size_t bits = 0;
-    int ret = RET_OK;
 
-    //Виділяємо пам'ять під дані
-    CHECK_NOT_NULL(pow = wa_alloc(num_to_check->len));
-    CHECK_NOT_NULL(pow_two = wa_alloc_with_zero(num_to_check->len));
+    CHECK_NOT_NULL(gfp = gfp_alloc(w));
+    CHECK_NOT_NULL(b = wa_alloc(w->len));
+    CHECK_NOT_NULL(z = wa_alloc(w->len));
 
-    //Значення степеня двійки
-    pow_two->buf[0] = 1;
-    CHECK_NOT_NULL(d = wa_copy_with_alloc(num_to_check));
+    /* w - 1 = 2^a * m, m непарне */
+    CHECK_NOT_NULL(w1 = wa_copy_with_alloc(w));
+    w1->buf[0]--;
+    for (a = 1; int_get_bit(w1, a) == 0; a++);
+    CHECK_NOT_NULL(m = wa_alloc(w->len));
+    int_rshift(0, w1, a, m);
 
-    --d->buf[0]; //(n - 1)
-    wa_change_len(pow_two, pow_two->len);
-    wa_change_len(d, num_to_check->len << 1);
+    for (i = 0; i < iterations; i++) {
+        /* Випадкове b, 1 < b < w - 1 */
+        do {
+            DO(int_rand(w1, b));
+        } while (int_is_one(b));
 
-    CHECK_NOT_NULL(res = wa_alloc(d->len));
-    //Зводимо дані до вигляду 2^r*d, d == res r == counter
-    do {
-        ++counter;
-        int_lshift(pow_two, 1, pow_two);
-        int_div(d, pow_two, res, NULL);
-    } while (res->buf[0] % 2 == 0);
+        gfp_mod_pow(gfp, b, m, z);
+        if (int_is_one(z) || int_equals(z, w1)) {
+            continue;
+        }
 
-    //Зменшуємо розмір для використання в gfp-функціях.
-    wa_change_len(res, res->len >> 1);
-    //Генеруємо випадкове непарне число
-    bits = int_bit_len(num_to_check);
-    DO(int_gen_odd(bits - 2, &rnd_num));
-    wa_change_len(rnd_num, num_to_check->len);
-
-    //Створюємо контекст gfp з модулем, значенням якого є число, яке ми перевіряємо на простоту.
-    CHECK_NOT_NULL(mod = gfp_alloc(num_to_check));
-    wa_free(pow_two);
-    CHECK_NOT_NULL(pow_two = wa_alloc_with_zero(num_to_check->len));
-    pow_two->buf[0] = 2;
-    for (i = 0; i < counter; ++i) {
-        //множення (2^r) * d, ^ - степінь
-        CHECK_NOT_NULL(mul = wa_alloc(pow_two->len << 1));
-        int_mul(pow_two, res, mul);
-        //Для роботи з gfp_mod_pow зменшуємо розмір поля у 2 рази.
-        //Оскільки ми множимо на 2, кількість слів у wa не зміниться.
-        mul->len >>= 1;
-        CHECK_NOT_NULL(mul_pow = wa_alloc(mod->p->len));
-        //Підносимо наше випадкове число до степеня
-        gfp_mod_pow(mod, rnd_num, mul, mul_pow);
-        --num_to_check->buf[0];
-        int_lshift(pow_two, 1, pow_two);
-        //Якщо протягом ітерацій наше число == 1 або -1, то, ймовірно, воно просте.
-        if (!int_cmp(mul_pow, num_to_check) || int_is_one(mul_pow) == 1) {
-            *is_prime = true;
-            ++num_to_check->buf[0];
-            ret = RET_OK;
+        for (j = 1; j < a; j++) {
+            gfp_mod_sqr(gfp, z, z);
+            if (int_equals(z, w1)) {
+                break;
+            }
+        }
+        if (j == a) {
             goto cleanup;
-        } else {
-            wa_free(mul_pow);
-            wa_change_len(mul, mul->len >> 1);
-            mul->len <<= 1;
-            wa_free(mul);
-            mul = NULL;
-            mul_pow = NULL;
-        }
-        ++num_to_check->buf[0];
-    }
-
-cleanup:
-
-    wa_free(num_to_check);
-    wa_free(mul);
-    wa_free(mul_pow);
-    wa_free(d);
-    wa_free(res);
-    wa_free(pow);
-    wa_free(pow_two);
-    wa_free(rnd_num);
-    gfp_free(mod);
-
-    return ret;
-}
-
-int int_is_prime(WordArray *a, bool *is_prime)
-{
-    int ret = RET_OK;
-    *is_prime = false;
-    DO(int_fermat_primary_test(a, is_prime));
-    if (*is_prime) {
-        DO(int_rabin_miller_primary_test(a, is_prime));
-    }
-
-cleanup:
-
-    return ret;
-}
-
-/**
- * Обчислює факторіал.
- *
- * Необхідно, щоб розмір буфера fac був достатнім для
- * розміщення n!
- *
- * @param n ціле число
- * @param fac масив для n!
- */
-void factorial(size_t n, WordArray *fac)
-{
-    size_t i;
-    size_t j;
-    Dword product;
-    word_t carry = 0;
-
-    wa_one(fac);
-
-    for (i = 2; i <= n; i++) {
-        /* Після завершення циклу carry = 0 */
-        for (j = 0; j < fac->len; j++) {
-            word_mul_64(fac->buf[j], i, &product);
-            word_add_word_64(&product, carry, &product);
-            fac->buf[j] = product.lo;
-            carry = product.hi;
-        }
-        /* Інакше розмір буфера fac недостатній для розміщення n! */
-        ASSERT(carry == 0);
-    }
-}
-
-/**
- * Обчислює a * b / c.
- *
- * Необхідно, щоб b <= c.
- *
- * @param a велике ціле довжиною n
- * @param b ціле
- * @param c ціле
- * @param n розмір a у словах
- * @param abc масив для результату довжиною n
- *
- * @return код помилки в разі помилки виділення пам'яті
- */
-int int_mult_and_div(const WordArray *a, word_t b, word_t c, int n, WordArray *abc)
-{
-    int i;
-    Dword product;
-    word_t carry;
-    WordArray *ab = NULL;
-    int ret = RET_OK;
-
-    CHECK_PARAM(b <= c);
-
-    CHECK_NOT_NULL(ab = wa_alloc_with_zero(2 * n));
-
-    /* ab = a*b */
-    carry = 0;
-    for (i = 0; i < n; i++) {
-        word_mul_64(a->buf[i], b, &product);
-        word_add_word_64(&product, carry, &product);
-        ab->buf[i] = product.lo;
-        carry = product.hi;
-    }
-    ab->buf[n] = carry;
-
-    /* abc= ab/c */
-    wa_zero(abc);
-    abc->buf[0] = c;
-    int_div(ab, abc, ab, NULL);
-
-    wa_copy_part(ab, 0, n, abc);
-
-cleanup:
-
-    wa_free(ab);
-
-    return ret;
-}
-
-int int_get_naf_extra_add(const WordArray *in, const int *naf, int width, int *extra_addition)
-{
-    size_t i = 0;
-    int ret = RET_OK;
-    int nonzero = 0;
-    int extra_add_local = 0;
-    size_t bitlen = 0;
-
-    CHECK_PARAM(in != NULL);
-    CHECK_PARAM(naf != NULL);
-    CHECK_PARAM(extra_addition != NULL);
-
-    bitlen = int_bit_len(in);
-
-    for (i = 0; i < bitlen; i++) {
-        if (naf[i] != 0) {
-            ++nonzero;
         }
     }
 
-    extra_add_local = (int)((bitlen / (width + 1)) * 0.9);
-    extra_add_local -= nonzero;
-    if (extra_add_local < 0) {
-        extra_add_local = -1;
-    }
-    *extra_addition = extra_add_local;
+    *is_prime = true;
 
 cleanup:
+
+    gfp_free(gfp);
+    wa_free_private(w1);
+    wa_free_private(m);
+    wa_free_private(b);
+    wa_free_private(z);
 
     return ret;
 }
@@ -1446,169 +1123,20 @@ static const uint32_t PRIMES[NUMPRIMES] = {
     17789, 17791, 17807, 17827, 17837, 17839, 17851, 17863
 };
 
-static uint32_t int_mod_word(const WordArray *a, uint32_t w)
+bool int_has_small_factor(const WordArray *a)
 {
-    ByteArray *ba = NULL;
-    WordArray *wa = NULL;
-    WordArray *div = NULL;
-    uint32_t out = 0;
-    int ret;
+    size_t i, j;
 
-    CHECK_NOT_NULL(ba = ba_alloc_from_uint32(&w, 1));
-    CHECK_NOT_NULL(wa = wa_alloc_from_ba(ba));
-    CHECK_NOT_NULL(div = wa_alloc(a->len >> 1));
+    for (i = 0; i < NUMPRIMES; i++) {
+        uint64_t r = 0;
 
-    wa_change_len(wa, a->len >> 1);
-    int_div(a, wa, NULL, div);
-
-    out = (uint32_t)div->buf[0];
-
-cleanup:
-
-    ba_free(ba);
-    wa_free(wa);
-    wa_free(div);
-
-    return out;
-}
-
-/**
- * @param bits - кількість бітів для генерації випадкового числа
- * @return  - код помилки; згенероване просте число повертається через out
- */
-int int_gen_prime(const size_t bits, WordArray **out)
-{
-    WordArray *a = NULL;
-    ByteArray *rnd_bytes = NULL;
-    uint32_t gamma[NUMPRIMES];
-    uint32_t delta = 0;
-    uint32_t max_delta = 0xffffffffL - PRIMES[NUMPRIMES - 1];
-    size_t i = 0;
-    size_t bits_idxs = 0;
-    size_t bits_mod_8 = 0;
-    size_t last_byte_idx = 0;
-    size_t pre_last_byte_idx = 0;
-    size_t set_bit_num = 0;
-    size_t byte_len;
-    int ret = RET_OK;
-    bool is_prime = false;
-
-    CHECK_PARAM(bits >= 8);
-
-    //Генеруємо непарне велике число
-    byte_len = (bits + 7) >> 3;
-    CHECK_NOT_NULL(rnd_bytes = ba_alloc_by_len(byte_len));
-    DO(drbg_random(rnd_bytes));
-
-    bits_idxs = bits - 1;
-    bits_mod_8 = bits_idxs % 8;
-    last_byte_idx = ((bits + 7) >> 3) - 1;
-    pre_last_byte_idx = ((bits + 6) >> 3) - 1;
-    set_bit_num = (bits_mod_8);
-
-    //Встановлюємо молодший біт для отримання непарного числа
-    rnd_bytes->buf[0] |= 1;
-
-    //Встановлюємо останній (старший) біт
-    rnd_bytes->buf[last_byte_idx] |= 0x01 << set_bit_num;
-
-    //Обнуляємо все після останнього біта
-    rnd_bytes->buf[last_byte_idx] &= (uint8_t) (~(0xff << (bits_mod_8 + 1)));
-
-    if (set_bit_num == 0) {
-        set_bit_num = 8;
-    }
-    //Встановлюємо передостанній біт
-    rnd_bytes->buf[pre_last_byte_idx] |= 0x01 << ((set_bit_num - 1) % 8);
-
-    CHECK_NOT_NULL(a = wa_alloc_from_ba(rnd_bytes));
-
-    ba_free(rnd_bytes);
-    rnd_bytes = NULL;
-
-again:
-    if (bits % 256 == 0) {
-        //Обчислюємо гаму для отримання простого числа
-        if (bits < WORD_BIT_LENGTH) {
-            for (i = 0; i < NUMPRIMES && a->buf[0] < PRIMES[i]; i++) {
-                gamma[i] = int_mod_word(a, PRIMES[i]);
-            }
-        } else {
-            for (i = 0; i < NUMPRIMES; i++) {
-                gamma[i] = int_mod_word(a, PRIMES[i]);
-            }
+        for (j = a->len * WORD_BIT_LENGTH / 32; j-- > 0;) {
+            r = ((r << 32) | (uint32_t)(a->buf[j * 32 / WORD_BIT_LENGTH] >> (j * 32 % WORD_BIT_LENGTH))) % PRIMES[i];
         }
-        delta = 0;
-loop:
-        if (bits < WORD_BIT_LENGTH) {
-            for (i = 1; i < NUMPRIMES && a->buf[0] < PRIMES[i]; i++) {
-                if (((gamma[i] + delta) % PRIMES[i]) == 0) {
-                    delta += 2;
-                    if (delta > max_delta) {
-                        goto again;
-                    }
-                    goto loop;
-                }
-            }
-        } else {
-            for (i = 1; i < NUMPRIMES; i++) {
-                if (((gamma[i] + delta) % PRIMES[i]) <= 1) {
-                    delta += 2;
-                    if (delta > max_delta) {
-                        goto again;
-                    }
-                    goto loop;
-                }
-            }
-        }
-
-        a->buf[0] += delta;
-
-        if (bits < WORD_BIT_LENGTH) {
-            for (i = 1; i < NUMPRIMES && a->buf[0] < PRIMES[i]; i++) {
-                if (int_mod_word(a, PRIMES[i]) != 0) {
-                    continue;
-                } else {
-                    i = 0;
-                    a->buf[0] += 2;
-                    goto again;
-                }
-            }
-        } else {
-            for (i = 1; i < NUMPRIMES; i++) {
-                if (int_mod_word(a, PRIMES[i]) != 0) {
-                    continue;
-                } else {
-                    i = 0;
-                    a->buf[0] += 2;
-                    goto again;
-                }
-            }
+        if (r == 0) {
+            return true;
         }
     }
 
-    DO(int_is_prime(a, &is_prime));
-
-    if (!is_prime) {
-        a->buf[0] += 2;
-        if (a->buf[0] % 5 == 0) {
-            a->buf[0] += 2;
-        }
-        goto again;
-    }
-
-    if (int_bit_len(a) != bits) {
-        a->buf[0] += 2;
-        goto again;
-    }
-
-    *out = a;
-    a = NULL;
-
-cleanup:
-
-    wa_free(a);
-    ba_free(rnd_bytes);
-
-    return ret;
+    return false;
 }

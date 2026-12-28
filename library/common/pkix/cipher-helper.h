@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -33,6 +33,8 @@
 #include "oids.h"
 #include "uapkic.h"
 #include "uapkif.h"
+#include <functional>
+#include <vector>
 
 
 namespace UapkiNS {
@@ -51,8 +53,6 @@ namespace UapkiNS {
 
             //  The key length of the algorithm, bytes; 0 if the algorithm is not supported
             static size_t keySize (const std::string& algo);
-            static int cryptData (const UapkiNS::AlgorithmIdentifier& algoId, const ByteArray* baKey,
-                                const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut);
             static int decodeParams (const ByteArray* baEncoded, ByteArray** baIV);
             static int encodeParams (const ByteArray* baIV, ByteArray** baEncoded);
             static int generateKey (const size_t keyLen, ByteArray** baKey);
@@ -64,8 +64,6 @@ namespace UapkiNS {
         public:
             static const size_t SIZE_IV = 32;
 
-            static int cryptData (const UapkiNS::AlgorithmIdentifier& algoId, const ByteArray* baKey,
-                                const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut);
             static int decodeParams (const ByteArray* baEncoded, ByteArray** baIV);
             static int encodeParams (const ByteArray* baIV, ByteArray** baEncoded);
             static int generateKey (const size_t keyLen, ByteArray** baKey);
@@ -77,8 +75,6 @@ namespace UapkiNS {
         public:
             static const size_t SIZE_IV = 8;
 
-            static int cryptData (const UapkiNS::AlgorithmIdentifier& algoId, const ByteArray* baKey,
-                                const Direction direction, const ByteArray* baDataIn, ByteArray** baDataOut);
             static int decodeParams (const ByteArray* baEncoded, ByteArray** baIV, ByteArray** baDKE, const bool compressed = true);
             static int encodeParams (const ByteArray* baIV, const ByteArray* baDKE, ByteArray** baEncoded);
             static int generateKey (ByteArray** baKey);
@@ -86,6 +82,40 @@ namespace UapkiNS {
             static int getDKE (const Gost28147SboxId sboxId, ByteArray** baCompressedDKE);
 
         };  //  end class Gost28147
+
+        //  Encryption or decryption of the content of an envelope: DSTU 7624 CFB, GOST 28147 CFB or AES-CBC with
+        //  the padding. The content is not held as a whole: it is given to update() in pieces of any length, the
+        //  result goes to the function in portions, the last one from final()
+        class Content {
+        public:
+            typedef std::function<int(const uint8_t*, const size_t)> Writer;
+
+        private:
+            const Direction m_Direction;
+            const Writer    m_Writer;
+            AesCtx*         m_Aes;
+            Dstu7624Ctx*    m_Dstu7624;
+            Gost28147Ctx*   m_Gost28147;
+            std::vector<uint8_t>
+                            m_Portion;      //  What is not processed yet
+
+        public:
+            Content (const Direction direction, const Writer& writer);
+            ~Content (void);
+            Content (const Content&) = delete;
+            Content& operator= (const Content&) = delete;
+
+            int init (const UapkiNS::AlgorithmIdentifier& algoId, const ByteArray* baKey);
+            int update (const uint8_t* data, const size_t len);
+            int final (void);
+
+            //  The length of the encrypted content for the content of len bytes
+            static size_t encryptedSize (const std::string& algo, const size_t len);
+
+        private:
+            int processPortion (ByteArray** baOut);
+
+        };  //  end class Content
 
     }   //  end namespace Cipher
 

@@ -375,6 +375,6 @@ public static class DstuParameters
                 a.SequenceEqual(DSTU4145_M431_PB_BE)) return Uapki.KeyParameter.M431_PB;
         }
 
-        throw new UapkiException("Непідтримуваний параметр ключа");
+        throw new UapkiException(0x0407, "UNSUPPORTED_PARAMETER");
     }
 }

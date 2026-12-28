@@ -115,24 +115,6 @@ namespace UapkiNet {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Помилка криптобібліотеки.
-        /// </summary>
-        internal static string ErrorPrefix {
-            get {
-                return ResourceManager.GetString("ErrorPrefix", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Код помилки {0}.
-        /// </summary>
-        internal static string ErrorUnknownCode {
-            get {
-                return ResourceManager.GetString("ErrorUnknownCode", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Підпис.
         /// </summary>
         internal static string DigitalSignature {
@@ -714,6 +696,636 @@ namespace UapkiNet {
         internal static string Version {
             get {
                 return ResourceManager.GetString("Version", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-44.
+        /// </summary>
+        internal static string KeyAlgo_MlDsa44 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlDsa44", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-65.
+        /// </summary>
+        internal static string KeyAlgo_MlDsa65 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlDsa65", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-87.
+        /// </summary>
+        internal static string KeyAlgo_MlDsa87 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlDsa87", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-128s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_128s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_128s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-128f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_128f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_128f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-192s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_192s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_192s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-192f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_192f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_192f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-256s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_256s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_256s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-256f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaSha2_256f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaSha2_256f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-128s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_128s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_128s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-128f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_128f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_128f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-192s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_192s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_192s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-192f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_192f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_192f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-256s.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_256s {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_256s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-256f.
+        /// </summary>
+        internal static string KeyAlgo_SlhDsaShake_256f {
+            get {
+                return ResourceManager.GetString("KeyAlgo_SlhDsaShake_256f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-44.
+        /// </summary>
+        internal static string SignAlgo_MlDsa44 {
+            get {
+                return ResourceManager.GetString("SignAlgo_MlDsa44", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-65.
+        /// </summary>
+        internal static string SignAlgo_MlDsa65 {
+            get {
+                return ResourceManager.GetString("SignAlgo_MlDsa65", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-DSA-87.
+        /// </summary>
+        internal static string SignAlgo_MlDsa87 {
+            get {
+                return ResourceManager.GetString("SignAlgo_MlDsa87", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-128s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_128s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_128s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-128f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_128f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_128f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-192s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_192s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_192s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-192f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_192f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_192f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-256s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_256s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_256s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHA2-256f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaSha2_256f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaSha2_256f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-128s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_128s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_128s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-128f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_128f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_128f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-192s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_192s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_192s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-192f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_192f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_192f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-256s.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_256s {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_256s", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SLH-DSA-SHAKE-256f.
+        /// </summary>
+        internal static string SignAlgo_SlhDsaShake_256f {
+            get {
+                return ResourceManager.GetString("SignAlgo_SlhDsaShake_256f", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to .
+        /// </summary>
+        internal static string KeyParameter_None {
+            get {
+                return ResourceManager.GetString("KeyParameter_None", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SHAKE128.
+        /// </summary>
+        internal static string HashAlgo_Shake128 {
+            get {
+                return ResourceManager.GetString("HashAlgo_Shake128", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SHAKE256.
+        /// </summary>
+        internal static string HashAlgo_Shake256 {
+            get {
+                return ResourceManager.GetString("HashAlgo_Shake256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SM2.
+        /// </summary>
+        internal static string KeyAlgo_Sm2 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Sm2", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Ed25519.
+        /// </summary>
+        internal static string KeyAlgo_Ed25519 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Ed25519", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Ed448.
+        /// </summary>
+        internal static string KeyAlgo_Ed448 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Ed448", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to X25519.
+        /// </summary>
+        internal static string KeyAlgo_X25519 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_X25519", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to X448.
+        /// </summary>
+        internal static string KeyAlgo_X448 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_X448", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (128-64).
+        /// </summary>
+        internal static string KeyAlgo_Dstu9212_128_64 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu9212_128_64", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (256-128).
+        /// </summary>
+        internal static string KeyAlgo_Dstu9212_256_128 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu9212_256_128", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (384-192).
+        /// </summary>
+        internal static string KeyAlgo_Dstu9212_384_192 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu9212_384_192", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (512-256).
+        /// </summary>
+        internal static string KeyAlgo_Dstu9212_512_256 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu9212_512_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-KEM-512.
+        /// </summary>
+        internal static string KeyAlgo_MlKem512 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlKem512", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-KEM-768.
+        /// </summary>
+        internal static string KeyAlgo_MlKem768 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlKem768", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ML-KEM-1024.
+        /// </summary>
+        internal static string KeyAlgo_MlKem1024 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_MlKem1024", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 8961 (256-128).
+        /// </summary>
+        internal static string KeyAlgo_Dstu8961_256_128 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu8961_256_128", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 8961 (384-192).
+        /// </summary>
+        internal static string KeyAlgo_Dstu8961_384_192 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu8961_384_192", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 8961 (512-256).
+        /// </summary>
+        internal static string KeyAlgo_Dstu8961_512_256 {
+            get {
+                return ResourceManager.GetString("KeyAlgo_Dstu8961_512_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ЕК SM2.
+        /// </summary>
+        internal static string KeyParameter_Sm2 {
+            get {
+                return ResourceManager.GetString("KeyParameter_Sm2", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ECDSA з SHA3-224.
+        /// </summary>
+        internal static string SignAlgo_Ecdsa_Sha3_224 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ecdsa_Sha3_224", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ECDSA з SHA3-256.
+        /// </summary>
+        internal static string SignAlgo_Ecdsa_Sha3_256 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ecdsa_Sha3_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ECDSA з SHA3-384.
+        /// </summary>
+        internal static string SignAlgo_Ecdsa_Sha3_384 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ecdsa_Sha3_384", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ECDSA з SHA3-512.
+        /// </summary>
+        internal static string SignAlgo_Ecdsa_Sha3_512 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ecdsa_Sha3_512", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA512/224.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha512_224 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha512_224", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA512/256.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha512_256 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha512_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA3-224.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha3_224 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha3_224", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA3-256.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha3_256 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha3_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA3-384.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha3_384 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha3_384", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SHA3-512.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sha3_512 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sha3_512", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to RSA PKCS#1 v1.5 з SM3.
+        /// </summary>
+        internal static string SignAlgo_RsaPkcs_Sm3 {
+            get {
+                return ResourceManager.GetString("SignAlgo_RsaPkcs_Sm3", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SM2 з SM3.
+        /// </summary>
+        internal static string SignAlgo_Sm2_Sm3 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Sm2_Sm3", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Ed25519.
+        /// </summary>
+        internal static string SignAlgo_Ed25519 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ed25519", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Ed448.
+        /// </summary>
+        internal static string SignAlgo_Ed448 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Ed448", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (128-64).
+        /// </summary>
+        internal static string SignAlgo_Dstu9212_128_64 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Dstu9212_128_64", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (256-128).
+        /// </summary>
+        internal static string SignAlgo_Dstu9212_256_128 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Dstu9212_256_128", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (384-192).
+        /// </summary>
+        internal static string SignAlgo_Dstu9212_384_192 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Dstu9212_384_192", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to ДСТУ 9212 (512-256).
+        /// </summary>
+        internal static string SignAlgo_Dstu9212_512_256 {
+            get {
+                return ResourceManager.GetString("SignAlgo_Dstu9212_512_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SHA512/224.
+        /// </summary>
+        internal static string HashAlgo_Sha512_224 {
+            get {
+                return ResourceManager.GetString("HashAlgo_Sha512_224", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SHA512/256.
+        /// </summary>
+        internal static string HashAlgo_Sha512_256 {
+            get {
+                return ResourceManager.GetString("HashAlgo_Sha512_256", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to SM3.
+        /// </summary>
+        internal static string HashAlgo_Sm3 {
+            get {
+                return ResourceManager.GetString("HashAlgo_Sm3", resourceCulture);
             }
         }
     }

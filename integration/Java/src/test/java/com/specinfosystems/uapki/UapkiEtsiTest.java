@@ -31,8 +31,10 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Files;
-
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,8 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * VERIFY with the validation type FULL-ETSI: the report and the validation policy. Offline: the root of the test
- * signatures is not trusted and the status of their certificates is not available
+ * VERIFY with the validation type FULL-ETSI: the report and the validation policy
  */
 class UapkiEtsiTest {
     private static TestEnv env;
@@ -55,8 +56,8 @@ class UapkiEtsiTest {
         env = TestEnv.create("etsi");
         uapki = new Uapki();
         uapki.init(env.config(env.certDir("certs"), false));
-        attached = Files.readAllBytes(env.testData.resolve("atsv2-attached.p7s"));
-        detached = Files.readAllBytes(env.testData.resolve("atsv2-detached.p7s"));
+        attached = env.signature("dstu4145-m257-cades-b-lta.p7s");
+        detached = env.signature("dstu4145-m257-cades-bes-detached.p7s");
     }
 
     @AfterAll
@@ -96,7 +97,24 @@ class UapkiEtsiTest {
         assertEquals("timestamp", result.findObject(report.timeStamps().get(0)).objectType());
         assertEquals("certificate", result.findObject(report.signerInformation().signerCertificate()).objectType());
         assertEquals(report.signerInformation().signerCertificate(), report.signatureValidationStatus().certificateChain().signingCertificate());
-        assertNotNull(report.validationTimeInfo().bestSignatureTime().poeObject());
+        //  The root is not trusted, so the time-stamps prove no time
+        assertNull(report.validationTimeInfo().bestSignatureTime().poeObject());
+    }
+
+    @Test
+    void trustedRoot() throws Exception {
+        try (Uapki trusting = new Uapki()) {
+            trusting.init(env.trustingConfig(env.certDir("trusting")));
+            EtsiValidationResult result = trusting.verifyEtsi(attached, null);
+            SignatureValidationReport report = result.signatureValidationReports().get(0);
+            assertTrue(report.isTotalPassed());
+            assertEquals("VALID", result.findObject(report.validationTimeInfo().bestSignatureTime().poeObject()).statusCertificate());
+            SignatureValidationReport revoked = trusting.verifyEtsi(env.signature("signed-after-revocation-cades-t.p7s"), null)
+                    .signatureValidationReports().get(0);
+            assertFalse(revoked.isTotalPassed());
+            assertTrue(revoked.signatureValidationStatus().subIndications().stream().anyMatch(s -> s.startsWith("REVOKED")));
+            trusting.deinit();
+        }
     }
 
     @Test
@@ -105,7 +123,7 @@ class UapkiEtsiTest {
         assertEquals("TOTAL-FAILED", changed.signatureValidationStatus().mainIndication());
         assertEquals("HASH_FAILURE", changed.signatureValidationStatus().subIndications().get(0));
 
-        SignatureValidationReport byFile = uapki.verifyEtsiDetached(detached, env.testData.resolve("test-fox.txt").toString(), (String) null)
+        SignatureValidationReport byFile = uapki.verifyEtsiDetached(detached, env.pki.resolve("signatures/content.txt").toString(), (String) null)
                 .signatureValidationReports().get(0);
         assertFalse(byFile.signatureValidationStatus().subIndications().contains("HASH_FAILURE"));
 
@@ -119,14 +137,40 @@ class UapkiEtsiTest {
                 .signatureValidationReports().get(0).validationConstraintsEvaluationReport().signatureValidationPolicy().policyName());
 
         ValidationConstraintsEvaluationReport custom = uapki.verifyEtsi(attached, null,
-                        new ValidationPolicy(ValidationPolicy.ETSI_STRICT).setRevocationFreshness(60))
+                        new ValidationPolicy(ValidationPolicy.ETSI_STRICT).setRevocationFreshness(3600))
                 .signatureValidationReports().get(0).validationConstraintsEvaluationReport();
         assertEquals(ValidationPolicy.CUSTOM, custom.signatureValidationPolicy().policyName());
         assertEquals(ValidationPolicy.ETSI_STRICT, custom.signatureValidationPolicy().basedOn());
-        assertEquals("60", custom.constraint("revocationFreshnessChecker").validationConstraintParameter().value());
+        assertEquals("3600", custom.constraint("revocationFreshnessChecker").validationConstraintParameter().value());
+
+        AugmentResult augmented = uapki.augmentCms(attached, null, SignatureFormat.CADES_B_LTA);
+        assertNull(augmented.bytes());
+        assertEquals(0x1017, augmented.errorCode());
+        assertEquals("INDETERMINATE", augmented.signatureInfos().get(0).status());
+
+        List<CryptoAlgorithm> old = Stream.of("GOST34311", "DSTU7564-256", "SHA256").map(it -> new CryptoAlgorithm(it, null, "2000-01-01")).toList();
+        CryptoInformation crypto = uapki.verifyEtsi(attached, null, new ValidationPolicy(ValidationPolicy.ETSI_STRICT).setCryptographicAlgorithms(old))
+                .signatureValidationReports().get(0).signatureValidationStatus().associatedValidationReportData().stream()
+                .map(ValidationReportData::cryptoInformation).filter(Objects::nonNull).findFirst().orElseThrow();
+        assertFalse(crypto.secureAlgorithm());
+        assertEquals(Instant.parse("2000-01-01T00:00:00Z"), crypto.notAfter());
 
         //  What the library does not know is refused
         assertThrows(UapkiException.class, () -> uapki.verifyEtsi(attached, null, "Unknown"));
         assertThrows(UapkiException.class, () -> uapki.verifyEtsi(attached, null, new ValidationPolicy().setTsaExtendedKeyUsage("other")));
+    }
+
+    @Test
+    void policyOfInit() throws Exception {
+        assertEquals(ValidationPolicy.UKRAINE_DEFAULT, uapki.getUapkiInfo().init().validationPolicy());
+        try (Uapki strict = new Uapki()) {
+            strict.init(env.config(env.certDir("strict"), false).setValidationPolicy(new ValidationPolicy(ValidationPolicy.ETSI_STRICT)));
+            assertEquals(ValidationPolicy.ETSI_STRICT, strict.getUapkiInfo().init().validationPolicy());
+            assertEquals(ValidationPolicy.ETSI_STRICT, strict.verifyEtsi(attached, null)
+                    .signatureValidationReports().get(0).validationConstraintsEvaluationReport().signatureValidationPolicy().policyName());
+            assertEquals(ValidationPolicy.UKRAINE_DEFAULT, strict.verifyEtsi(attached, null, ValidationPolicy.UKRAINE_DEFAULT)
+                    .signatureValidationReports().get(0).validationConstraintsEvaluationReport().signatureValidationPolicy().policyName());
+            strict.deinit();
+        }
     }
 }

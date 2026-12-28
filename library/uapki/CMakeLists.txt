@@ -12,6 +12,12 @@ configure_file(
 
 option(UAPKI_DISABLE_COPY "Disable copying into out dir" OFF)
 option(UAPKI_PUBLIC_INTERNAL_INCLUDES "Exposes uapki library internal include files" OFF)
+#  The providers cm-pkcs12 (files) and cm-pkcs11 (tokens) are parts of the library uapki; their own libraries are
+#  not built. Other providers are still loaded by the name of their library. OFF: both are separate libraries
+option(UAPKI_BUILTIN_PROVIDERS "Build the providers cm-pkcs12 and cm-pkcs11 into the library uapki" ON)
+#  The libraries uapkic and uapkif are parts of the shared library uapki, which then needs no other library of the
+#  project. OFF: uapki is linked to the libraries uapkic and uapkif
+option(UAPKI_BUILTIN_LIBS "Build uapkic and uapkif into the library uapki" ON)
 
 if (DEFINED UAPKI_LIBS_TYPE)
     if (NOT UAPKI_LIBS_TYPE STREQUAL SHARED AND NOT UAPKI_LIBS_TYPE STREQUAL STATIC)
@@ -20,6 +26,12 @@ if (DEFINED UAPKI_LIBS_TYPE)
 else ()
     set(UAPKI_LIBS_TYPE SHARED)
 endif ()
+
+if(UAPKI_BUILTIN_LIBS AND (UAPKI_LIBS_TYPE STREQUAL SHARED))
+    set(UAPKI_BASE_LIBS uapkic-objects uapkif-objects)
+else()
+    set(UAPKI_BASE_LIBS uapkic uapkif)
+endif()
 
 set(UAPKI_INTERNAL_INCLUDES_MODE PRIVATE)
 if (UAPKI_PUBLIC_INTERNAL_INCLUDES)
@@ -56,15 +68,12 @@ if (WIN32)
     set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endif ()
 
-if(NOT WIN32 AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Android") AND (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS") AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten"))
-    find_package(CURL REQUIRED)
-endif()
-
 set(PATH_PRJ ${CMAKE_CURRENT_SOURCE_DIR})
 set(PATH_COMMON_CMAPI ${PATH_PRJ}/../common/cm-api)
 set(PATH_COMMON_JSON ${PATH_PRJ}/../common/json)
 set(PATH_COMMON_LOADERS ${PATH_PRJ}/../common/loaders)
 set(PATH_COMMON_MACROS ${PATH_PRJ}/../common/macros)
+set(PATH_COMMON_NET ${PATH_PRJ}/../common/net)
 set(PATH_COMMON_PKIX ${PATH_PRJ}/../common/pkix)
 set(PATH_COMMON_XML ${PATH_PRJ}/../common/xml)
 
@@ -75,6 +84,10 @@ aux_source_directory(${PATH_PRJ}/src UAPKI_SOURCES)
 aux_source_directory(${PATH_COMMON_PKIX} COMMON_SOURCES)
 aux_source_directory(${PATH_COMMON_JSON} JSON_SOURCES)
 aux_source_directory(${PATH_COMMON_XML} XML_SOURCES)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    #  A browser makes HTTP requests itself
+    aux_source_directory(${PATH_COMMON_NET} NET_SOURCES)
+endif()
 if(WIN32)
     set(RESOURCE_RC resource.rc)
 else()
@@ -88,47 +101,20 @@ add_library(${PROJECT_NAME} ${UAPKI_LIBS_TYPE}
     ${COMMON_SOURCES}
     ${PATH_COMMON_LOADERS}/cm-loader.cpp
     ${JSON_SOURCES}
+    ${NET_SOURCES}
     ${XML_SOURCES}
     ${RESOURCE_RC}
 )
 
-#  The headers of libcurl are always the ones of the project (the version of the prebuilt libraries), also where
-#  the system libcurl.so.4 is linked: an option the system headers do not know does not break the build, and
-#  an older libcurl at run time answers it with CURLE_UNKNOWN_OPTION
-set(CURL_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common/curl")
-target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${CURL_BASE_DIR}/include")
-
 if(WIN32)
-    if(CMAKE_GENERATOR_PLATFORM STREQUAL "ARM64")
-        target_link_libraries(${PROJECT_NAME} PRIVATE "${CURL_BASE_DIR}/builds/windows_arm64/libcurl.lib")
-    elseif(CMAKE_GENERATOR_PLATFORM STREQUAL "x64" OR CMAKE_GENERATOR_PLATFORM STREQUAL "AMD64")
-        target_link_libraries(${PROJECT_NAME} PRIVATE "${CURL_BASE_DIR}/builds/windows_x86-64/libcurl.lib")
-    elseif(CMAKE_GENERATOR_PLATFORM STREQUAL "Win32" OR CMAKE_GENERATOR_PLATFORM STREQUAL "x86")
-        target_link_libraries(${PROJECT_NAME} PRIVATE "${CURL_BASE_DIR}/builds/windows_x86/libcurl.lib")
-    else()
-        message(FATAL_ERROR "Unsupported Windows platform for prebuilt libcurl: '${CMAKE_GENERATOR_PLATFORM}'. Expected ARM64, x64/AMD64, or Win32/x86.")
-    endif()
-
-    target_link_libraries(${PROJECT_NAME} PRIVATE Ws2_32 Crypt32 Secur32 Normaliz Bcrypt Iphlpapi)
-    set(CURL_FOUND TRUE)
-endif()
-
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        "${CURL_BASE_DIR}/builds/ios/libcurl.a"
-        "${CURL_BASE_DIR}/builds/ios/libssl.a"
-        "${CURL_BASE_DIR}/builds/ios/libcrypto.a"
-        "-framework CoreFoundation"
-        "-framework Security"
-        z
-    )
-    set(CURL_FOUND TRUE)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32)
 endif()
 
 target_include_directories(uapki ${UAPKI_INTERNAL_INCLUDES_MODE}
     ${PATH_COMMON_CMAPI}
     ${PATH_COMMON_JSON}
     ${PATH_COMMON_MACROS}
+    ${PATH_COMMON_NET}
     ${PATH_COMMON_PKIX}
     ${PATH_COMMON_XML}
     ${PATH_PRJ}
@@ -143,6 +129,53 @@ target_include_directories(uapki ${UAPKI_INTERNAL_INCLUDES_MODE}
 set_target_properties(${PROJECT_NAME} PROPERTIES C_VISIBILITY_PRESET hidden)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
 
+if(UAPKI_BUILTIN_PROVIDERS)
+    #  A provider is compiled apart (its own include directories and CM_BUILTIN: the functions of the provider are
+    #  reached through its entry only) and its object files become a part of the library. The common sources
+    #  (pkix, json) are the ones of the library - they are not compiled the second time
+    function(uapki_builtin_provider NAME DEFINITION)
+        add_library(uapki-${NAME} OBJECT ${ARGN})
+        target_compile_definitions(uapki-${NAME} PRIVATE CM_BUILTIN)
+        target_include_directories(uapki-${NAME} PRIVATE
+            ${PATH_COMMON_CMAPI}
+            ${PATH_COMMON_JSON}
+            ${PATH_COMMON_LOADERS}
+            ${PATH_COMMON_MACROS}
+            ${PATH_COMMON_PKIX}
+            ${PATH_PRJ}/../common/cryptoki
+            ${PATH_PRJ}/../${NAME}/src
+            ${PATH_PRJ}/../${NAME}/src/storage
+            ${PATH_PRJ}/include
+            ${CMAKE_CURRENT_BINARY_DIR}
+        )
+        target_link_libraries(uapki-${NAME} PRIVATE ${UAPKI_BASE_LIBS})
+        set_target_properties(uapki-${NAME} PROPERTIES
+            POSITION_INDEPENDENT_CODE ON
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+        )
+        if(WIN32)
+            target_compile_definitions(uapki-${NAME} PRIVATE NOCRYPT)
+        endif()
+        target_sources(uapki PRIVATE $<TARGET_OBJECTS:uapki-${NAME}>)
+        target_compile_definitions(uapki PRIVATE ${DEFINITION})
+    endfunction()
+
+    aux_source_directory(${PATH_PRJ}/../cm-pkcs12/src CMP12_SRC_SOURCES)
+    aux_source_directory(${PATH_PRJ}/../cm-pkcs12/src/storage CMP12_STORAGE_SOURCES)
+    uapki_builtin_provider(cm-pkcs12 UAPKI_BUILTIN_CM_PKCS12
+        ${CMP12_SRC_SOURCES} ${CMP12_STORAGE_SOURCES})
+
+    #  No PKCS #11 libraries in a browser
+    if((NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten") AND (IS_DIRECTORY ${PATH_PRJ}/../cm-pkcs11))
+        aux_source_directory(${PATH_PRJ}/../cm-pkcs11/src CMP11_SRC_SOURCES)
+        aux_source_directory(${PATH_PRJ}/../cm-pkcs11/src/storage CMP11_STORAGE_SOURCES)
+        aux_source_directory(${PATH_PRJ}/../common/cryptoki CMP11_CRYPTOKI_SOURCES)
+        uapki_builtin_provider(cm-pkcs11 UAPKI_BUILTIN_CM_PKCS11
+            ${CMP11_SRC_SOURCES} ${CMP11_STORAGE_SOURCES} ${CMP11_CRYPTOKI_SOURCES})
+    endif()
+endif()
+
 if(NOT WIN32)
     if(APPLE)
         target_link_options(${PROJECT_NAME} PRIVATE "$<$<CONFIG:Release>:-Wl,-S>")
@@ -151,7 +184,18 @@ if(NOT WIN32)
     endif()
 else()
     target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_RC_VERSION_H)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE NOCRYPT)
+    #  NOMINMAX: windows.h must not define the macros min and max, std::min and std::max are used
+    target_compile_definitions(${PROJECT_NAME} PRIVATE NOCRYPT NOMINMAX)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    #  Only the functions of the library are exported, not the static C++ runtime of the NDK; the segments are
+    #  aligned for memory pages of 16 KB (NDK r28 and later do it by default)
+    target_link_options(${PROJECT_NAME} PRIVATE
+        "-Wl,--version-script=${PATH_PRJ}/uapki-android.ver"
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384"
+    )
 endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES
@@ -161,13 +205,19 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE UAPKI_LIBRARY)
 target_compile_definitions(${PROJECT_NAME} PRIVATE UAPKI_VERSION_STRING="${PROJECT_VERSION}${UAPKI_VERSION_SUFFIX}")
-target_link_libraries(${PROJECT_NAME} ${UAPKI_INTERNAL_INCLUDES_MODE} uapkic uapkif)
+target_link_libraries(${PROJECT_NAME} ${UAPKI_INTERNAL_INCLUDES_MODE} ${UAPKI_BASE_LIBS})
+if(UAPKI_BASE_LIBS STREQUAL "uapkic-objects;uapkif-objects")
+    #  what the library uapkic is linked to
+    if(UNIX AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Android") AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten"))
+        target_link_libraries(${PROJECT_NAME} PRIVATE pthread)
+    endif()
+    if(WIN32)
+        target_link_libraries(${PROJECT_NAME} PRIVATE bcrypt)
+    endif()
+endif()
 
 if(UNIX AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten"))
     target_link_libraries(${PROJECT_NAME} PRIVATE dl)
-    if((NOT CMAKE_SYSTEM_NAME STREQUAL "Android") AND (NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
-        target_link_libraries(${PROJECT_NAME} PRIVATE curl)
-    endif()
 endif()
 
 if(NOT UAPKI_DISABLE_COPY)

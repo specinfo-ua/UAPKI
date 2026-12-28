@@ -162,6 +162,9 @@ namespace Tsp {
         Pkcs7::SignedDataParser& getSignedDataParser (void) {
             return m_SignedDataParser;
         }
+        const Pkcs7::SignedDataParser& getSignedDataParser (void) const {
+            return m_SignedDataParser;
+        }
 
     };  //  end class TsTokenParser
 

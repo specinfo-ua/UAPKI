@@ -4,7 +4,7 @@
     Sessions test of the .NET integration (console app, exit code = number of failed checks).
     Build/run without the runtime packs of all RIDs:
       dotnet run -c Release -p:RuntimeIdentifiers= -p:PublishTrimmed=false
-    Environment: UAPKI_CM_PROVIDERS (directory with cm-pkcs12), UAPKI_TEST_DATA (library/test/data);
+    Environment: UAPKI_TEST_DATA (library/test/data);
     the native uapki library must be found by the loader (PATH / LD_LIBRARY_PATH).
   -->
 

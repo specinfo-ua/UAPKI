@@ -59,7 +59,7 @@ public partial class Uapki
     {
         /// <summary>"UkraineDefault" (default) or "EtsiStrict"</summary>
         public string? BasedOn { get; init; }
-        /// <summary>Freshness of the data on the status of a certificate, minutes</summary>
+        /// <summary>Freshness of the data on the status of a certificate, seconds 0-86400</summary>
         public int? RevocationFreshness { get; init; }
         /// <summary>"allowAdditional" or "strict": key purposes of a time-stamping certificate besides id-kp-timeStamping</summary>
         public string? TsaExtendedKeyUsage { get; init; }
@@ -117,6 +117,29 @@ public partial class Uapki
         public string? RevocationReason { get; init; }
     }
 
+    /// <summary>
+    /// A cryptographic algorithm that is not reliable any more (ETSI TS 119 102-2, 4.3.12.7)
+    /// </summary>
+    public class CryptoInformation
+    {
+        /// <summary>The certificate the algorithm is of; null - the signature itself</summary>
+        public string? ValidationObjectId { get; init; }
+
+        /// <summary>URI of the algorithm (ETSI TS 119 312)</summary>
+        public string Algorithm { get; init; } = string.Empty;
+
+        /// <summary>Size of the key, bits</summary>
+        public int? KeySize { get; init; }
+        public bool SecureAlgorithm { get; init; }
+
+        [JsonPropertyName("notAfter")]
+        public string NotAfterRaw { get; init; } = string.Empty;
+
+        /// <summary>The algorithm was considered reliable up to this time</summary>
+        [JsonIgnore]
+        public DateTime NotAfter => ConvertUtcTimeToDateTime(NotAfterRaw);
+    }
+
     public class TypedData
     {
         public string Type { get; init; } = string.Empty;
@@ -137,6 +160,7 @@ public partial class Uapki
         public CertificateChainRefs? CertificateChain { get; init; }
         public string? RelatedValidationObject { get; init; }
         public RevocationStatusInformation? RevocationStatusInformation { get; init; }
+        public CryptoInformation? CryptoInformation { get; init; }
         public AdditionalValidationReportData? AdditionalValidationReportData { get; init; }
 
         private string? Typed(string type) => AdditionalValidationReportData?.ReportData?.Find(d => d.Type == type)?.Value;
@@ -209,7 +233,8 @@ public partial class Uapki
     }
 
     /// <summary>
-    /// The quality of a signature that passed, by the statements of the signing certificate (Basis "certificate")
+    /// The quality of a signature that passed, by a trusted list. Without a list (Basis "certificate") the statements of
+    /// the signing certificate are not confirmed: "AdESig" or "AdESeal"
     /// </summary>
     public class SignatureQuality
     {
@@ -219,8 +244,31 @@ public partial class Uapki
         public string? Basis { get; init; }
         /// <summary>For the basis "trustedList": the list confirms what the certificate states</summary>
         public bool? ConfirmedByTrustedList { get; init; }
+        /// <summary>
+        /// Why the list does not confirm it: "NO_QUALIFIED_SERVICE", "SERVICE_WITHDRAWN", "LIST_OF_ANOTHER_COUNTRY",
+        /// "ANOTHER_PROVIDER", "SEVERAL_PROVIDERS", "LEGISLATION_OF_ANOTHER_COUNTRY", "SERVICE_NOT_UNDERSTOOD",
+        /// "CERTIFICATE_NOT_QUALIFIED" or "QUALIFICATION_NOT_DETERMINED"
+        /// </summary>
+        public string? NotConfirmedReason { get; init; }
+
+        [JsonPropertyName("notConfirmedTime")]
+        public string? NotConfirmedTimeRaw { get; init; }
+
+        /// <summary>The time the reason is about: the best signature time or the time the certificate was issued at</summary>
+        [JsonIgnore]
+        public DateTime? NotConfirmedTime => NotConfirmedTimeRaw is null ? null : ConvertUtcTimeToDateTime(NotConfirmedTimeRaw);
+
+        /// <summary>
+        /// Remarks on the trusted lists of the CAs of the chain: "LIST_NEXT_UPDATE_PASSED", "LIST_VERSION_NOT_KNOWN"
+        /// </summary>
+        public List<string>? Warnings { get; init; }
         /// <summary>The service of the trusted list (listId, type, tspName, serviceName)</summary>
         public TrustService? TrustService { get; init; }
+        /// <summary>
+        /// What the trusted list says about this certificate (ETSI TS 119 612, 5.5.9.2.3): "NotQualified", "QCWithQSCD",
+        /// "QCNoQSCD"...
+        /// </summary>
+        public List<string>? Qualifiers { get; init; }
         public List<string>? QcStatements { get; init; }
 
         [JsonIgnore]
@@ -262,18 +310,56 @@ public partial class Uapki
         public List<ValidationConstraint>? ValidationConstraints { get; init; }
     }
 
+    /// <summary>
+    /// The past validation of a signature or a time-stamp (ETSI EN 319 102-1, 5.6.2.4)
+    /// </summary>
+    public class PastValidationItem
+    {
+        /// <summary>The identifier of the time-stamp; null - the signature</summary>
+        public string? Id { get; init; }
+        /// <summary>"PASSED" or "NO_POE"</summary>
+        public string Status { get; init; } = string.Empty;
+        /// <summary>Why it did not pass</summary>
+        public string? Reason { get; init; }
+        /// <summary>Why the control time is not the current time</summary>
+        public string? ControlTimeReason { get; init; }
+
+        [JsonPropertyName("controlTime")]
+        public string? ControlTimeRaw { get; init; }
+
+        [JsonIgnore]
+        public DateTime? ControlTime => ControlTimeRaw is null ? null : ConvertUtcTimeToDateTime(ControlTimeRaw);
+
+        public ProofOfExistence? Poe { get; init; }
+    }
+
+    public class PastValidation
+    {
+        public PastValidationItem Signature { get; init; } = new PastValidationItem();
+        public List<PastValidationItem>? TimeStamps { get; init; }
+    }
+
     public class SignatureValidationReport
     {
         public int SignerInfoIndex { get; init; }
+
+        /// <summary>The report on this signature is not complete: the error; null - complete</summary>
+        public string? ReportError { get; init; }
         public SignatureIdentifier? SignatureIdentifier { get; init; }
         public ValidationStatus SignatureValidationStatus { get; init; } = new ValidationStatus();
         public SignatureValidationProcess? SignatureValidationProcess { get; init; }
         public ValidationTimeInfo? ValidationTimeInfo { get; init; }
+        /// <summary>null - the past validation was not needed</summary>
+        public PastValidation? PastValidation { get; init; }
         public SignersDocument? SignersDocument { get; init; }
         public SignerInformation? SignerInformation { get; init; }
         public SignatureQuality? SignatureQuality { get; init; }
         public ValidationConstraintsEvaluationReport? ValidationConstraintsEvaluationReport { get; init; }
         public string SignatureFormat { get; init; } = string.Empty;
+        /// <summary>XAdES: what is signed</summary>
+        public List<XadesReference>? References { get; init; }
+        /// <summary>Warnings about the verification result, the same as of the other validation types</summary>
+        public List<string>? Warnings { get; init; }
 
         [JsonPropertyName("signAlgo")]
         public string SignAlgoOid { get; init; } = string.Empty;
@@ -298,7 +384,7 @@ public partial class Uapki
 
         /// <summary>The constraints that did not pass and are remarks by the policy</summary>
         [JsonIgnore]
-        public List<ValidationConstraint> Warnings =>
+        public List<ValidationConstraint> WarningConstraints =>
             ValidationConstraintsEvaluationReport?.ValidationConstraints?.FindAll(c => c.IsWarning) ?? new List<ValidationConstraint>();
     }
 
@@ -312,16 +398,25 @@ public partial class Uapki
         public string ObjectType { get; init; } = string.Empty;
 
         //  A certificate
+        [JsonPropertyName("CN")]
         public string? CN { get; init; }
         public Validity? Validity { get; init; }
         public bool? SelfSigned { get; init; }
         public bool? Trusted { get; init; }
         public string? IssuerCertId { get; init; }
+        /// <summary>
+        /// Why the status of the signer of revocation data was not looked for: "ocspNoCheck", "noRevocationAvailable" or
+        /// "trustedList"; null - it was
+        /// </summary>
+        public string? RevocationNotChecked { get; init; }
 
         //  A time-stamp
         /// <summary>"CONTENT", "SIGNATURE", "ARCHIVE" or "ARCHIVE-V2"</summary>
         public string? TimeStampType { get; init; }
-        /// <summary>For a time-stamp whose certificate is in a trusted list: "QTSA" or "TSA"</summary>
+        /// <summary>
+        /// For a time-stamp whose service a trusted list names by the certificate of the service or of a CA of its chain:
+        /// "QTSA" or "TSA"
+        /// </summary>
         public string? TimeStampQualification { get; init; }
         public ProofOfExistence? PoeProvisioning { get; init; }
         public ValidationObjectReport? ValidationReport { get; init; }
@@ -337,8 +432,12 @@ public partial class Uapki
         [JsonPropertyName("hashAlgo")]
         public string? HashAlgoOid { get; init; }
 
+        /// <summary>The hash of the data that is time-stamped</summary>
+        public byte[]? HashedMessage { get; init; }
         public string? StatusDigest { get; init; }
         public string? StatusSignature { get; init; }
+        /// <summary>Status of the certificate of the TSA, see TimeStampInfo.StatusCertificate</summary>
+        public string? StatusCertificate { get; init; }
         public string? SignerCertId { get; init; }
     }
 
@@ -358,13 +457,6 @@ public partial class Uapki
 
         /// <summary>The validation object with the identifier (a certificate identifier, a time-stamp identifier)</summary>
         public ValidationObject? FindObject(string id) => SignatureValidationObjects.Find(o => o.Id == id);
-    }
-
-    private class EtsiVerifyResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public EtsiValidationResult? Result { get; init; }
     }
 
     private class EtsiOptions
@@ -411,27 +503,30 @@ public partial class Uapki
     /// </summary>
     public string? EtsiProofOfExistenceTime { get; set; }
 
+    /// <summary>
+    /// VerifyEtsi... give the content of the signature in the result (EtsiValidationResult.Content)
+    /// </summary>
+    public bool EtsiReturnContent { get; set; }
+
+    private EtsiOptions NewEtsiOptions(string? policyName, ValidationPolicy? policy, int? signerInfoIndex)
+    {
+        return new EtsiOptions() { VerifySignerInfoIndex = signerInfoIndex, ValidationPolicy = PolicyElement(policyName, policy), ProofOfExistenceTime = EtsiProofOfExistenceTime };
+    }
+
     private EtsiValidationResult VerifyEtsiRequest(SignedData signature, string? policyName, ValidationPolicy? policy, int? signerInfoIndex)
     {
-        var parameters = new EtsiVerifyParams()
+        //  The error of the method is what stops the whole validation; what is found for a signature is in its report
+        return Call(Request("VERIFY", new EtsiVerifyParams()
         {
             Signature = signature,
-            Options = new EtsiOptions() { VerifySignerInfoIndex = signerInfoIndex, ValidationPolicy = PolicyElement(policyName, policy), ProofOfExistenceTime = EtsiProofOfExistenceTime },
-            ReturnContent = false
-        };
-        string verify_cmd = Request("VERIFY", parameters, jsonCtx.EtsiVerifyParams);
-
-        //  The error of the method is what stops the whole validation; what is found for a signature is in its report
-        var ret = JsonSerializer.Deserialize(Process(verify_cmd), jsonCtx.EtsiVerifyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result ?? throw new UapkiException(0x2001);
+            Options = NewEtsiOptions(policyName, policy, signerInfoIndex),
+            ReturnContent = EtsiReturnContent
+        }, jsonCtx.EtsiVerifyParams), jsonCtx.EtsiValidationResult);
     }
 
     /// <summary>
-    /// Validates a signature with the validation type "FULL-ETSI" and a predefined policy (null - the default one,
-    /// "UkraineDefault"). content - the data of a signature without encapsulated content, else null
+    /// Validates a signature with the validation type "FULL-ETSI" and a predefined policy (null - the one of
+    /// Config.ValidationPolicy, by default "UkraineDefault"). content - the data of a signature without encapsulated content, else null
     /// </summary>
     public EtsiValidationResult VerifyEtsi(byte[] signature, byte[]? content = null, string? policyName = null, int? signerInfoIndex = null)
     {

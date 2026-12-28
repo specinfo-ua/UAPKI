@@ -119,6 +119,12 @@ namespace Util {
         bool* critical,
         ByteArray** baExtnValue
     );
+    //  A critical extension that is not processed: not one of knownExtensions, or a repeated one (only the first instance is
+    //  read, and RFC 5280, 4.2 allows no other)
+    bool hasUnknownCriticalExtension (
+        const Extensions_t* extns,
+        const std::vector<const char*>& knownExtensions
+    );
 
     bool equalValueOctetString (
         const OCTET_STRING_t& octetString1,

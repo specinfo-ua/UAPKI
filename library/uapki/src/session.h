@@ -33,6 +33,7 @@
 #include "cm-providers.h"
 #include "cm-storage-proxy.h"
 #include "crl-store.h"
+#include "document-store.h"
 #include "library-config.h"
 #include "parson.h"
 #include <condition_variable>
@@ -87,6 +88,8 @@ class Session {
                 m_CerStore;
     std::unique_ptr<Crl::CrlStore>
                 m_CrlStore;
+    RecentDocuments
+                m_RecentDocuments;
     std::vector<std::shared_ptr<CmProvider>>
                 m_Providers;
     std::unique_ptr<CmStorageProxy>
@@ -111,6 +114,9 @@ public:
     }
     Crl::CrlStore* crlStore (void) {
         return m_CrlStore.get();
+    }
+    RecentDocuments& recentDocuments (void) {
+        return m_RecentDocuments;
     }
 
     int initCryptoLibrary (
@@ -165,13 +171,19 @@ public:
 //  certificates are looked up in the session first and then in the shared memory, CRLs come from the
 //  shared memory only, and a session that was not initialized borrows the shared memory's configuration.
 //  The stores are resolved when a method asks for them, i.e. after the gates are held.
+//  What comes with a document or from the network in the request gets into the stores of the request (DocumentStore): cerStore(), crlStore(). What the
+//  application gives (ADD_CERT, ADD_CRL, the certificates of a storage) - into the ones of the session: sessionCerStore(), sessionCrlStore()
 class Context {
     Session&    m_Session;
     std::shared_ptr<Session>
                 m_Shared;
     const bool  m_IsSharedMemory;
+    std::shared_ptr<DocumentStore>
+                m_Document;
     std::unique_ptr<Cert::CerStore>
-                m_CerView;
+                m_SessionCerView, m_CerView;
+
+    DocumentStore& document (void);
 
 public:
     Context (
@@ -179,6 +191,7 @@ public:
         std::shared_ptr<Session> shared = std::shared_ptr<Session>(),
         const bool isSharedMemory = false
     );
+    ~Context (void);
 
     Session& session (void) {
         return m_Session;
@@ -192,6 +205,8 @@ public:
     LibraryConfig* config (void);
     Cert::CerStore* cerStore (void);
     Crl::CrlStore* crlStore (void);
+    Cert::CerStore* sessionCerStore (void);
+    Crl::CrlStore* sessionCrlStore (void);
 
     size_t countProviders (void) const {
         return m_Session.countProviders();

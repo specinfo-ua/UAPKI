@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -77,16 +77,10 @@ typedef enum {
     EC_PARAMS_ID_BRAINPOOL_P256_R1 = 33,
     EC_PARAMS_ID_BRAINPOOL_P384_R1 = 34,
     EC_PARAMS_ID_BRAINPOOL_P512_R1 = 35,
-    EC_PARAMS_ID_GOST_P256_A = 36,
-    EC_PARAMS_ID_GOST_P256_B = 37,
-    EC_PARAMS_ID_GOST_P256_C = 38,
-    EC_PARAMS_ID_GOST_P512_A = 39,
-    EC_PARAMS_ID_GOST_P512_B = 40,
     EC_PARAMS_ID_SM2_P256 = 41,
     EC_PARAMS_ID_CN_P256 = 42,
     EC_PARAMS_ID_CN_B257 = 43,
-    EC_PARAMS_ID_DSTU4145_M163_PB_TEST = 44,
-    EC_PARAMS_ID_GOST_P256_TEST = 45
+    EC_PARAMS_ID_DSTU4145_M163_PB_TEST = 44
 } EcParamsId;
 
 typedef enum {

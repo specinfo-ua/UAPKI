@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -52,22 +52,10 @@ typedef struct RsaCtx_st RsaCtx;
 UAPKIC_EXPORT RsaCtx *rsa_alloc(void);
 
 /**
- * Генерує особистий ключ RSA.
+ * Генерує особистий ключ RSA (FIPS 186-5, A.1.3). Усі числа - від старшого байта до молодшого.
  *
- * @param bits довжина ключа в бітах
- * @param e відкрита експонента
- * @param n модуль
- * @param d особиста експонента
- * @return код помилки
- */
-UAPKIC_EXPORT int rsa_generate_privkey(const size_t bits, const ByteArray *e,
-        ByteArray **n, ByteArray **d);
-
-/**
- * Генерує особистий ключ RSA.
- *
- * @param bits довжина ключа в бітах
- * @param e відкрита експонента
+ * @param bits довжина ключа в бітах, від 2048 до 8192, кратна 256
+ * @param e відкрита експонента, непарна, 2^16 < e < 2^256
  * @param n модуль
  * @param d особиста експонента
  * @param p просте число №1
@@ -79,23 +67,6 @@ UAPKIC_EXPORT int rsa_generate_privkey(const size_t bits, const ByteArray *e,
  */
 UAPKIC_EXPORT int rsa_generate_privkey_ext(const size_t bits, const ByteArray *e,
         ByteArray **n, ByteArray **d, ByteArray **p, ByteArray **q, ByteArray **dmp1, ByteArray **dmq1, ByteArray **iqmp);
-
-/**
- * Перевіряє особистий ключ RSA.
- *
- * @param ctx контекст RSA
- * @param n модуль
- * @param e відкрита експонента
- * @param d особиста експонента
- * @param p просте число №1
- * @param q просте число №2
- * @param dmp1 d mod (p-1)
- * @param dmq1 d mod (q-1)
- * @param iqmp обернений елемент q за модулем p
- * @return код помилки
- */
-UAPKIC_EXPORT bool rsa_validate_key(RsaCtx *ctx, const ByteArray *n, const ByteArray *e, const ByteArray *d,
-        const ByteArray *p, const ByteArray *q, const ByteArray *dmp1, const ByteArray *dmq1, const ByteArray *iqmp);
 
 /**
  * Ініціалізація контексту RSA для шифрування в режимі OAEP.
@@ -168,6 +139,24 @@ UAPKIC_EXPORT int rsa_init_sign_pkcs1_v1_5(RsaCtx *ctx, HashAlg hash_alg, const 
 UAPKIC_EXPORT int rsa_init_verify_pkcs1_v1_5(RsaCtx *ctx, HashAlg hash_alg, const ByteArray *n, const ByteArray *e);
 
 /**
+ * Задає множники модуля для операції з особистим ключем за китайською теоремою про лишки (RFC 8017, 5.1.2):
+ * підпис і розшифрування стають у кілька разів швидшими. Викликається після ініціалізації контексту для
+ * підпису або розшифрування; без цього виклику (або якщо він повернув помилку) контекст працює з
+ * особистою експонентою.
+ *
+ * @param ctx контекст RSA
+ * @param e відкрита експонента
+ * @param p перший простий множник
+ * @param q другий простий множник
+ * @param dp d mod (p - 1)
+ * @param dq d mod (q - 1)
+ * @param qinv q^(-1) mod p
+ * @return код помилки
+ */
+UAPKIC_EXPORT int rsa_set_crt(RsaCtx *ctx, const ByteArray *e, const ByteArray *p, const ByteArray *q,
+        const ByteArray *dp, const ByteArray *dq, const ByteArray *qinv);
+
+/**
  * Ініціалізує контекст RSA для формування ЕЦП згідно з RSA-PSS.
  *
  * @param ctx контекст RSA
@@ -236,12 +225,6 @@ UAPKIC_EXPORT int rsa_verify(RsaCtx* ctx, const ByteArray* hash, const ByteArray
  * @param ctx контекст RSA
  */
 UAPKIC_EXPORT void rsa_free(RsaCtx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму RSA.
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int rsa_self_test(void);
 
 #ifdef  __cplusplus
 }

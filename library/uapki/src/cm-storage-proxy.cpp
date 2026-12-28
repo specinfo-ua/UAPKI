@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -301,7 +301,7 @@ int CmStorageProxy::sessionAddCertificate (
 }
 
 int CmStorageProxy::sessionDeleteCertificate (
-        const ByteArray* baKeyId
+        const ByteArray* baCertId
 )
 {
     lock_guard<mutex> lock(m_Mutex);
@@ -309,7 +309,7 @@ int CmStorageProxy::sessionDeleteCertificate (
     if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
     if (!m_Session->deleteCertificate) return RET_UAPKI_NOT_SUPPORTED;
 
-    const int ret = (int)m_Session->deleteCertificate(m_Session, (const CM_BYTEARRAY*)baKeyId);
+    const int ret = (int)m_Session->deleteCertificate(m_Session, (const CM_BYTEARRAY*)baCertId);
     return ret;
 }
 
@@ -418,6 +418,50 @@ int CmStorageProxy::keyGetInfo (
         *baKeyId = ba_copy_with_alloc((const ByteArray*)cmba_keyid, 0, 0);
     }
     cmbaFree(cmba_keyid);
+    return ret;
+}
+
+int CmStorageProxy::keyExport (
+        ByteArray** baPrivateKeyInfo
+)
+{
+    lock_guard<mutex> lock(m_Mutex);
+
+    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
+    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
+    if (!m_SelectedKey->exportKey) return RET_UAPKI_NOT_SUPPORTED;
+    if (!baPrivateKeyInfo) return RET_UAPKI_INVALID_PARAMETER;
+
+    CM_BYTEARRAY* cmba_key = nullptr;
+    const int ret = (int)m_SelectedKey->exportKey(m_Session, nullptr, &cmba_key);
+    if (ret == RET_OK) {
+        *baPrivateKeyInfo = ba_copy_with_alloc((const ByteArray*)cmba_key, 0, 0);
+    }
+    if (cmba_key) {
+        //  The copy of the provider is wiped before it is given back
+        (void)ba_set((ByteArray*)cmba_key, 0);
+    }
+    cmbaFree(cmba_key);
+    return (ret == RET_OK && !*baPrivateKeyInfo) ? RET_UAPKI_GENERAL_ERROR : ret;
+}
+
+int CmStorageProxy::keyGetState (
+        string& keyState
+)
+{
+    lock_guard<mutex> lock(m_Mutex);
+
+    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
+    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
+    //  getState is in the table of the key since the version 2 of the interface
+    if ((m_SelectedKey->version < 2) || !m_SelectedKey->getState) return RET_UAPKI_NOT_SUPPORTED;
+
+    CM_JSON_PCHAR json_keystate = nullptr;
+    const int ret = (int)m_SelectedKey->getState(m_Session, &json_keystate);
+    if ((ret == RET_OK) && json_keystate) {
+        keyState = string((char*)json_keystate);
+    }
+    cmFree(json_keystate);
     return ret;
 }
 
@@ -539,7 +583,8 @@ int CmStorageProxy::keySetOtp (
 int CmStorageProxy::keySign (
         const string& signAlgo,
         const ByteArray* baSignAlgoParams,
-        const vector<ByteArray*>& vbaHashes,
+        const CM_SIGN_TYPE type,
+        const vector<const ByteArray*>& abaData,
         vector<ByteArray*>& vbaSignatures
 )
 {
@@ -547,20 +592,23 @@ int CmStorageProxy::keySign (
 
     if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
     if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
-    if (!m_SelectedKey->sign) return RET_UAPKI_NOT_SUPPORTED;
-    if (vbaHashes.empty()) return RET_UAPKI_INVALID_PARAMETER;
+    if (abaData.empty()) return RET_UAPKI_INVALID_PARAMETER;
 
+    //  signBuffers is in the table of the key since the version 3 of the interface
     CM_BYTEARRAY** cmba_signatures = nullptr;
-    const int ret = (int)m_SelectedKey->sign(
-        m_Session,
-        (const CM_UTF8_CHAR*)signAlgo.c_str(),
-        (const CM_BYTEARRAY*)baSignAlgoParams,
-        (uint32_t)vbaHashes.size(),
-        (const CM_BYTEARRAY**)vbaHashes.data(),
-        &cmba_signatures
-    );
+    const int ret = ((m_SelectedKey->version >= 3) && m_SelectedKey->signBuffers)
+        ? (int)m_SelectedKey->signBuffers(
+            m_Session,
+            (const CM_UTF8_CHAR*)signAlgo.c_str(),
+            (const CM_BYTEARRAY*)baSignAlgoParams,
+            type,
+            (uint32_t)abaData.size(),
+            (const CM_BYTEARRAY**)abaData.data(),
+            &cmba_signatures
+        )
+        : keySignHashes(signAlgo, baSignAlgoParams, type, abaData, &cmba_signatures);
     if (ret == RET_OK) {
-        vbaSignatures.resize(vbaHashes.size());
+        vbaSignatures.resize(abaData.size());
         for (size_t i = 0; i < vbaSignatures.size(); i++) {
             vbaSignatures[i] = ba_copy_with_alloc((const ByteArray*)cmba_signatures[i], 0, 0);
         }
@@ -569,106 +617,46 @@ int CmStorageProxy::keySign (
     return ret;
 }
 
-int CmStorageProxy::keySignInit (
-        const string& signAlgo,
-        const ByteArray* baSignAlgoParams
-)
-{
-    lock_guard<mutex> lock(m_Mutex);
-
-    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
-    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
-    if (!m_SelectedKey->signInit) return RET_UAPKI_NOT_SUPPORTED;
-
-    const int ret = (int)m_SelectedKey->signInit(m_Session, (const CM_UTF8_CHAR*)signAlgo.c_str(), (const CM_BYTEARRAY*)baSignAlgoParams);
-    return ret;
-}
-
-int CmStorageProxy::keySignUpdate (
-        const ByteArray* baData
-)
-{
-    lock_guard<mutex> lock(m_Mutex);
-
-    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
-    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
-    if (!m_SelectedKey->signUpdate) return RET_UAPKI_NOT_SUPPORTED;
-
-    const int ret = (int)m_SelectedKey->signUpdate(m_Session, (const CM_BYTEARRAY*)baData);
-    return ret;
-}
-
-int CmStorageProxy::keySignFinal (
-        ByteArray** baSignature
-)
-{
-    lock_guard<mutex> lock(m_Mutex);
-
-    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
-    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
-    if (!m_SelectedKey->signFinal) return RET_UAPKI_NOT_SUPPORTED;
-    if (!baSignature) return RET_UAPKI_INVALID_PARAMETER;
-
-    CM_BYTEARRAY* cmba_signature = nullptr;
-    const int ret = (int)m_SelectedKey->signFinal(m_Session, &cmba_signature);
-    if (ret == RET_OK) {
-        *baSignature = ba_copy_with_alloc((const ByteArray*)cmba_signature, 0, 0);
-    }
-    cmbaFree(cmba_signature);
-    return ret;
-}
-
-int CmStorageProxy::keySignData (
+int CmStorageProxy::keySignHashes (
         const string& signAlgo,
         const ByteArray* baSignAlgoParams,
-        const ByteArray* baData,
-        ByteArray** baSignature
+        const CM_SIGN_TYPE type,
+        const vector<const ByteArray*>& abaData,
+        CM_BYTEARRAY*** abaSignatures
 )
 {
-    lock_guard<mutex> lock(m_Mutex);
-
-    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
-    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
     if (!m_SelectedKey->sign) return RET_UAPKI_NOT_SUPPORTED;
-    if (!baData || !baSignature) return RET_UAPKI_INVALID_PARAMETER;
 
-    const SignAlg sign_alg = signature_from_oid(signAlgo.c_str());
-    if (sign_alg == SIGN_UNDEFINED) return RET_UAPKI_UNSUPPORTED_ALG;
+    vector<const ByteArray*> aba_hashes = abaData;
+    UapkiNS::VectorBA vba_hashes;
+    if (type == SIGN_TYPE_DATA) {
+        if (signature_signs_message(signAlgo.c_str())) return RET_UAPKI_NOT_SUPPORTED;
 
-    HashAlg hash_alg = HASH_ALG_UNDEFINED;
-    if (sign_alg != SIGN_RSA_PSS) {
-        hash_alg = hash_from_oid(signAlgo.c_str());
+        HashAlg hash_alg = hash_from_oid(signAlgo.c_str());
+        if (signature_from_oid(signAlgo.c_str()) == SIGN_RSA_PSS) {
+            //  RSASSA-PSS: the hash is in the parameters of the signature algorithm (RFC 4055, 3.1)
+            size_t salt_len = 0;
+            const int ret = UapkiNS::Verify::rsaPssParamsDecode(baSignAlgoParams, hash_alg, salt_len);
+            if (ret != RET_OK) return ret;
+        }
+        if (hash_alg == HASH_ALG_UNDEFINED) return RET_UAPKI_UNSUPPORTED_ALG;
+
+        vba_hashes.resize(abaData.size());
+        for (size_t i = 0; i < abaData.size(); i++) {
+            const int ret = ::hash(hash_alg, abaData[i], &vba_hashes[i]);
+            if (ret != RET_OK) return ret;
+            aba_hashes[i] = vba_hashes[i];
+        }
     }
-    else {
-        //  RSASSA-PSS: the hash is in the parameters of the signature algorithm (RFC 4055, 3.1)
-        size_t salt_len = 0;
-        const int ret_params = UapkiNS::Verify::rsaPssParamsDecode(baSignAlgoParams, hash_alg, salt_len);
-        if (ret_params != RET_OK) return ret_params;
-    }
-    if (hash_alg == HASH_ALG_UNDEFINED) return RET_UAPKI_UNSUPPORTED_ALG;
 
-    ByteArray* ba_hash = nullptr;
-    int ret = ::hash(hash_alg, (const ByteArray*)baData, &ba_hash);
-    if (ret != RET_OK) return ret;
-
-    CM_BYTEARRAY** cmba_signatures = nullptr;
-    vector<ByteArray*> aba_hashes;
-    aba_hashes.push_back(ba_hash);
-
-    ret = (int)m_SelectedKey->sign(
+    return (int)m_SelectedKey->sign(
         m_Session,
         (const CM_UTF8_CHAR*)signAlgo.c_str(),
         (const CM_BYTEARRAY*)baSignAlgoParams,
-        1,
+        (uint32_t)aba_hashes.size(),
         (const CM_BYTEARRAY**)aba_hashes.data(),
-        &cmba_signatures
+        abaSignatures
     );
-    ba_free(ba_hash);
-    if (ret == RET_OK) {
-        *baSignature = ba_copy_with_alloc((const ByteArray*)cmba_signatures[0], 0, 0);
-        arrayCmbaFree(1, cmba_signatures);
-    }
-    return ret;
 }
 
 int CmStorageProxy::keyAddCertificate (
@@ -893,6 +881,44 @@ int CmStorageProxy::keyDecrypt (
     if (ret == RET_OK) {
         *baDecryptedKey = ba_copy_with_alloc((const ByteArray*)cmba_decrypted, 0, 0);
         cmbaFree(cmba_decrypted);
+    }
+    return ret;
+}
+
+int CmStorageProxy::keyKemUnwrapKey (
+        const ByteArray* baKem,
+        const ByteArray* baKemCt,
+        const ByteArray* baKdf,
+        const ByteArray* baWrap,
+        const size_t kekLength,
+        const ByteArray* baUkm,
+        const ByteArray* baWrappedKey,
+        ByteArray** baSessionKey
+)
+{
+    lock_guard<mutex> lock(m_Mutex);
+
+    if (!isOpenedStorage()) return RET_UAPKI_STORAGE_NOT_OPEN;
+    if (!m_SelectedKey) return RET_UAPKI_KEY_NOT_SELECTED;
+    //  kemUnwrapKey is in the table of the key since the version 3 of the interface
+    if ((m_SelectedKey->version < 3) || !m_SelectedKey->kemUnwrapKey) return RET_UAPKI_NOT_SUPPORTED;
+    if (!baKem || !baKemCt || !baKdf || !baWrap || !baWrappedKey || !baSessionKey) return RET_UAPKI_INVALID_PARAMETER;
+
+    CM_BYTEARRAY* cmba_seskey = nullptr;
+    const int ret = (int)m_SelectedKey->kemUnwrapKey(
+        m_Session,
+        (const CM_BYTEARRAY*)baKem,
+        (const CM_BYTEARRAY*)baKemCt,
+        (const CM_BYTEARRAY*)baKdf,
+        (const CM_BYTEARRAY*)baWrap,
+        (uint32_t)kekLength,
+        (const CM_BYTEARRAY*)baUkm,
+        (const CM_BYTEARRAY*)baWrappedKey,
+        &cmba_seskey
+    );
+    if (ret == RET_OK) {
+        *baSessionKey = ba_copy_with_alloc((const ByteArray*)cmba_seskey, 0, 0);
+        cmbaFree(cmba_seskey);
     }
     return ret;
 }

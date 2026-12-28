@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -32,6 +32,8 @@
 #include <memory.h>
 
 #include "dstu7624.h"
+#include "dstu7624-internal.h"
+#include "self-test-internal.h"
 #include "drbg.h"
 #include "paddings.h"
 #include "byte-utils-internal.h"
@@ -55,6 +57,7 @@
 #define GALUA_MUL(i, j, k, shift) (uint64_t)((uint64_t)multiply_galua(mds[j * ROWS + k], s_blocks[(k % 4) * MAX_NUM_IN_BYTE + i]) << ((uint64_t)shift))
 
 typedef enum {
+    DSTU7624_MODE_NONE = 0,         /* ключ не задано */
     DSTU7624_MODE_ECB,
     DSTU7624_MODE_CTR,
     DSTU7624_MODE_OFB,
@@ -68,16 +71,12 @@ typedef enum {
     DSTU7624_MODE_GMAC
 } Dstu7624Mode;
 
-typedef struct Dstu7624CtrCtx_st {
-    uint8_t gamma[64];
-    uint8_t feed[64];
+/* CTR і OFB */
+typedef struct Dstu7624GammaCtx_st {
+    uint64_t counter[8];            /* лише для CTR */
+    uint8_t gamma[MAX_BLOCK_LEN];
     size_t used_gamma_len;
-} Dstu7624CtrCtx;
-
-typedef struct Dstu7624OfbCtx_st {
-    uint8_t gamma[64];
-    size_t used_gamma_len;
-} Dstu7624OfbCtx;
+} Dstu7624GammaCtx;
 
 typedef struct Dstu7624CbcCtx_st {
     uint8_t gamma[64];
@@ -85,9 +84,8 @@ typedef struct Dstu7624CbcCtx_st {
 
 typedef struct Dstu7624CfbCtx_st {
     size_t q;
-    uint8_t gamma[64];
-    uint8_t feed[64];
-    size_t used_gamma_len;
+    uint8_t gamma[MAX_BLOCK_LEN];
+    bool is_last;                   /* був неповний блок, тобто дані закінчилися */
 } Dstu7624CfbCtx;
 
 typedef struct Dstu7624GmacCtx_st {
@@ -97,13 +95,11 @@ typedef struct Dstu7624GmacCtx_st {
     size_t last_block_len;
     size_t msg_tot_len;
     size_t q;
-    Gf2mCtx *gf2m_ctx;
 } Dstu7624GmacCtx;
 
 typedef struct Dstu7624GcmCtx_st {
     uint64_t iv[8];
     size_t q;
-    Gf2mCtx *gf2m_ctx;
 } Dstu7624GcmCtx;
 
 typedef struct Dstu7624CcmCtx_st {
@@ -114,7 +110,6 @@ typedef struct Dstu7624CcmCtx_st {
 
 typedef struct Dstu7624XtsCtx_st {
     uint8_t iv[64];
-    Gf2mCtx *gf2m_ctx;
 } Dstu7624XtsCtx;
 
 typedef struct Dstu7624CmacCtx_st {
@@ -123,22 +118,32 @@ typedef struct Dstu7624CmacCtx_st {
     size_t lblock_len;
 } Dstu7624CmacCtx;
 
-struct Dstu7624Ctx_st {
-    Dstu7624Mode mode_id;
+/* Таблиці, обчислені за власними s-блоками */
+typedef struct {
     uint64_t p_boxrowcol[ROWS][MAX_NUM_IN_BYTE];
     uint64_t p_inv_boxrowcol[ROWS][MAX_NUM_IN_BYTE];
     uint8_t s_blocks[SBOX_LEN];
     uint8_t inv_s_blocks[SBOX_LEN];
+} UserTables;
+
+struct Dstu7624Ctx_st {
+    Dstu7624Mode mode_id;
+    /* Таблиці: стандартні (сталі в коді) або з user_tables */
+    const uint64_t (*p_boxrowcol)[MAX_NUM_IN_BYTE];
+    const uint64_t (*p_inv_boxrowcol)[MAX_NUM_IN_BYTE];
+    const uint8_t *s_blocks;
+    const uint8_t *inv_s_blocks;
+    UserTables *user_tables;        /* NULL, якщо s-блоки стандартні; звільняється разом з контекстом */
     uint64_t p_rkeys[MAX_BLOCK_LEN * 20];
     uint64_t p_rkeys_rev[MAX_BLOCK_LEN * 20];
     uint64_t state[ROWS];
+    Gf2mCtx *gf2m_ctx;              /* поле для XTS, GCM і GMAC */
     size_t key_len;
     size_t block_len;
     size_t rounds;
 
     union {
-        Dstu7624CtrCtx ctr;
-        Dstu7624OfbCtx ofb;
+        Dstu7624GammaCtx gamma;
         Dstu7624CbcCtx cbc;
         Dstu7624CfbCtx cfb;
         Dstu7624GmacCtx gmac;
@@ -314,15 +319,16 @@ static void kalyna_add(uint64_t *in, uint64_t *out, size_t size)
 }
 
 /*memory safe xor*/
-static void kalyna_xor(void *arg1, void *arg2, size_t len, void *out)
+static void kalyna_xor(const void *arg1, const void *arg2, size_t len, void *out)
 {
-    uint8_t *a8, *b8, *o8;
+    const uint8_t *a8, *b8;
+    uint8_t *o8;
     size_t i;
 
     // побайтно, бо на деяких платформах не підтримується 32- або 64-бітовий 
     // доступ до даних, не вирівняних на 4 або 8 байт відповідно
-    a8 = (uint8_t *) arg1;
-    b8 = (uint8_t *) arg2;
+    a8 = (const uint8_t *) arg1;
+    b8 = (const uint8_t *) arg2;
     o8 = (uint8_t *) out;
     for (i = 0; i < len; i++) {
         o8[i] = a8[i] ^ b8[i];
@@ -1346,15 +1352,24 @@ static uint8_t multiply_galua(uint8_t x, uint8_t y)
     return r;
 }
 
-static void generate_reverse_table(const uint8_t * s_blocks, uint8_t *inv_s_blocks)
+/* Обернені s-блоки; кожен з чотирьох s-блоків має бути підстановкою */
+static int generate_reverse_table(const uint8_t *s_blocks, uint8_t *inv_s_blocks)
 {
     size_t i, j;
+    int ret = RET_OK;
 
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < SBOX_LEN; i += MAX_NUM_IN_BYTE) {
         for (j = 0; j < MAX_NUM_IN_BYTE; j++) {
-            inv_s_blocks[i * MAX_NUM_IN_BYTE + s_blocks[i * MAX_NUM_IN_BYTE + j]] = (uint8_t) j;
+            inv_s_blocks[i + s_blocks[i + j]] = (uint8_t) j;
+        }
+        for (j = 0; j < MAX_NUM_IN_BYTE; j++) {
+            CHECK_PARAM(inv_s_blocks[i + s_blocks[i + j]] == j);
         }
     }
+
+cleanup:
+
+    return ret;
 }
 
 static void p_sub_row_col(const uint8_t * s_blocks, uint64_t p_boxrowcol[ROWS][MAX_NUM_IN_BYTE], const uint8_t *mds)
@@ -1371,103 +1386,78 @@ static void p_sub_row_col(const uint8_t * s_blocks, uint64_t p_boxrowcol[ROWS][M
 
 static void crypt_basic_transform(Dstu7624Ctx *ctx, const uint8_t *plain_data, uint8_t *cipher_data)
 {
-    uint64_t state[8] = {0};
-    uint8_to_uint64(plain_data, ctx->block_len, state, ctx->block_len >> 3);
+    uint64_t state[8];
 
+    memcpy(state, plain_data, ctx->block_len);
     ctx->basic_transform(ctx, state);
-
-    uint64_to_uint8(state, ctx->block_len >> 3, cipher_data, ctx->block_len);
+    memcpy(cipher_data, state, ctx->block_len);
 }
 
 Dstu7624Ctx *dstu7624_alloc(Dstu7624SboxId sbox_id)
 {
-    int ret = RET_OK;
-    Dstu7624Ctx *ctx = NULL;
-
-    CALLOC_CHECKED(ctx, sizeof(Dstu7624Ctx));
-
-    switch (sbox_id) {
-    case DSTU7624_SBOX_1:
-        memcpy(ctx->s_blocks, s_blocks_default, SBOX_LEN);
-        memcpy(ctx->inv_s_blocks, inv_s_blocks_default, SBOX_LEN);
-        memcpy(ctx->p_boxrowcol, subrowcol_default, 8 * 256 * sizeof(uint64_t));
-        memcpy(ctx->p_inv_boxrowcol, inv_subrowcol_default, 8 * 256 * sizeof(uint64_t));
-        break;
-    default:
-        SET_ERROR(RET_INVALID_PARAM);
+    if (self_test_require(SELF_TEST_ID_DSTU7624) != RET_OK) {
+        return NULL;
     }
 
-cleanup:
-
-    return ctx;
-}
-
-static Dstu7624Ctx *dstu7624_alloc_user_sbox_core(const uint8_t *s_blocks, size_t sbox_len)
-{
-    Dstu7624Ctx *ctx = NULL;
     int ret = RET_OK;
+    Dstu7624Ctx *ctx = NULL;
 
-    CHECK_PARAM(s_blocks != NULL);
-    CHECK_PARAM(sbox_len == SBOX_LEN);
+    CHECK_PARAM(sbox_id == DSTU7624_SBOX_1);
 
-    CALLOC_CHECKED(ctx, sizeof (Dstu7624Ctx));
-
-    memcpy(ctx->s_blocks, s_blocks, SBOX_LEN);
-    p_sub_row_col(s_blocks, ctx->p_boxrowcol, mds_matrix);
-    generate_reverse_table(s_blocks, ctx->inv_s_blocks);
-    p_sub_row_col(ctx->inv_s_blocks, ctx->p_inv_boxrowcol, mds_matrix_reverse);
+    CALLOC_CHECKED(ctx, sizeof(Dstu7624Ctx));
+    ctx->p_boxrowcol = subrowcol_default;
+    ctx->p_inv_boxrowcol = inv_subrowcol_default;
+    ctx->s_blocks = s_blocks_default;
+    ctx->inv_s_blocks = inv_s_blocks_default;
 
 cleanup:
 
     return ctx;
 }
 
-Dstu7624Ctx *dstu7624_alloc_user_sbox(ByteArray *sblocks)
+Dstu7624Ctx *dstu7624_alloc_user_sbox(const ByteArray *sbox)
 {
-    Dstu7624Ctx *ctx = NULL;
-    uint8_t *sblocks_buf = NULL;
-    size_t sblock_len;
+    if (self_test_require(SELF_TEST_ID_DSTU7624) != RET_OK) {
+        return NULL;
+    }
+
     int ret = RET_OK;
+    Dstu7624Ctx *ctx = NULL;
+    UserTables *tables = NULL;
 
-    CHECK_PARAM(sblocks != NULL);
-    DO(ba_to_uint8_with_alloc(sblocks, &sblocks_buf, &sblock_len));
+    CHECK_PARAM(sbox != NULL);
+    CHECK_PARAM(sbox->len == SBOX_LEN);
 
-    CHECK_NOT_NULL(ctx = dstu7624_alloc_user_sbox_core(sblocks_buf, sblock_len));
+    CALLOC_CHECKED(ctx, sizeof(Dstu7624Ctx));
+    CALLOC_CHECKED(tables, sizeof(UserTables));
+    ctx->user_tables = tables;
+
+    memcpy(tables->s_blocks, sbox->buf, SBOX_LEN);
+    DO(generate_reverse_table(tables->s_blocks, tables->inv_s_blocks));
+    p_sub_row_col(tables->s_blocks, tables->p_boxrowcol, mds_matrix);
+    p_sub_row_col(tables->inv_s_blocks, tables->p_inv_boxrowcol, mds_matrix_reverse);
+
+    ctx->p_boxrowcol = (const uint64_t (*)[MAX_NUM_IN_BYTE])tables->p_boxrowcol;
+    ctx->p_inv_boxrowcol = (const uint64_t (*)[MAX_NUM_IN_BYTE])tables->p_inv_boxrowcol;
+    ctx->s_blocks = tables->s_blocks;
+    ctx->inv_s_blocks = tables->inv_s_blocks;
+
 cleanup:
-    free(sblocks_buf);
+
+    if (ret != RET_OK) {
+        dstu7624_free(ctx);
+        ctx = NULL;
+    }
+
     return ctx;
 }
 
 void dstu7624_free(Dstu7624Ctx *ctx)
 {
     if (ctx) {
-        switch (ctx->mode_id) {
-        case DSTU7624_MODE_CTR:
-            break;
-        case DSTU7624_MODE_CBC:
-            break;
-        case DSTU7624_MODE_OFB:
-            break;
-        case DSTU7624_MODE_CFB:
-            break;
-        case DSTU7624_MODE_CCM:
-            break;
-        case DSTU7624_MODE_CMAC:
-            break;
-        case DSTU7624_MODE_XTS:
-            gf2m_free(ctx->mode.xts.gf2m_ctx);
-            break;
-        case DSTU7624_MODE_GCM:
-            gf2m_free(ctx->mode.gcm.gf2m_ctx);
-            break;
-        case DSTU7624_MODE_GMAC:
-            gf2m_free(ctx->mode.gmac.gf2m_ctx);
-            break;
-        default:
-            break;
-        }
-        secure_zero(ctx, sizeof (Dstu7624Ctx));
-        free(ctx);
+        gf2m_free(ctx->gf2m_ctx);
+        secure_free(ctx->user_tables, sizeof(UserTables));
+        secure_free(ctx, sizeof(Dstu7624Ctx));
     }
 }
 
@@ -1642,7 +1632,7 @@ static __inline void subrowcol512(uint64_t *state, Dstu7624Ctx *ctx)
 }
 
 __inline static void inv_subrowcol_xor128(const uint64_t *state, uint64_t *out, const uint64_t *rkey,
-        uint64_t boxrowcol[8][256])
+        const uint64_t boxrowcol[8][256])
 {
     uint64_t s0 = state[0];
     uint64_t s1 = state[1];
@@ -1667,7 +1657,7 @@ __inline static void inv_subrowcol_xor128(const uint64_t *state, uint64_t *out, 
 }
 
 __inline static void inv_subrowcol_xor256(const uint64_t *state, uint64_t *out, const uint64_t *rkey,
-        uint64_t boxrowcol[8][256])
+        const uint64_t boxrowcol[8][256])
 {
     uint64_t s0 = state[0];
     uint64_t s1 = state[1];
@@ -1708,7 +1698,7 @@ __inline static void inv_subrowcol_xor256(const uint64_t *state, uint64_t *out, 
 }
 
 __inline static void inv_subrowcol_xor512(const uint64_t *state, uint64_t *out, const uint64_t *rkey,
-        uint64_t boxrowcol[8][256])
+        const uint64_t boxrowcol[8][256])
 {
     uint64_t s0 = state[0];
     uint64_t s1 = state[1];
@@ -1925,7 +1915,7 @@ static __inline void inv_subrowcol_sub(const uint64_t *state, uint64_t *out, con
 static __inline void invert_state(uint64_t *state, Dstu7624Ctx *ctx)
 {
     size_t block_len = ctx->block_len;
-    uint8_t *s_blocks = ctx->s_blocks;
+    const uint8_t *s_blocks = ctx->s_blocks;
 
     if (block_len == KALINA_128_BLOCK_LEN) {
         state[0] = ctx->p_inv_boxrowcol[0][s_blocks[0 * 256 + (state[0] & 0xFF)]] ^
@@ -2485,8 +2475,10 @@ static int dstu7624_init(Dstu7624Ctx *ctx, const ByteArray *key, const size_t bl
     CHECK_PARAM(block_size == KALINA_128_BLOCK_LEN || block_size == KALINA_256_BLOCK_LEN || 
         block_size == KALINA_512_BLOCK_LEN);
 
-    gf2m_free(ctx->mode.gmac.gf2m_ctx);
-    ctx->mode.gmac.gf2m_ctx = NULL;
+    ctx->mode_id = DSTU7624_MODE_NONE;
+    gf2m_free(ctx->gf2m_ctx);
+    ctx->gf2m_ctx = NULL;
+    secure_zero(&ctx->mode, sizeof(ctx->mode));
 
     key_buf = key->buf;
     key_buf_len = key->len;
@@ -2562,9 +2554,9 @@ static __inline void decrypt_basic_transform(Dstu7624Ctx *ctx, const uint8_t *ci
 {
     uint64_t block[8];
 
-    uint8_to_uint64(cipher_data, ctx->block_len, block, ctx->block_len >> 3);
+    memcpy(block, cipher_data, ctx->block_len);
     ctx->subrowcol_dec(ctx, block);
-    uint64_to_uint8(block, ctx->block_len >> 3, plain_data, ctx->block_len);
+    memcpy(plain_data, block, ctx->block_len);
 }
 
 static uint8_t padding(Dstu7624Ctx *ctx, uint8_t *plain_data, size_t *data_size_byte, uint8_t *padded)
@@ -2589,70 +2581,40 @@ static uint8_t padding(Dstu7624Ctx *ctx, uint8_t *plain_data, size_t *data_size_
     return 0;
 }
 
-static uint8_t unpadding(uint8_t *padded_data, size_t *data_size_byte, uint8_t *plain_data)
+/*
+ * Наступний блок гами режимів CTR, GCM і CCM (ДСТУ 7624:2014, формули (10), (20), (23)): T(L(s0 + i) || R(s0)).
+ * Рахує лише молодша половина блока (за модулем 2^(l/2)), старша незмінна.
+ */
+static void ctr_next_gamma(Dstu7624Ctx *ctx, uint64_t *counter, uint8_t *gamma)
 {
     size_t i;
 
-    i = *data_size_byte - 1;
-
-    while (padded_data[i] == 0) {
-        i--;
+    for (i = 0; i < ctx->block_len / 16; i++) {
+        if (++counter[i] != 0) {
+            break;
+        }
     }
-
-    if (i == 0) {
-        /*must be an error*/
-        return 0;
-    }
-
-    if (i == *data_size_byte - 1) {
-        return 0;
-    }
-
-    *data_size_byte = i + 1;
-    if (plain_data != padded_data) {
-        memcpy(plain_data, padded_data, *data_size_byte);
-    }
-
-    return 1;
+    crypt_basic_transform(ctx, (const uint8_t *) counter, gamma);
 }
 
-/*
- * Гамування режимів GCM та CCM (ДСТУ 7624:2014, формули (20), (21), (23), (24)):
- * s0 = T(S), гама i-го блока - T(L(s0 + i) || R(s0)), тобто лічильник додається
- * тільки до молодшої половини блока (за модулем 2^(l/2)), старша половина незмінна.
- */
+/* Гамування режимів GCM та CCM: s0 = T(S), дані - одним шматком. */
 static void half_ctr_crypt(Dstu7624Ctx *ctx, const uint64_t *iv, uint8_t *data_buf, size_t data_len)
 {
-    uint64_t gamma[8];
     uint64_t counter[8];
-    uint8_t gamma8[MAX_BLOCK_LEN];
-    size_t block_len;
-    size_t half_len_word;
+    uint8_t gamma[MAX_BLOCK_LEN];
+    size_t block_len = ctx->block_len;
     size_t part_len;
-    size_t i, j;
+    size_t i;
 
-    block_len = ctx->block_len;
-    half_len_word = block_len >> 4;
-
-    memset(counter, 0, sizeof(counter));
-    memcpy(counter, iv, block_len);
-    ctx->basic_transform(ctx, counter);
+    crypt_basic_transform(ctx, (const uint8_t *) iv, (uint8_t *) counter);
 
     for (i = 0; i < data_len; i += block_len) {
-        for (j = 0; j < half_len_word; j++) {
-            if (++counter[j] != 0) {
-                break;
-            }
-        }
-        memcpy(gamma, counter, block_len);
-        ctx->basic_transform(ctx, gamma);
-        uint64_to_uint8(gamma, block_len >> 3, gamma8, block_len);
+        ctr_next_gamma(ctx, counter, gamma);
         part_len = ((data_len - i) < block_len) ? (data_len - i) : block_len;
-        kalyna_xor(&data_buf[i], gamma8, part_len, &data_buf[i]);
+        kalyna_xor(&data_buf[i], gamma, part_len, &data_buf[i]);
     }
 
     secure_zero(gamma, sizeof(gamma));
-    secure_zero(gamma8, sizeof(gamma8));
     secure_zero(counter, sizeof(counter));
 }
 
@@ -2776,62 +2738,35 @@ cleanup:
     return ret;
 }
 
-static void gamma_gen(uint8_t *gamma)
-{
-    size_t i = 0;
 
-    do {
-        gamma[i]++;
-    } while (gamma[i++] == 0);
-}
-
-static int encrypt_ctr(Dstu7624Ctx *ctx, const ByteArray *src, ByteArray **dst)
+/* Гамування режимів CTR (розділ 7) і OFB (розділ 11). Залишок гами йде на дані наступного виклику. */
+static int crypt_gamma(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *gamma = ctx->mode.ctr.gamma;
-    uint8_t *feed = ctx->mode.ctr.feed;
-    size_t offset = ctx->mode.ctr.used_gamma_len;
-    ByteArray *out = NULL;
+    Dstu7624GammaCtx *mode = &ctx->mode.gamma;
+    ByteArray *data = NULL;
+    size_t off, part_len;
     int ret = RET_OK;
-    size_t data_off = 0;
 
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(src != NULL);
-    CHECK_PARAM(dst != NULL);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(src->len));
-
-    /* Використання залишку гами. */
-    if (offset != 0) {
-        while (offset < ctx->block_len && data_off < src->len) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[offset];
-            data_off++;
-            offset++;
+    for (off = 0; off < in->len; off += part_len) {
+        if (mode->used_gamma_len == ctx->block_len) {
+            if (ctx->mode_id == DSTU7624_MODE_CTR) {
+                ctr_next_gamma(ctx, mode->counter, mode->gamma);
+            } else {
+                crypt_basic_transform(ctx, mode->gamma, mode->gamma);
+            }
+            mode->used_gamma_len = 0;
         }
-
-        if (offset == ctx->block_len) {
-            gamma_gen(feed);
-            crypt_basic_transform(ctx, feed, gamma);
-            offset = 0;
+        part_len = ctx->block_len - mode->used_gamma_len;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
         }
+        kalyna_xor(&in->buf[off], &mode->gamma[mode->used_gamma_len], part_len, &data->buf[off]);
+        mode->used_gamma_len += part_len;
     }
 
-    if (data_off < src->len) {
-        /* Шифрування блоками по 8 байт. */
-        for (; data_off + ctx->block_len <= src->len; data_off += ctx->block_len) {
-            kalyna_xor(&src->buf[data_off], gamma, ctx->block_len, &out->buf[data_off]);
-
-            gamma_gen(feed);
-            crypt_basic_transform(ctx, feed, gamma);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < src->len; data_off++) {
-            out->buf[data_off] = src->buf[data_off] ^ gamma[offset];
-            offset++;
-        }
-    }
-
-    ctx->mode.ctr.used_gamma_len = offset;
-    *dst = out;
+    *out = data;
 
 cleanup:
 
@@ -2844,8 +2779,8 @@ static int dstu7624_encrypt_ccm(Dstu7624Ctx *ctx, const ByteArray *auth_data, co
     uint8_t *data_buf = NULL;
     uint8_t h8[MAX_BLOCK_LEN];
     uint64_t iv[8];
-    size_t p_data_len;
-    size_t q;
+    size_t p_data_len = 0;
+    size_t q = 0;
     ByteArray *h_tmp = NULL;
     int ret = RET_OK;
 
@@ -2880,17 +2815,14 @@ static int dstu7624_encrypt_ccm(Dstu7624Ctx *ctx, const ByteArray *auth_data, co
 
 cleanup:
 
-    if (data_buf != NULL) {
-        secure_zero(data_buf, p_data_len + q);
-    }
-    free(data_buf);
+    secure_free(data_buf, p_data_len + q);
     ba_free(h_tmp);
 
     return ret;
 }
 
 static int dstu7624_decrypt_ccm(Dstu7624Ctx *ctx, const ByteArray *auth_data, const ByteArray *cipher_data,
-        ByteArray *h_ba, ByteArray **plain_data)
+        const ByteArray *h_ba, ByteArray **plain_data)
 {
     uint8_t *data_buf = NULL;
     uint8_t h8[MAX_BLOCK_LEN];
@@ -2925,8 +2857,8 @@ static int dstu7624_decrypt_ccm(Dstu7624Ctx *ctx, const ByteArray *auth_data, co
     DO(ccm_calc_mac(ctx, ba_get_buf_const(auth_data), ba_get_len(auth_data), data_buf, p_data_len, h8));
 
     /* Обчислена імітовставка має збігатися і з отриманою у шифротексті, і з наданою окремо. */
-    if ((memcmp(h8, &data_buf[p_data_len], q) != 0) ||
-            (ba_get_len(h_ba) != q) || (memcmp(h8, ba_get_buf_const(h_ba), q) != 0)) {
+    if (!secure_equal(h8, &data_buf[p_data_len], q) ||
+            (ba_get_len(h_ba) != q) || !secure_equal(h8, ba_get_buf_const(h_ba), q)) {
         SET_ERROR(RET_VERIFY_FAILED);
     }
 
@@ -2934,22 +2866,16 @@ static int dstu7624_decrypt_ccm(Dstu7624Ctx *ctx, const ByteArray *auth_data, co
 
 cleanup:
 
-    if (data_buf != NULL) {
-        secure_zero(data_buf, data_len);
-    }
-    free(data_buf);
+    secure_free(data_buf, data_len);
 
     return ret;
 }
 
 static int encrypt_ecb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint64_t *plain_data = NULL;
-    size_t block_len_word;
-    size_t plain_data_size_word;
+    ByteArray *data = NULL;
     size_t i;
     int ret = RET_OK;
-    block_len_word = ctx->block_len >> 3;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(in != NULL);
@@ -2959,29 +2885,24 @@ static int encrypt_ecb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    DO(ba_to_uint64_with_alloc(in, &plain_data, &plain_data_size_word));
-
-    for (i = 0; i < plain_data_size_word; i += block_len_word) {
-        ctx->basic_transform(ctx, &plain_data[i]);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    memcpy(data->buf, in->buf, in->len);
+    for (i = 0; i < in->len; i += ctx->block_len) {
+        ctx->basic_transform(ctx, (uint64_t *)&data->buf[i]);
     }
 
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint64(plain_data, plain_data_size_word));
+    *out = data;
 
 cleanup:
-
-    free(plain_data);
 
     return ret;
 }
 
 static int decrypt_ecb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint64_t *plain_data = NULL;
-    size_t block_len_word;
-    size_t plain_data_size_word;
+    ByteArray *data = NULL;
     size_t i;
     int ret = RET_OK;
-    block_len_word = ctx->block_len >> 3;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(in != NULL);
@@ -2991,64 +2912,22 @@ static int decrypt_ecb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    DO(ba_to_uint64_with_alloc(in, &plain_data, &plain_data_size_word));
-
-    for (i = 0; i < plain_data_size_word; i += block_len_word) {
-        ctx->subrowcol_dec(ctx, &plain_data[i]);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    memcpy(data->buf, in->buf, in->len);
+    for (i = 0; i < in->len; i += ctx->block_len) {
+        ctx->subrowcol_dec(ctx, (uint64_t *)&data->buf[i]);
     }
 
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint64(plain_data, plain_data_size_word));
+    *out = data;
 
 cleanup:
-
-    free(plain_data);
-
-    return ret;
-}
-
-static int gf2m_mul(Gf2mCtx *ctx, size_t block_len, uint8_t *arg1, uint8_t *arg2, uint8_t *out)
-{
-    WordArray *wa_arg1 = NULL;
-    WordArray *wa_arg2 = NULL;
-    WordArray *wa_res = NULL;
-    int ret = RET_OK;
-    size_t mod_len;
-    size_t old_len;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(arg1 != NULL);
-    CHECK_PARAM(arg2 != NULL);
-    CHECK_PARAM(out != NULL);
-
-    CHECK_NOT_NULL(wa_arg2 = wa_alloc_from_uint8(arg2, block_len));
-    CHECK_NOT_NULL(wa_arg1 = wa_alloc_from_uint8(arg1, block_len));
-
-    mod_len = ctx->len;
-    old_len = wa_arg1->len;
-
-    CHECK_NOT_NULL(wa_res = wa_alloc(mod_len));
-
-    wa_change_len(wa_arg1, mod_len);
-    wa_change_len(wa_arg2, mod_len);
-
-    gf2m_mod_mul(ctx, wa_arg1, wa_arg2, wa_res);
-
-    wa_res->len = old_len;
-    DO(wa_to_uint8(wa_res, out, block_len));
-    wa_res->len = mod_len;
-
-cleanup:
-
-    wa_free(wa_res);
-    wa_free(wa_arg2);
-    wa_free(wa_arg1);
 
     return ret;
 }
 
 /*
  * Множення елемента GF(2^m) на x (оновлення tweak у режимі XTS): зсув на 1 біт і, якщо старший
- * біт був 1, XOR з молодшими членами полінома ctx->f. Замінює загальне gf2m_mul(..., two, ...).
+ * біт був 1, XOR з молодшими членами полінома ctx->f.
  */
 static int gf2m_double(const Gf2mCtx *ctx, size_t block_len, const uint8_t *arg, uint8_t *out)
 {
@@ -3091,7 +2970,8 @@ cleanup:
 
 static int encrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *plain_data = NULL;
+    ByteArray *data = NULL;
+    uint8_t *plain_data;
     uint8_t gamma[64] = {0};
     size_t plain_size;
     size_t i;
@@ -3107,9 +2987,14 @@ static int encrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     block_len = ctx->block_len;
 
     plain_size = ba_get_len(in);
+    /* Повідомлення не коротше за блок (ДСТУ 7624, 14.1) */
+    if (plain_size < block_len) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
 
     padded_len = block_len - (plain_size % block_len);
-    MALLOC_CHECKED(plain_data, plain_size + padded_len);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(plain_size + padded_len));
+    plain_data = data->buf;
     DO(ba_to_uint8(in, plain_data, plain_size));
 
     crypt_basic_transform(ctx, ctx->mode.xts.iv, gamma);
@@ -3121,7 +3006,7 @@ static int encrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     }
 
     for (i = 0; i < loop_len; i += block_len) {
-        DO(gf2m_double(ctx->mode.xts.gf2m_ctx, block_len, gamma, gamma));
+        DO(gf2m_double(ctx->gf2m_ctx, block_len, gamma, gamma));
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
         crypt_basic_transform(ctx, &plain_data[i], &plain_data[i]);
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
@@ -3134,7 +3019,7 @@ static int encrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         i -= plain_size % block_len;
 
         //Оновлюємо tweak: множення на x у GF(2^m).
-        DO(gf2m_double(ctx->mode.xts.gf2m_ctx, block_len, gamma, gamma));
+        DO(gf2m_double(ctx->gf2m_ctx, block_len, gamma, gamma));
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
         crypt_basic_transform(ctx, &plain_data[i], &plain_data[i]);
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
@@ -3144,18 +3029,22 @@ static int encrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         memcpy(&plain_data[i], gamma, block_len - padded_len);
     }
 
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(plain_data, plain_size));
+    DO(ba_change_len(data, plain_size));
+    *out = data;
+    data = NULL;
 
 cleanup:
 
-    free(plain_data);
+    ba_free_private(data);
+    secure_zero(gamma, sizeof(gamma));
 
     return ret;
 }
 
 static int decrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *plain_data = NULL;
+    ByteArray *data = NULL;
+    uint8_t *plain_data;
     uint8_t gamma[64];
     uint8_t two[64] = {0};
     size_t plain_size;
@@ -3174,8 +3063,13 @@ static int decrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     memset(gamma, 0, 64);
 
     plain_size = ba_get_len(in);
+    /* Повідомлення не коротше за блок (ДСТУ 7624, 14.1) */
+    if (plain_size < block_len) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
     padded_len = block_len - (plain_size % block_len);
-    MALLOC_CHECKED(plain_data, plain_size + padded_len);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(plain_size + padded_len));
+    plain_data = data->buf;
     DO(ba_to_uint8(in, plain_data, plain_size));
 
     crypt_basic_transform(ctx, ctx->mode.xts.iv, gamma);
@@ -3187,7 +3081,7 @@ static int decrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     }
 
     for (i = 0; i < loop_num; i += block_len) {
-        DO(gf2m_double(ctx->mode.xts.gf2m_ctx, block_len, gamma, gamma));
+        DO(gf2m_double(ctx->gf2m_ctx, block_len, gamma, gamma));
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
         decrypt_basic_transform(ctx, &plain_data[i], &plain_data[i]);
         kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
@@ -3196,8 +3090,8 @@ static int decrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     if (padded_len != block_len) {
         //Якщо було доповнення, на вхід надходять останній і передостанній блоки
         //Оскільки при доповненні під час шифрування останній і передостанній блоки міняються місцями, розшифровуємо останній блок як передостанній
-        DO(gf2m_double(ctx->mode.xts.gf2m_ctx, block_len, gamma, gamma));
-        DO(gf2m_double(ctx->mode.xts.gf2m_ctx, block_len, gamma, two));
+        DO(gf2m_double(ctx->gf2m_ctx, block_len, gamma, gamma));
+        DO(gf2m_double(ctx->gf2m_ctx, block_len, gamma, two));
         kalyna_xor(&plain_data[i], two, block_len, &plain_data[i]);
         decrypt_basic_transform(ctx, &plain_data[i], &plain_data[i]);
         kalyna_xor(&plain_data[i], two, block_len, &plain_data[i]);
@@ -3218,11 +3112,14 @@ static int decrypt_xts(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         memcpy(&plain_data[i - block_len], &plain_data[i], block_len);
         memcpy(&plain_data[i], gamma, block_len - padded_len);
     }
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(plain_data, plain_size));
+    DO(ba_change_len(data, plain_size));
+    *out = data;
+    data = NULL;
 
 cleanup:
 
-    free(plain_data);
+    ba_free_private(data);
+    secure_zero(gamma, sizeof(gamma));
 
     return ret;
 }
@@ -3268,50 +3165,35 @@ cleanup:
     return ret;
 }
 
-static int encrypt_cfb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **dst)
+/*
+ * Режим CFB (розділ 8): дані складаються зі старшими q байтами гами, наступна гама - T(L(гама) || шифротекст).
+ * Неповним може бути лише останній блок.
+ */
+static int crypt_cfb(Dstu7624Ctx *ctx, const ByteArray *in, bool is_encrypt, ByteArray **out)
 {
-    size_t offset = ctx->mode.cfb.used_gamma_len;
     uint8_t *gamma = ctx->mode.cfb.gamma;
-    uint8_t *feed = ctx->mode.cfb.feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
     size_t q = ctx->mode.cfb.q;
+    ByteArray *data = NULL;
+    const ByteArray *cipher;
+    size_t off, part_len;
+    int ret = RET_OK;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in->len));
-
-    /* Використання залишку гами. */
-    if (offset != 0) {
-        while (offset < q && data_off < in->len) {
-            out->buf[data_off] = in->buf[data_off] ^ gamma[offset];
-            feed[offset++] = out->buf[data_off++];
-        }
-
-        if (offset == ctx->block_len) {
-            crypt_basic_transform(ctx, feed, gamma);
-            offset = ctx->block_len - q;
-        }
+    if (ctx->mode.cfb.is_last) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    if (data_off < in->len) {
-        /* Шифрування блоками по ctx->block_len байт. */
-        for (; data_off + q <= in->len; data_off += q) {
-            kalyna_xor(&in->buf[data_off], &gamma[offset], q, &out->buf[data_off]);
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    cipher = is_encrypt ? data : in;
 
-            memcpy(feed, gamma, ctx->block_len);
-            memcpy(&feed[offset], &out->buf[data_off], q);
-
-            crypt_basic_transform(ctx, feed, gamma);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in->len; data_off++) {
-            out->buf[data_off] = in->buf[data_off] ^ gamma[ctx->block_len - (in->len - data_off)];
-            feed[offset++] = out->buf[data_off];
-        }
+    for (off = 0; off < in->len; off += part_len) {
+        part_len = (in->len - off < q) ? in->len - off : q;
+        kalyna_xor(&in->buf[off], &gamma[ctx->block_len - part_len], part_len, &data->buf[off]);
+        memcpy(&gamma[ctx->block_len - q], &cipher->buf[off], part_len);
+        crypt_basic_transform(ctx, gamma, gamma);
+        ctx->mode.cfb.is_last = part_len < q;
     }
 
-    ctx->mode.cfb.used_gamma_len = offset;
-    *dst = out;
+    *out = data;
 
 cleanup:
 
@@ -3332,33 +3214,19 @@ static void gcm_calc_h(Dstu7624Ctx *ctx, uint8_t *H8)
     uint64_to_uint8(H, ctx->block_len >> 3, H8, ctx->block_len);
 }
 
-static int gcm_update_hash(Gf2mCtx *gf2m_ctx, size_t block_len, uint8_t *H8, const uint8_t *data, size_t data_len,
-        uint8_t *B8)
+static void gcm_update_hash(const Gf2mCtx *gf2m_ctx, size_t block_len, const uint8_t *H8, const uint8_t *data,
+        size_t data_len, uint8_t *B8)
 {
     uint8_t last_block[MAX_BLOCK_LEN];
-    size_t tail_len;
-    size_t i;
-    int ret = RET_OK;
+    const size_t tail_len = data_len % block_len;
 
-    tail_len = data_len % block_len;
-    data_len -= tail_len;
-
-    for (i = 0; i < data_len; i += block_len) {
-        kalyna_xor((void *) &data[i], B8, block_len, B8);
-        DO(gf2m_mul(gf2m_ctx, block_len, B8, H8, B8));
-    }
-
+    gf2m_hash_blocks(gf2m_ctx, block_len, false, H8, data, data_len / block_len, B8);
     if (tail_len != 0) {
         memset(last_block, 0, MAX_BLOCK_LEN);
-        memcpy(last_block, &data[data_len], tail_len);
+        memcpy(last_block, &data[data_len - tail_len], tail_len);
         last_block[tail_len] = 0x80;
-        kalyna_xor(last_block, B8, block_len, B8);
-        DO(gf2m_mul(gf2m_ctx, block_len, B8, H8, B8));
+        gf2m_hash_blocks(gf2m_ctx, block_len, false, H8, last_block, 1, B8);
     }
-
-cleanup:
-
-    return ret;
 }
 
 static int gcm_final_hash(Dstu7624Ctx *ctx, const uint8_t *B8, size_t auth_len, size_t data_len, uint8_t *h8)
@@ -3404,11 +3272,13 @@ static int gcm_calc_mac(Dstu7624Ctx *ctx, Gf2mCtx *gf2m_ctx, const uint8_t *auth
     memset(B8, 0, MAX_BLOCK_LEN);
     gcm_calc_h(ctx, H8);
 
-    DO(gcm_update_hash(gf2m_ctx, ctx->block_len, H8, auth_buf, auth_len, B8));
-    DO(gcm_update_hash(gf2m_ctx, ctx->block_len, H8, cipher_buf, cipher_len, B8));
+    gcm_update_hash(gf2m_ctx, ctx->block_len, H8, auth_buf, auth_len, B8);
+    gcm_update_hash(gf2m_ctx, ctx->block_len, H8, cipher_buf, cipher_len, B8);
     DO(gcm_final_hash(ctx, B8, auth_len, cipher_len, h8));
 
 cleanup:
+
+    secure_zero(H8, sizeof(H8));
 
     return ret;
 }
@@ -3418,7 +3288,7 @@ static int dstu7624_encrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *plain_data, c
 {
     uint8_t *plain_buf = NULL;
     uint8_t h8[MAX_BLOCK_LEN];
-    size_t plain_len;
+    size_t plain_len = 0;
     ByteArray *cipher_ba = NULL;
     int ret = RET_OK;
 
@@ -3436,7 +3306,7 @@ static int dstu7624_encrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *plain_data, c
     half_ctr_crypt(ctx, ctx->mode.gcm.iv, plain_buf, plain_len);
 
     /*Вироблення імітовставки.*/
-    DO(gcm_calc_mac(ctx, ctx->mode.gcm.gf2m_ctx, ba_get_buf_const(auth_data), ba_get_len(auth_data),
+    DO(gcm_calc_mac(ctx, ctx->gf2m_ctx, ba_get_buf_const(auth_data), ba_get_len(auth_data),
             plain_buf, plain_len, h8));
 
     CHECK_NOT_NULL(cipher_ba = ba_alloc_from_uint8(plain_buf, plain_len));
@@ -3446,7 +3316,7 @@ static int dstu7624_encrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *plain_data, c
 
 cleanup:
 
-    free(plain_buf);
+    secure_free(plain_buf, plain_len);
     ba_free(cipher_ba);
 
     return ret;
@@ -3457,7 +3327,7 @@ static int dstu7624_decrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *cipher_data, 
 {
     uint8_t *plain_buf = NULL;
     uint8_t h8[MAX_BLOCK_LEN];
-    size_t plain_len;
+    size_t plain_len = 0;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
@@ -3471,10 +3341,10 @@ static int dstu7624_decrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *cipher_data, 
     DO(ba_to_uint8(cipher_data, plain_buf, plain_len));
 
     /*Перевірка імітовставки.*/
-    DO(gcm_calc_mac(ctx, ctx->mode.gcm.gf2m_ctx, ba_get_buf_const(auth_data), ba_get_len(auth_data),
+    DO(gcm_calc_mac(ctx, ctx->gf2m_ctx, ba_get_buf_const(auth_data), ba_get_len(auth_data),
             plain_buf, plain_len, h8));
 
-    if ((ba_get_len(h_ba) != ctx->mode.gcm.q) || (memcmp(h8, ba_get_buf_const(h_ba), ctx->mode.gcm.q) != 0)) {
+    if ((ba_get_len(h_ba) != ctx->mode.gcm.q) || !secure_equal(h8, ba_get_buf_const(h_ba), ctx->mode.gcm.q)) {
         SET_ERROR(RET_VERIFY_FAILED);
     }
 
@@ -3485,7 +3355,7 @@ static int dstu7624_decrypt_gcm(Dstu7624Ctx *ctx, const ByteArray *cipher_data, 
 
 cleanup:
 
-    free(plain_buf);
+    secure_free(plain_buf, plain_len);
 
     return ret;
 }
@@ -3539,7 +3409,7 @@ static int gmac_update(Dstu7624Ctx *ctx, const ByteArray *plain_data)
         data_len -= part_len;
 
         if (ctx->mode.gmac.last_block_len == block_len) {
-            DO(gcm_update_hash(ctx->mode.gmac.gf2m_ctx, block_len, H8, last_block, block_len, B8));
+            gcm_update_hash(ctx->gf2m_ctx, block_len, H8, last_block, block_len, B8);
             ctx->mode.gmac.last_block_len = 0;
         }
     }
@@ -3547,7 +3417,7 @@ static int gmac_update(Dstu7624Ctx *ctx, const ByteArray *plain_data)
     /*Повні блоки обробляємо, неповний залишаємо до наступного виклику.*/
     tail_len = data_len % block_len;
     data_len -= tail_len;
-    DO(gcm_update_hash(ctx->mode.gmac.gf2m_ctx, block_len, H8, data_buf, data_len, B8));
+    gcm_update_hash(ctx->gf2m_ctx, block_len, H8, data_buf, data_len, B8);
 
     if (tail_len != 0) {
         memcpy(last_block, &data_buf[data_len], tail_len);
@@ -3580,8 +3450,8 @@ static int gmac_final(Dstu7624Ctx *ctx, ByteArray **mac)
     DO(uint64_to_uint8(ctx->mode.gmac.H, block_len >> 3, H8, block_len));
 
     /*Останній неповний блок доповнюється у gcm_update_hash().*/
-    DO(gcm_update_hash(ctx->mode.gmac.gf2m_ctx, block_len, H8, ctx->mode.gmac.last_block,
-            ctx->mode.gmac.last_block_len, B8));
+    gcm_update_hash(ctx->gf2m_ctx, block_len, H8, ctx->mode.gmac.last_block,
+            ctx->mode.gmac.last_block_len, B8);
     DO(gcm_final_hash(ctx, B8, ctx->mode.gmac.msg_tot_len, 0, h8));
 
     CHECK_NOT_NULL(*mac = ba_alloc_from_uint8(h8, ctx->mode.gmac.q));
@@ -3603,7 +3473,7 @@ static int encrypt_gmac(Dstu7624Ctx *ctx, const ByteArray *plain_data, ByteArray
     CHECK_PARAM(plain_data != NULL);
     CHECK_PARAM(out != NULL);
 
-    DO(gcm_calc_mac(ctx, ctx->mode.gmac.gf2m_ctx, ba_get_buf_const(plain_data), ba_get_len(plain_data),
+    DO(gcm_calc_mac(ctx, ctx->gf2m_ctx, ba_get_buf_const(plain_data), ba_get_len(plain_data),
             NULL, 0, h8));
 
     CHECK_NOT_NULL(*out = ba_alloc_from_uint8(h8, ctx->mode.gmac.q));
@@ -3613,67 +3483,27 @@ cleanup:
     return ret;
 }
 
-static int encrypt_ofb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
+
+/* Номер циклу KW - число завдовжки в півблока, молодший байт перший (ДСТУ 7624, формули 30-33) */
+static void kw_xor_counter(uint8_t *half, size_t i)
 {
-    uint8_t *plain_data = NULL;
-    uint8_t *gamma = NULL;
-    size_t plain_data_size_byte;
-    size_t i;
-    size_t block_len;
-    size_t used_gamma_len;
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(in != NULL);
-    CHECK_PARAM(out != NULL);
-
-    block_len = ctx->block_len;
-    plain_data_size_byte = ba_get_len(in);
-    CALLOC_CHECKED(plain_data, ((plain_data_size_byte / block_len) + 1) * block_len);
-    DO(ba_to_uint8(in, plain_data, plain_data_size_byte));
-
-    gamma = ctx->mode.ofb.gamma;
-    used_gamma_len = ctx->mode.ofb.used_gamma_len;
-    if (used_gamma_len != 0) {
-        //Якщо розмір вхідних даних менший за залишок гами, то шифруємо лише вхідні дані.
-        kalyna_xor(plain_data, &gamma[used_gamma_len],
-                (block_len - used_gamma_len) > plain_data_size_byte ? plain_data_size_byte : (block_len - used_gamma_len),
-                plain_data);
+    for (; i != 0; i >>= 8) {
+        *half++ ^= (uint8_t)i;
     }
-
-    i = used_gamma_len == block_len ? block_len : used_gamma_len;
-    for (; i < plain_data_size_byte; i += block_len) {
-        crypt_basic_transform(ctx, gamma, gamma);
-        kalyna_xor(&plain_data[i], gamma, block_len, &plain_data[i]);
-    }
-
-    CHECK_NOT_NULL(*out = ba_alloc());
-    (*out)->buf = plain_data;
-    (*out)->len = plain_data_size_byte;
-    plain_data = NULL;
-
-    ctx->mode.ofb.used_gamma_len = (ctx->mode.ofb.used_gamma_len + plain_data_size_byte) % ctx->block_len;
-
-cleanup:
-
-    free(plain_data);
-
-    return ret;
 }
 
 static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
     uint8_t *cipher_data = NULL;
     uint8_t *b = NULL;
-    uint8_t *shift = NULL;
     uint8_t B[MAX_BLOCK_LEN / 2];
     uint8_t swap[MAX_BLOCK_LEN];
     size_t plain_data_size_bit;
     size_t i;
     size_t block_size_kw_byte;
-    size_t plain_data_size_byte;
+    size_t plain_data_size_byte = 0;
     size_t b_last_el;
-    size_t b_el_count;
+    size_t b_el_count = 0;
     size_t r;
     size_t n;
     size_t v;
@@ -3685,6 +3515,10 @@ static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 
     block_size_kw_byte = ctx->block_len >> 1;
     plain_data_size_byte = ba_get_len(in);
+    /* Повідомлення не коротше за блок (ДСТУ 7624, 15.1) */
+    if (plain_data_size_byte < ctx->block_len) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
     MALLOC_CHECKED(cipher_data, plain_data_size_byte + (ctx->block_len << 2));
     memset(cipher_data, 0, plain_data_size_byte + (ctx->block_len << 2));
     DO(ba_to_uint8(in, cipher_data, plain_data_size_byte));
@@ -3699,8 +3533,10 @@ static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
             plain_data_size_bit >>= 8;
         }
 
+        /* ДСТУ 7624, 15.4 і Б.2: після довжини - одиничний біт і нулі до межі блока, щонайменше один байт */
         plain_data_size_byte += block_size_kw_byte;
-        padding(ctx, cipher_data, &plain_data_size_byte, cipher_data);
+        cipher_data[plain_data_size_byte] = 0x80;
+        plain_data_size_byte = (plain_data_size_byte / ctx->block_len + 1) * ctx->block_len;
     }
 
     r = plain_data_size_byte / ctx->block_len;
@@ -3712,8 +3548,7 @@ static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     b_el_count = ((n - 1) * (block_size_kw_byte));
     b_last_el = (n - 2) * (block_size_kw_byte);
 
-    MALLOC_CHECKED(b, n * block_size_kw_byte);
-    MALLOC_CHECKED(shift, n * block_size_kw_byte);
+    MALLOC_CHECKED(b, b_el_count);
 
     memcpy(B, cipher_data, block_size_kw_byte);
     memcpy(b, cipher_data + block_size_kw_byte, b_el_count);
@@ -3722,10 +3557,9 @@ static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         memcpy(swap, B, block_size_kw_byte);
         memcpy(swap + (block_size_kw_byte), b, block_size_kw_byte);
         crypt_basic_transform(ctx, swap, swap);
-        swap[block_size_kw_byte] ^= i;
+        kw_xor_counter(swap + block_size_kw_byte, i);
         memcpy(B, swap + (block_size_kw_byte), block_size_kw_byte);
-        memcpy(shift, b + (block_size_kw_byte), b_el_count);
-        memcpy(b, shift, b_el_count - block_size_kw_byte);
+        memmove(b, b + block_size_kw_byte, b_el_count - block_size_kw_byte);
         memcpy(b + b_last_el, swap, block_size_kw_byte);
     }
 
@@ -3739,83 +3573,30 @@ static int encrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 
 cleanup:
 
-    free(shift);
-    free(b);
-    free(cipher_data);
+    secure_free(b, b_el_count);
+    secure_free(cipher_data, plain_data_size_byte);
+    secure_zero(B, sizeof(B));
+    secure_zero(swap, sizeof(swap));
 
     return ret;
 }
 
-static int decrypt_ctr(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
-{
-    return encrypt_ctr(ctx, in, out);
-}
-
-static int decrypt_cfb(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **dst)
-{
-    size_t offset = ctx->mode.cfb.used_gamma_len;
-    uint8_t *gamma = ctx->mode.cfb.gamma;
-    uint8_t *feed = ctx->mode.cfb.feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-    size_t q = ctx->mode.cfb.q;
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in->len));
-
-    /* Використання залишку гами. */
-    if (offset != 0) {
-        while (offset < q && data_off < in->len) {
-            out->buf[data_off] = in->buf[data_off] ^ gamma[offset];
-            feed[offset++] = in->buf[data_off++];
-        }
-
-        if (offset == ctx->block_len) {
-            crypt_basic_transform(ctx, feed, gamma);
-            offset = ctx->block_len - q;
-        }
-    }
-
-    if (data_off < in->len) {
-        /* Шифрування блоками по ctx->block_len байт. */
-        for (; data_off + q <= in->len; data_off += q) {
-            kalyna_xor(&in->buf[data_off], &gamma[offset], q, &out->buf[data_off]);
-
-            memcpy(feed, gamma, ctx->block_len);
-            memcpy(&feed[offset], &in->buf[data_off], q);
-
-            crypt_basic_transform(ctx, feed, gamma);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in->len; data_off++) {
-            out->buf[data_off] = in->buf[data_off] ^ gamma[ctx->block_len - (in->len - data_off)];
-            feed[offset++] = in->buf[data_off];
-        }
-    }
-
-    ctx->mode.cfb.used_gamma_len = offset;
-    *dst = out;
-
-cleanup:
-
-    return ret;
-}
 
 static int decrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
     uint8_t *cipher_data = NULL;
     uint8_t *b = NULL;
     uint8_t swap[MAX_BLOCK_LEN];
-    uint8_t *shift = NULL;
     uint8_t B[MAX_BLOCK_LEN >> 1];
     size_t i;
-    size_t cipher_data_size_byte;
+    size_t cipher_data_size_byte = 0;
     size_t block_size_kw_byte;
     size_t b_last_el;
-    size_t b_el_count;
+    size_t b_el_count = 0;
     size_t r;
     size_t n;
     size_t v;
+    uint8_t acc;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
@@ -3823,6 +3604,11 @@ static int decrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     CHECK_PARAM(out != NULL);
 
     DO(ba_to_uint8_with_alloc(in, &cipher_data, &cipher_data_size_byte));
+
+    /* Загорнутий ключ - ціле число блоків, не менше двох: дані та блок перевірки цілісності */
+    if ((cipher_data_size_byte < 2 * ctx->block_len) || (cipher_data_size_byte % ctx->block_len != 0)) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
 
     block_size_kw_byte = ctx->block_len >> 1;
 
@@ -3840,25 +3626,56 @@ static int decrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 
     b_last_el = (n - 2) * block_size_kw_byte;
 
-    MALLOC_CHECKED(shift, cipher_data_size_byte);
     for (i = v; i >= 1; i--) {
         memcpy(swap, b + b_last_el, block_size_kw_byte);
-        B[0] ^= i;
+        kw_xor_counter(B, i);
         memcpy(swap + block_size_kw_byte, B, block_size_kw_byte);
         decrypt_basic_transform(ctx, swap, swap);
         memcpy(B, swap, block_size_kw_byte);
-        memcpy(shift, b, cipher_data_size_byte - block_size_kw_byte);
-        memcpy(b + block_size_kw_byte, shift, b_el_count);
+        memmove(b + block_size_kw_byte, b, b_el_count - block_size_kw_byte);
         memcpy(b, swap + block_size_kw_byte, block_size_kw_byte);
     }
 
     memcpy(cipher_data, B, block_size_kw_byte);
     memcpy(cipher_data + block_size_kw_byte, b, b_el_count);
 
-    unpadding(cipher_data, &cipher_data_size_byte, cipher_data);
+    /*
+     * Обернене до encrypt_kw. Останній блок - перевірка цілісності: при загортанні він нульовий, тож після
+     * розгортання іншим ключем або зміненого загорнутого ключа він ненульовий.
+     */
+    acc = 0;
+    for (i = cipher_data_size_byte - ctx->block_len; i < cipher_data_size_byte; i++) {
+        acc |= cipher_data[i];
+    }
+    if (acc != 0) {
+        SET_ERROR(RET_INVALID_MAC);
+    }
+    cipher_data_size_byte -= ctx->block_len;
 
-    if (cipher_data_size_byte % ctx->block_len != 0) {
-        cipher_data_size_byte -= block_size_kw_byte + 1;
+    /*
+     * Ключ, довжина якого не кратна блоку, загорнуто як: ключ, його довжина в бітах (половина блока, молодший
+     * байт перший), далі до межі блока - байт 0x80 і нулі (15.4, Б.2: щонайменше один байт). Така довжина p
+     * одна: поле довжини містить саме 8p, а за ним - саме це доповнення. Якщо її немає - довжина ключа кратна
+     * блоку, і він займає всі дані.
+     */
+    for (i = block_size_kw_byte + 1; i <= block_size_kw_byte + ctx->block_len; i++) {
+        size_t p, j, bits;
+        if (i > cipher_data_size_byte) break;
+        p = cipher_data_size_byte - i;      /* p + половина блока - в останньому блоці даних */
+        if ((p < ctx->block_len) || (p % ctx->block_len == 0)) continue;
+
+        bits = p << 3;
+        acc = 0;
+        for (j = 0; j < block_size_kw_byte; j++) {
+            acc |= (uint8_t)(cipher_data[p + j] ^ ((j < sizeof(size_t)) ? (uint8_t)(bits >> (8 * j)) : 0));
+        }
+        for (j = p + block_size_kw_byte; j < cipher_data_size_byte; j++) {
+            acc |= (uint8_t)(cipher_data[j] ^ ((j == p + block_size_kw_byte) ? 0x80 : 0));
+        }
+        if (acc == 0) {
+            cipher_data_size_byte = p;
+            break;
+        }
     }
 
     CHECK_NOT_NULL(*out = ba_alloc());
@@ -3868,19 +3685,17 @@ static int decrypt_kw(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 
 cleanup:
 
-    free(cipher_data);
-    free(b);
-    free(shift);
+    secure_free(cipher_data, cipher_data_size_byte);
+    secure_free(b, b_el_count);
+    secure_zero(B, sizeof(B));
+    secure_zero(swap, sizeof(swap));
 
     return ret;
 }
 
 static int decrypt_cbc(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *cipher_data = NULL;
-    uint8_t *plain_data = NULL;
-    size_t block_len;
-    size_t data_len;
+    ByteArray *data = NULL;
     size_t i;
     int ret = RET_OK;
 
@@ -3888,23 +3703,20 @@ static int decrypt_cbc(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
     CHECK_PARAM(in != NULL);
     CHECK_PARAM(out != NULL);
 
-    block_len = ctx->block_len;
-
-    cipher_data = in->buf;
-    data_len = in->len;
-    MALLOC_CHECKED(plain_data, data_len);
-
-    for (i = 0; i < data_len; i += block_len) {
-        decrypt_basic_transform(ctx, &cipher_data[i], &plain_data[i]);
-        kalyna_xor(ctx->mode.cbc.gamma, &plain_data[i], block_len, &plain_data[i]);
-        memcpy(ctx->mode.cbc.gamma, &cipher_data[i], ctx->block_len);
+    if (in->len % ctx->block_len != 0) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    CHECK_NOT_NULL(*out = ba_alloc_from_uint8(plain_data, data_len));
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    for (i = 0; i < in->len; i += ctx->block_len) {
+        decrypt_basic_transform(ctx, &in->buf[i], &data->buf[i]);
+        kalyna_xor(ctx->mode.cbc.gamma, &data->buf[i], ctx->block_len, &data->buf[i]);
+        memcpy(ctx->mode.cbc.gamma, &in->buf[i], ctx->block_len);
+    }
+
+    *out = data;
 
 cleanup:
-
-    free(plain_data);
 
     return ret;
 }
@@ -3971,12 +3783,9 @@ int dstu7624_init_cfb(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *i
     CHECK_PARAM(q == 1 || q == 8 || q == 16 || q == 32 || q == 64);
 
     DO(dstu7624_init(ctx, key, ba_get_len(iv)));
-    DO(ba_to_uint8(iv, ctx->mode.cfb.gamma, ctx->block_len));
-
+    crypt_basic_transform(ctx, iv->buf, ctx->mode.cfb.gamma);
     ctx->mode.cfb.q = q;
-
-    DO(ba_to_uint8(iv, ctx->mode.cfb.feed, ctx->block_len));
-    ctx->mode.cfb.used_gamma_len = ctx->block_len;
+    ctx->mode.cfb.is_last = false;
 
     ctx->mode_id = DSTU7624_MODE_CFB;
 
@@ -3995,8 +3804,8 @@ int dstu7624_init_ofb(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *i
 
     DO(dstu7624_init(ctx, key, ba_get_len(iv)));
 
-    DO(ba_to_uint8(iv, ctx->mode.ofb.gamma, ctx->block_len));
-    ctx->mode.ofb.used_gamma_len = 0;
+    DO(ba_to_uint8(iv, ctx->mode.gamma.gamma, ctx->block_len));
+    ctx->mode.gamma.used_gamma_len = ctx->block_len;
     ctx->mode_id = DSTU7624_MODE_OFB;
 
 cleanup:
@@ -4004,10 +3813,19 @@ cleanup:
     return ret;
 }
 
+/* Поле GF(2^l) для режимів XTS, GCM і GMAC, l - довжина блока */
+static Gf2mCtx *field_alloc(size_t block_len)
+{
+    static const int f128[5] = { 128, 7, 2, 1, 0 };
+    static const int f256[5] = { 256, 10, 5, 2, 0 };
+    static const int f512[5] = { 512, 8, 5, 2, 0 };
+
+    return gf2m_alloc((block_len == 16) ? f128 : (block_len == 32) ? f256 : f512, 5);
+}
+
 int dstu7624_init_gmac(Dstu7624Ctx *ctx, const ByteArray *key, const size_t block_size, const size_t q)
 {
     int ret = RET_OK;
-    int f[5] = {0};
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
@@ -4018,33 +3836,7 @@ int dstu7624_init_gmac(Dstu7624Ctx *ctx, const ByteArray *key, const size_t bloc
 
     ctx->mode.gmac.q = q;
 
-    switch (block_size) {
-    case 16:
-        f[0] = 128;
-        f[1] = 7;
-        f[2] = 2;
-        f[3] = 1;
-        f[4] = 0;
-        break;
-    case 32:
-        f[0] = 256;
-        f[1] = 10;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    case 64:
-        f[0] = 512;
-        f[1] = 8;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    default:
-        break;
-    }
-
-    CHECK_NOT_NULL(ctx->mode.gmac.gf2m_ctx = gf2m_alloc(f, 5));
+    CHECK_NOT_NULL(ctx->gf2m_ctx = field_alloc(ctx->block_len));
     memset(ctx->mode.gmac.B, 0, MAX_BLOCK_LEN);
     memset(ctx->mode.gmac.last_block, 0, MAX_BLOCK_LEN);
     memset(ctx->mode.gmac.H, 0, MAX_BLOCK_LEN);
@@ -4065,7 +3857,9 @@ int dstu7624_init_cmac(Dstu7624Ctx *ctx, const ByteArray *key, const size_t bloc
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
-    CHECK_PARAM(q > 0 && q <= block_size);
+    /* Довжина імітовставки (9.1). */
+    CHECK_PARAM(q == 8 || q == 16 || q == 32 || q == 48 || q == 64);
+    CHECK_PARAM(q <= block_size);
 
     DO(dstu7624_init(ctx, key, block_size));
 
@@ -4080,7 +3874,6 @@ cleanup:
 
 int dstu7624_init_xts(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    int f[5] = {0};
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
@@ -4090,36 +3883,7 @@ int dstu7624_init_xts(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *i
     DO(dstu7624_init(ctx, key, ba_get_len(iv)));
     DO(ba_to_uint8(iv, ctx->mode.xts.iv, ctx->block_len));
 
-    switch (ctx->block_len) {
-    case 16:
-        f[0] = 128;
-        f[1] = 7;
-        f[2] = 2;
-        f[3] = 1;
-        f[4] = 0;
-        break;
-    case 32:
-        f[0] = 256;
-        f[1] = 10;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    case 64:
-        f[0] = 512;
-        f[1] = 8;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    default:
-        break;
-    }
-
-    gf2m_free(ctx->mode.xts.gf2m_ctx);
-    ctx->mode.xts.gf2m_ctx = NULL;
-
-    CHECK_NOT_NULL(ctx->mode.xts.gf2m_ctx = gf2m_alloc(f, 5));
+    CHECK_NOT_NULL(ctx->gf2m_ctx = field_alloc(ctx->block_len));
 
     ctx->mode_id = DSTU7624_MODE_XTS;
 
@@ -4158,7 +3922,6 @@ cleanup:
 
 int dstu7624_init_gcm(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *iv, const size_t q)
 {
-    int f[5] = {0};
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
@@ -4172,36 +3935,7 @@ int dstu7624_init_gcm(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *i
 
     ctx->mode.gcm.q = q;
 
-    switch (ctx->block_len) {
-    case 16:
-        f[0] = 128;
-        f[1] = 7;
-        f[2] = 2;
-        f[3] = 1;
-        f[4] = 0;
-        break;
-    case 32:
-        f[0] = 256;
-        f[1] = 10;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    case 64:
-        f[0] = 512;
-        f[1] = 8;
-        f[2] = 5;
-        f[3] = 2;
-        f[4] = 0;
-        break;
-    default:
-        break;
-    }
-
-    gf2m_free(ctx->mode.gcm.gf2m_ctx);
-    ctx->mode.gcm.gf2m_ctx = NULL;
-
-    CHECK_NOT_NULL(ctx->mode.gcm.gf2m_ctx = gf2m_alloc(f, 5));
+    CHECK_NOT_NULL(ctx->gf2m_ctx = field_alloc(ctx->block_len));
 
     ctx->mode_id = DSTU7624_MODE_GCM;
 
@@ -4324,16 +4058,14 @@ int dstu7624_encrypt(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         DO(encrypt_ecb(ctx, in, out));
         break;
     case DSTU7624_MODE_CTR:
-        DO(encrypt_ctr(ctx, in, out));
+    case DSTU7624_MODE_OFB:
+        DO(crypt_gamma(ctx, in, out));
         break;
     case DSTU7624_MODE_CBC:
         DO(encrypt_cbc(ctx, in, out));
         break;
     case DSTU7624_MODE_CFB:
-        DO(encrypt_cfb(ctx, in, out));
-        break;
-    case DSTU7624_MODE_OFB:
-        DO(encrypt_ofb(ctx, in, out));
+        DO(crypt_cfb(ctx, in, true, out));
         break;
     case DSTU7624_MODE_XTS:
         DO(encrypt_xts(ctx, in, out));
@@ -4366,16 +4098,14 @@ int dstu7624_decrypt(Dstu7624Ctx *ctx, const ByteArray *in, ByteArray **out)
         DO(decrypt_ecb(ctx, in, out));
         break;
     case DSTU7624_MODE_CTR:
-        DO(decrypt_ctr(ctx, in, out));
+    case DSTU7624_MODE_OFB:
+        DO(crypt_gamma(ctx, in, out));
         break;
     case DSTU7624_MODE_CBC:
         DO(decrypt_cbc(ctx, in, out));
         break;
     case DSTU7624_MODE_CFB:
-        DO(decrypt_cfb(ctx, in, out));
-        break;
-    case DSTU7624_MODE_OFB:
-        DO(encrypt_ofb(ctx, in, out));
+        DO(crypt_cfb(ctx, in, false, out));
         break;
     case DSTU7624_MODE_XTS:
         DO(decrypt_xts(ctx, in, out));
@@ -4394,24 +4124,17 @@ cleanup:
 
 int dstu7624_init_ctr(Dstu7624Ctx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    size_t block_len;
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
     CHECK_PARAM(iv != NULL);
 
-    block_len = ba_get_len(iv);
-    DO(dstu7624_init(ctx, key, block_len));
+    DO(dstu7624_init(ctx, key, ba_get_len(iv)));
 
-    block_len = ctx->block_len;
-
-    DO(ba_to_uint8(iv, ctx->mode.ctr.gamma, block_len));
-    ctx->mode.ctr.used_gamma_len = 0;
-    crypt_basic_transform(ctx, ctx->mode.ctr.gamma, ctx->mode.ctr.gamma);
+    crypt_basic_transform(ctx, iv->buf, (uint8_t *) ctx->mode.gamma.counter);
+    ctx->mode.gamma.used_gamma_len = ctx->block_len;
     ctx->mode_id = DSTU7624_MODE_CTR;
-    memcpy(ctx->mode.ctr.feed, ctx->mode.ctr.gamma, block_len);
-    ctx->mode.ctr.used_gamma_len  = block_len;
 
 cleanup:
 
@@ -4491,7 +4214,7 @@ cleanup:
     return ret;
 }
 
-int dstu7624_decrypt_mac(Dstu7624Ctx *ctx, const ByteArray *auth_data, const ByteArray *encrypted_data, ByteArray *mac,
+int dstu7624_decrypt_mac(Dstu7624Ctx *ctx, const ByteArray *auth_data, const ByteArray *encrypted_data, const ByteArray *mac,
         ByteArray **data)
 {
     int ret = RET_OK;
@@ -4518,1345 +4241,4 @@ cleanup:
     return ret;
 }
 
-static int dstu7624_ecb_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* data;
-        const char* exp;
-    } ecb_test_data[10] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "81BF1C7D779BAC20E1C9EA39B4D2AD06"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "58EC3E091000158A1148F7166F334F14"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "F66E3D570EC92135AEDAE323DCBD2A8CA03963EC206A0D5A88385C24617FD92C"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606990E9E6B7B67A4BD6D893D72268B78E02C83C3CD7E102FD2E74A8FDFE5DD9"
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "4A26E31B811C356AA61DD6CA0596231A67BA8354AA47F3A13E1DEEC320EB56B895D0F417175BAB662FD6F134BB15C86CCB906A26856EFEB7C5BC6472940DD9D9"
-        },
-        {
-            "0F0E0D0C0B0A09080706050403020100",
-            "7291EF2B470CC7846F09C2303973DAD7",
-            "1F1E1D1C1B1A19181716151413121110"
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "F36DB456CEFDDFE1B45B5F7030CAD996",
-            "2F2E2D2C2B2A29282726252423222120",
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "7FC5237896674E8603C1E9B03F8B4BA3AB5B7C592C3FC3D361EDD12586B20FE3",
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120"
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "18317A2767DAD482BCCD07B9A1788D075E7098189E5F84972D0B916D79BA6AE0",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140"
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "CE80843325A052521BEAD714E6A9D829FD381E0EE9A845BD92044554D9FA46A3757FEFDB853BB1F297FF9D833B75E66AAF4157ABB5291BDCF094BB13AA5AFF22",
-            "7F7E7D7C7B7A797877767574737271706F6E6D6C6B6A696867666564636261605F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140",
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 10; i++) {
-        key_ba = ba_alloc_from_hex(ecb_test_data[i].key);
-        data_ba = ba_alloc_from_hex(ecb_test_data[i].data);
-        expected_ba = ba_alloc_from_hex(ecb_test_data[i].exp);
-
-        DO(dstu7624_init_ecb(ctx, key_ba, ba_get_len(data_ba)));
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(expected_ba);
-        expected_ba = NULL;
-        ba_free(data_ba);
-        data_ba = NULL;
-        ba_free(key_ba);
-        key_ba = NULL;
-    }
-
-cleanup:
-    ba_free(actual_ba);
-    ba_free(expected_ba);
-    ba_free(data_ba);
-    ba_free(key_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_cbc_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* data;
-        const char* exp;
-    } cbc_test_data[10] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "A73625D7BE994E85469A9FAABCEDAAB6DBC5F65DD77BB35E06BD7D1D8EAFC8624D6CB31CE189C82B8979F2936DE9BF14",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D",
-            "13EA15843AD14C50BC03ECEF1F43E398E4217752D3EB046AC393DACC5CA1D6FA0EB9FCEB229362B4F1565527EE3D8433",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "9CDFDAA75929E7C2A5CFC1BF16B42C5AE3886D0258E8C577DC01DAF62D185FB999B9867736B87110F5F1BC7481912C59"\
-            "3F48FF79E2AFDFAB9F704A277EC3E557B1B0A9F223DAE6ED5AF591C4F2D6FB22E48334F5E9B96B1A2EA5200F30A406CE",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F"\
-            "909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "B8A2474578C2FEBF3F94703587BD5FDC3F4A4D2F43575B6144A1E1031FB3D1452B7FD52F5E3411461DAC506869FF8D2F"\
-            "AEF4FEE60379AE00B33AA3EAF911645AF8091CD8A45D141D1FB150E5A01C1F26FF3DBD26AC4225EC7577B2CE57A5B0FF",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF"\
-            "B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"\
-            "E0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF",
-            "D4739B829EF901B24C1162AE4FDEF897EDA41FAC7F5770CDC90E1D1CDF124E8D7831E06B4498A4B6F6EC815DF2461DC9"\
-            "9BB0449B0F09FCAA2C84090534BCC9329626FD74EF8F0A0BCB5765184629C3CBF53B0FB134F6D0421174B1C4E884D1CD"\
-            "1069A7AD19752DCEBF655842E79B7858BDE01390A760D85E88925BFE38B0FA57",
-        },
-        {
-            "0F0E0D0C0B0A09080706050403020100",
-            "1F1E1D1C1B1A19181716151413121110",
-            "88F2F048BA696170E3818915E0DBC0AFA6F141FEBC2F817138DA4AAB2DBF9CE490A488C9C82AC83FB0A6C0EEB64CFD22",
-            "4F4E4D4C4B4A494847464544434241403F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120",
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "2F2E2D2C2B2A29282726252423222120",
-            "BC8F026FC603ECE05C24FDE87542730999B381870882AC0535D4368C4BABD81B884E96E853EE7E055262D9D204FBE212",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A494847464544434241403F3E3D3C3B3A39383736353433323130"
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120",
-            "AD1C64FFA7EC7C733B1857C08BC76E3FCFA60629913AFDDC6DF5F06498D0664E68B0C2DAD5986FDBF0C8204BD7FECC39"\
-            "3AE5FE473ED5EA4D8D08FC414634A2B688954443C979ABF9224D09DD2F6CD436CBB2857DF85A12AD8DCA0AEEE997C18B",
-            "9F9E9D9C9B9A999897969594939291908F8E8D8C8B8A898887868584838281807F7E7D7C7B7A79787776757473727170"\
-            "6F6E6D6C6B6A696867666564636261605F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140"
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A19181716151413121110"\
-            "0F0E0D0C0B0A09080706050403020100",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140",
-            "C69A59E10D00F087319B62288A57417C074EAD07C732A87055F0A5AD2BB288105705C45E091A9A6726E9672DC7D8C76F"\
-            "C45C782BCFEF7C39D94DEB84B17035BC8651255A0D34373451B6E1A2C827DB97566C9FF5506C5579F982A0EFC5BA7C28",
-            "BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A09F9E9D9C9B9A99989796959493929190"\
-            "8F8E8D8C8B8A898887868584838281807F7E7D7C7B7A797877767574737271706F6E6D6C6B6A69686766656463626160"
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "7F7E7D7C7B7A797877767574737271706F6E6D6C6B6A696867666564636261605F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140",
-            "5D5B3E3DE5BAA70E0A0684D458856CE759C6018D0B3F087FC1DAC101D380236DD934F2880B02D56A575BCA35A0CE4B0D"\
-            "9BA1F4A39C16CA7D80D59956630F09E54EC91E32B6830FE08323ED393F8028D150BF03CAD0629A5AFEEFF6E442579806"\
-            "18DB2F32B7B2B65B96E8451F1090829D2FFFC615CC1581E9221438DCEAD1FD12",
-            "FFFEFDFCFBFAF9F8F7F6F5F4F3F2F1F0EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0DFDEDDDCDBDAD9D8D7D6D5D4D3D2D1D0"\
-            "CFCECDCCCBCAC9C8C7C6C5C4C3C2C1C0BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A0"\
-            "9F9E9D9C9B9A999897969594939291908F8E8D8C8B8A89888786858483828180"
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    ByteArray* padded_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 9; i++) {
-        CHECK_NOT_NULL(data_ba = ba_alloc_from_hex(cbc_test_data[i].data));
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(cbc_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(cbc_test_data[i].iv));
-        CHECK_NOT_NULL(expected_ba = ba_alloc_from_hex(cbc_test_data[i].exp));
-
-        DO(dstu7624_init_cbc(ctx, key_ba, iv_ba));
-        if (ba_get_len(data_ba) % ba_get_len(iv_ba) != 0) {
-            DO(make_iso_7816_4_padding(data_ba, (uint8_t)ba_get_len(iv_ba), &padded_ba));
-            ba_free(data_ba);
-            data_ba = padded_ba;
-            padded_ba = NULL;
-        }
-
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_init_cbc(ctx, key_ba, iv_ba));
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(data_ba);
-        ba_free(key_ba);
-        ba_free(iv_ba);
-        ba_free(expected_ba);
-        data_ba = NULL;
-        key_ba = NULL;
-        iv_ba = NULL;
-        expected_ba = NULL;
-    }
-
-cleanup:
-    ba_free(data_ba);
-    ba_free(key_ba);
-    ba_free(actual_ba);
-    ba_free(iv_ba);
-    ba_free(expected_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_ofb_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* data;
-        const char* exp;
-    } ofb_test_data[9] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "A19E3E5E53BE8A07C9E0C01298FF832953205C661BD85A51F3A94113BC785CAB634B36E89A8FDD16A12E4467F5CC5A26",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F90",
-            "B62F7F144A8C6772E693A96890F064C3F06831BF743F5B0DD061067F3D22877331AA6A99D939F05B7550E9402BD1615C"\
-            "C7B2D4A167E83EC0D8A894F92C72E176F3880B61C311D69CE1210C59184E818E19",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F"\
-            "909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0",
-            "0008F28A82D2D01D23BFB2F8BB4F06D8FE73BA4F48A2977585570ED3818323A668883C9DCFF610CC7E3EA5C025FBBC5C"\
-            "A6520F8F11CA35CEB9B07031E6DBFABE39001E9A3CC0A24BBC565939592B4DEDBD",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF"\
-            "B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"\
-            "E0",
-            "CAA761980599B3ED2E945C41891BAD95F72B11C73ED26536A6847458BC76C827357156B4B3FE0DC1877F5B9F17B866C3"\
-            "7B21D89531DB48007D05DEC928B06766C014BB9080385EDF0677E48A0A39B5E7489E28E82FFFD1F84694F17296CB7016"\
-            "56",
-        },
-        {
-            "0F0E0D0C0B0A09080706050403020100",
-            "1F1E1D1C1B1A19181716151413121110",
-            "649A1EAAE160AF20F5B3EF2F58D66C1178B82E00D26F30689C8EC22E8E86E9CBB0BD4FFEE39EB13C2311276A906DD636",
-            "4F4E4D4C4B4A494847464544434241403F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120",
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "2F2E2D2C2B2A29282726252423222120",
-            "1A66CFBFEC00C6D52E39923E858DD64B214AB787798D3D5059A6B498AD66B34EAC48C4074BEC0D98C6",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A494847464544434241403F3E3D3C3B3A393837",
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120",
-            "7758A939DD6BD00CAF9153E5A5D5A66129105CA1EA54A97C06FA4A40960A068F55E34F9339A14436216948F92FA2FB52"\
-            "86D3AB1E81543FC0018A0C4E8C493475F4D35DCFB0A7A5377F6669B857CDC978E4",
-            "9F9E9D9C9B9A999897969594939291908F8E8D8C8B8A898887868584838281807F7E7D7C7B7A79787776757473727170"\
-            "6F6E6D6C6B6A696867666564636261605F5E5D5C5B5A595857565554535251504F",
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A19181716151413121110"\
-            "0F0E0D0C0B0A09080706050403020100",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140",
-            "98E122708FDABB1B1A5765C396DC79D7573221EC486ADDABD1770B147A6DD00B5FBC4F1EC68C59775B7AAA4D43C4CCE4"\
-            "F396D982DF64D30B03EF6C3B997BA0ED940BBC590BD30D64B5AE207147D71086B5",
-            "BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A09F9E9D9C9B9A99989796959493929190"\
-            "8F8E8D8C8B8A898887868584838281807F7E7D7C7B7A797877767574737271706F",
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A19181716151413121110"\
-            "0F0E0D0C0B0A09080706050403020100",
-            "7F7E7D7C7B7A797877767574737271706F6E6D6C6B6A696867666564636261605F5E5D5C5B5A59585756555453525150"\
-            "4F4E4D4C4B4A49484746454443424140",
-            "06C061A4A66DFC0910034B3CFBDC4206D8908241C56BF41C4103CFD6DF322210B87F57EAE9F9AD815E606A7D1E8E6BD7"\
-            "CB1EBFBDBCB085C2D06BF3CC1586CB2EE1D81D38437F425131321647E42F5DE309D33F25B89DE37124683E4B44824FC5"\
-            "6D",
-            "EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0DFDEDDDCDBDAD9D8D7D6D5D4D3D2D1D0CFCECDCCCBCAC9C8C7C6C5C4C3C2C1C0"\
-            "BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A09F9E9D9C9B9A99989796959493929190"\
-            "8F",
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 9; i++) {
-        CHECK_NOT_NULL(data_ba = ba_alloc_from_hex(ofb_test_data[i].data));
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(ofb_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(ofb_test_data[i].iv));
-        CHECK_NOT_NULL(expected_ba = ba_alloc_from_hex(ofb_test_data[i].exp));
-
-        DO(dstu7624_init_ofb(ctx, key_ba, iv_ba));
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_init_ofb(ctx, key_ba, iv_ba));
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(data_ba);
-        ba_free(key_ba);
-        ba_free(iv_ba);
-        ba_free(expected_ba);
-        data_ba = NULL;
-        key_ba = NULL;
-        iv_ba = NULL;
-        expected_ba = NULL;
-    }
-
-cleanup:
-    ba_free(data_ba);
-    ba_free(key_ba);
-    ba_free(actual_ba);
-    ba_free(iv_ba);
-    ba_free(expected_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_cfb_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* data;
-        const char* exp;
-        size_t q;
-    } cfb_test_data[8] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "A19E3E5E53BE8A07C9E0C01298FF83291F8EE6212110BE3FA5C72C88A082520B265570FE28680719D9B4465E169BC37A",
-            16,
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F90",
-            "E07821AF642F4B1DC071166F2D329763C2CF3B9E39CD0B52BDD33A0DC7B6B6BB201C4A1CD0F5DCB693ABEEA120DACA3A"\
-            "29C73D1D6E87FD75B7DE9E3BE4D256791C2E44583DE8E061E45834A24262BDEBBE",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F"\
-            "909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0",
-            "0008F28A82D2D01D23BFB2F8BB4F06D8FE73BA4F48A2977585570ED3818323A6DBAD3D9DD580D9D8F787CE55FAB90735"\
-            "F6B2D6152D56C0C787E6F4B6A2F557DF707A671D06AED196DD7D7E2320D8E45C4C",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF"\
-            "B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"\
-            "E0",
-            "CAA761980599B3ED2E945C41891BAD95F72B11C73ED26536A6847458BC76C827357156B4B3FE0DC1877F5B9F17B866C3"\
-            "7B21D89531DB48007D05DEC928B06766C67D6F3F4C2B82D7A836FAD160905C1C7576243877DC3ADE4AA057966E0023F0"\
-            "69",
-            64
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "2F2E2D2C2B2A29282726252423222120",
-            "26319A368D85DE43DD5FDB928D91A441493D8CE07B64797C8F9676C5921CD1EA743F5E2777C327AC58",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A494847464544434241403F3E3D3C3B3A393837",
-            8
-        },
-        {
-            "1F1E1D1C1B1A191817161514131211100F0E0D0C0B0A09080706050403020100",
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A29282726252423222120",
-            "7758A939DD6BD00CAF9153E5A5D5A66129105CA1EA54A97C06FA4A40960A068F61C3E424DE950151AC46879D84A3BCC2"\
-            "4EC8FB69008DAF016EF9832FFD3DB39D02185FDB782DC28EAC27B35179FCA40640",
-            "9F9E9D9C9B9A999897969594939291908F8E8D8C8B8A898887868584838281807F7E7D7C7B7A79787776757473727170"\
-            "6F6E6D6C6B6A696867666564636261605F5E5D5C5B5A595857565554535251504F",
-            32
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A19181716151413121110"\
-            "0F0E0D0C0B0A09080706050403020100",
-            "5F5E5D5C5B5A595857565554535251504F4E4D4C4B4A49484746454443424140",
-            "98E122708FDABB1B1A5765C396DC79D7573221EC486ADDABD1770B147A6DD00BDD5E4F1496D4D573923F9809EEEEF46B"\
-            "063C64A5E875E77E65EC6832ECE3C24A4B8FD40B04088CBEE2CDECE4DC3CC5573A",
-            "BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A09F9E9D9C9B9A99989796959493929190"\
-            "8F8E8D8C8B8A898887868584838281807F7E7D7C7B7A797877767574737271706F",
-            32
-        },
-        {
-            "3F3E3D3C3B3A393837363534333231302F2E2D2C2B2A292827262524232221201F1E1D1C1B1A19181716151413121110"\
-            "0F0E0D0C0B0A09080706050403020100",
-            "7F7E7D7C7B7A797877767574737271706F6E6D6C6B6A696867666564636261605F5E5D5C5B5A59585756555453525150"\
-            "4F4E4D4C4B4A49484746454443424140",
-            "06C061A4A66DFC0910034B3CFBDC4206D8908241C56BF41C4103CFD6DF322210B87F57EAE9F9AD815E606A7D1E8E6BD7"\
-            "CB1EBFBDBCB085C2D06BF3CC1586CB2E88C9155E95B4872D86B49D80F5745B605EAF488AA520A717A92F4D68838E42C995",
-            "EFEEEDECEBEAE9E8E7E6E5E4E3E2E1E0DFDEDDDCDBDAD9D8D7D6D5D4D3D2D1D0CFCECDCCCBCAC9C8C7C6C5C4C3C2C1C0"\
-            "BFBEBDBCBBBAB9B8B7B6B5B4B3B2B1B0AFAEADACABAAA9A8A7A6A5A4A3A2A1A09F9E9D9C9B9A999897969594939291908F",
-            64
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 8; i++) {
-        CHECK_NOT_NULL(data_ba = ba_alloc_from_hex(cfb_test_data[i].data));
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(cfb_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(cfb_test_data[i].iv));
-        CHECK_NOT_NULL(expected_ba = ba_alloc_from_hex(cfb_test_data[i].exp));
-
-        DO(dstu7624_init_cfb(ctx, key_ba, iv_ba, cfb_test_data[i].q));
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_init_cfb(ctx, key_ba, iv_ba, cfb_test_data[i].q));
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(data_ba);
-        ba_free(key_ba);
-        ba_free(iv_ba);
-        ba_free(expected_ba);
-        data_ba = NULL;
-        key_ba = NULL;
-        iv_ba = NULL;
-        expected_ba = NULL;
-    }
-
-cleanup:
-    ba_free(data_ba);
-    ba_free(key_ba);
-    ba_free(actual_ba);
-    ba_free(iv_ba);
-    ba_free(expected_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_ctr_self_test(void)
-{
-    int ret = RET_OK;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* data_ba = NULL;
-    ByteArray* exp_ba = NULL;
-    ByteArray* act_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(key_ba = ba_alloc_from_hex("000102030405060708090A0B0C0D0E0F"));
-    CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex("101112131415161718191A1B1C1D1E1F"));
-    CHECK_NOT_NULL(data_ba = ba_alloc_from_hex("202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748"));
-    CHECK_NOT_NULL(exp_ba = ba_alloc_from_hex("A90A6B9780ABDFDFF64D14F5439E88F266DC50EDD341528DD5E698E2F000CE21F872DAF9FE1811844A"));
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-    DO(dstu7624_init_ctr(ctx, key_ba, iv_ba));
-    DO(dstu7624_encrypt(ctx, data_ba, &act_ba));
-    if (ba_cmp(exp_ba, act_ba) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key_ba);
-    ba_free(iv_ba);
-    ba_free(data_ba);
-    ba_free(exp_ba);
-    ba_free(act_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_cmac_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* data;
-        const char* exp;
-        size_t q;
-        size_t block_size;
-    } cmac_test_data[3] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "123B4EAB8E63ECF3E645A99C1115E241",
-            16,
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D",
-            "4CF52D7D5B0C47F05F6F5F5E73C3B508",
-            16,
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F"\
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "7279FA6BC8EF7525B2B35260D00A1743",
-            16,
-            64
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 3; i++) {
-        key_ba = ba_alloc_from_hex(cmac_test_data[i].key);
-        data_ba = ba_alloc_from_hex(cmac_test_data[i].data);
-        expected_ba = ba_alloc_from_hex(cmac_test_data[i].exp);
-
-        DO(dstu7624_init_cmac(ctx, key_ba, cmac_test_data[i].block_size, cmac_test_data[i].q));
-        DO(dstu7624_update_mac(ctx, data_ba));
-        DO(dstu7624_final_mac(ctx, &actual_ba));
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(expected_ba);
-        expected_ba = NULL;
-        ba_free(data_ba);
-        data_ba = NULL;
-        ba_free(key_ba);
-        key_ba = NULL;
-    }
-
-cleanup:
-    ba_free(actual_ba);
-    ba_free(expected_ba);
-    ba_free(data_ba);
-    ba_free(key_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_xts_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* data;
-        const char* exp;
-    } xts_test_data[10] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "B3E431B3FBAF31108C302669EE7116D1CF518B6D329D30618DF5628E426BDEF1",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D",
-            "48F3055ED2832222085005209C9D4D41B3E431B3FBAF31108C302669EE71",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "830AC78A6F629CB4C7D5D156FD84955BD0998CA1E0BC1FF135676BF2A2598FA1",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F505152535455565758",
-            "830AC78A6F629CB4C7D5D156FD84955B470EEFDDEE38B59F0D836B65635B0A63D0998CA1E0BC1FF135",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "E0E51EAEA6A3134600758EA7F87E88025D8B82897C8DB099B843054C3A51883756913571530BA8FA23003E337627E698"\
-            "674B807E847EC6B2292627736562F9F62B2DE9E6AAC5DF74C09A0C5CF80280174AEC9BDD4E73F7D63EDBC29A6922637A",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F80",
-            "E0E51EAEA6A3134600758EA7F87E88025D8B82897C8DB099B843054C3A5188374F5254E38066B77FA14FEE3292464B60"\
-            "7E8AF1398B2A91C4480B698D64D13AE856",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F"\
-            "909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "30663E4686574B343A1898E46973CD37DB9D775D356512EB59E723397F2A333CE2C0E96538781FF48EA1D93BDF88FFF8"\
-            "BB7BC4FB80A609881220C7FE21881C7374F65B232A8F94CD0E3DDC7614830C23CFCE98ADC5113496F9E106E8C8BFF3AB",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F"\
-            "909192939495969798999A9B9C9D9E9FA0",
-            "30663E4686574B343A1898E46973CD37DB9D775D356512EB59E723397F2A333C6DE04CB3235A2DA92493537248DE4368"\
-            "879A7CC4166B25C9BFD1AD8EAEA3484BE2",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF"\
-            "B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"\
-            "E0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF",
-            "5C6250BD2E40AAE27E1E57512CD38E6A51D0C2B04F0D6A50E0CB43358B8C4E8BA361331436C6FFD38D77BBBBF5FEC56A"\
-            "234108A6CC8CB298360943E849E5BD64D26ECA2FA8AEAD070656C3777BA412BCAF3D2F08C26CF86CA8F0921043A15D70"\
-            "9AE1112611E22D4396E582CCB661E0F778B6F38561BC338AFD5D1036ED8B322D",
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF"\
-            "B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDF"\
-            "E0",
-            "C2822787D3CB2D13168B126583CF28E3B194F153088CF46BD745B22D1776BCB035C6CB17D8C1FBD127954C2A5D5F5AFB"\
-            "ECF976E34966AB85142192A2463A541F5C6250BD2E40AAE27E1E57512CD38E6A51D0C2B04F0D6A50E0CB43358B8C4E8B"\
-            "A3",
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 10; i++) {
-        CHECK_NOT_NULL(data_ba = ba_alloc_from_hex(xts_test_data[i].data));
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(xts_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(xts_test_data[i].iv));
-        CHECK_NOT_NULL(expected_ba = ba_alloc_from_hex(xts_test_data[i].exp));
-
-        DO(dstu7624_init_xts(ctx, key_ba, iv_ba));
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_init_xts(ctx, key_ba, iv_ba));
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(data_ba);
-        data_ba = NULL;
-        ba_free(key_ba);
-        key_ba = NULL;
-        ba_free(iv_ba);
-        iv_ba = NULL;
-        ba_free(expected_ba);
-        expected_ba = NULL;
-    }
-
-cleanup:
-    ba_free(data_ba);
-    ba_free(key_ba);
-    ba_free(actual_ba);
-    ba_free(iv_ba);
-    ba_free(expected_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_kw_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* data;
-        const char* exp;
-        size_t block_size;
-    } kw_test_data[9] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "1DC91DC6E52575F6DBED25ADDA95A1B6AD3E15056E489738972C199FB9EE2913",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F2021",
-            "0EA983D6CE48484D51462C32CC61672210FCC44196ABE635BAF878FDB83E1A63114128585D49DB355C5819FD38039169",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "2D09A7C18E6A5A0816331EC27CEA596903F77EC8D63F3BDB73299DE7FD9F4558E05992B0B24B39E02EA496368E0841CC"\
-            "1E3FA44556A3048C5A6E9E335717D17D",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F"\
-            "505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "BE59D3C3C31B2685A8FA57CD000727F16AF303F0D87BC2D7ABD80DC2796BBC4CDBC4E0408943AF4DAF7DE9084DC81BFE"\
-            "F15FDCDD0DF399983DF69BF730D7AE2A199CA4F878E4723B7171DD4D1E8DF59C0F25FA0C20946BA64F9037D724BB1D50"\
-            "B6C2BD9788B2AF83EF6163087CD2D4488BC19F3A858D813E3A8947A529B6D65D",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F"\
-            "505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F70",
-            "CC41D643B08592F509432E3C6F4B73156907A53B9FFB99B157DEC708F917AEA1E41D76475EDFB138A8B0220A152B673E"\
-            "9713DE7A2791E3573FE257C3FF3C0DAA9AD13477E52770F54CBF94D1603AED7CA876FB7913BC359D2B89562299FA92D3"\
-            "2A9C17DBE4CC21CCE097089B9FBC245580D6DB59F8731D864B604E654397E5F5E7A79A6A777C75856039C8C86140D0CB"\
-            "359CA3923D902D08269F8D48E7F0F085",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "599217EB2B5270ECEF0BB716D70E251234A2451CE04FCFBAEEA92022C581F19B7C9386BB7476B4AD721D40778F49062C"\
-            "3605F1E8FAC9F3F3AC04E46E89E1844DBF4F18FA9303B288741ABD71013CF208F31B4C76FBE342F89B1ABFD97E830457"\
-            "555651B74D3CCDBF94CC5E5EEC22821536A96F44C8BC4346B0271303E67FD313",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F90",
-            "B92E58F53C38F7D23F1068FA98B921AC800AD0D1947BD620700D0B6088F87D03D6A516F54198154D0C71169C2BCF520F"\
-            "3DF3DF527FC23E800E9A65158D45BB253A3BD0493E4822DF0DB5A366BC2F47551C5D477DDDE724A0B869F562223CEDB9"\
-            "D4AA36C750FA864ADF938273FBC859F7D4930F6B70C6474304AB670BA32CB0C41023769338A29EA1555F526CDFEB75C7"\
-            "2212CD2D29F4BA49C2A62ACBE4F3272B",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F"\
-            "A0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "9618AE6065069D5054464040F17337D58BEB51AE92391D740BDF7ABB239709C46270832039FF045BCF7878E7DA9C3B4C"\
-            "F89326CA8B4D29DB8680EEAE1B5A18463284713A323A69AEBF33CFC4B11283C7C8041FFC97668EDF727823411C955981"\
-            "6C108C11EC401643765527860D8DA0ED7254792C21DB775DEB1D6971C924CC83EB626173D894694943B1828ABDE8F949"\
-            "5BCEBA9AC3A4A03592C085AA29CC9A0C65786E631A702D589B819C89E79EEFF29C4EC312C8860BB68F02272EA770FB8D",
-            64
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"\
-            "303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F"\
-            "707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F"\
-            "A0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBFC0C1C2C3C4C5C6C7C8C9CACBCCCDCECF"\
-            "D0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0",
-            "3A05BB41513555F171E9234D4834EDAD16C0BAA6136197650138219C5DA406A703C39259E9DCCF6F2691EC691CE7414B"\
-            "5D3CDA006DE6D6C62142FAAA742C5F8AF64FCE95BE7ABA7FE5E06C3C33EE67BAEAB196E3A71132CAE78CD605A22E34D5"\
-            "3CD159217E7B692CC79FAC66BF5E08DBC4FE274299474E176DDDF9F462AC63F4872E9B7F16B98AA56707EE5F2F94616C"\
-            "FC6A9548ADBD7DCB73664C331213964593F712ECCDFA7A94E3ABA7995176EA4B7E77096A3A3FF4E4087F430B62D5DEE6"\
-            "4999F235FA9EAC79896A1C2258BF1DFC8A6AD0E5E7E06EAEEA0CCC2DEF62F67ECE8D12EFF432277C40A7BF1A23440B35"\
-            "33AF1E2F7AE1BBC076D12628BB4BC7B2E4D4B4353BCEAF9A67276B3FA23CADCA80062B95EBB2D51510AFA16F97249DF9"\
-            "8E7B845C9A410F24B3C8B3E838E58D22BC2D14F46190FC1BFDB60C9691404F99",
-            64
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 9; i++) {
-        key_ba = ba_alloc_from_hex(kw_test_data[i].key);
-        data_ba = ba_alloc_from_hex(kw_test_data[i].data);
-        expected_ba = ba_alloc_from_hex(kw_test_data[i].exp);
-
-        DO(dstu7624_init_kw(ctx, key_ba, kw_test_data[i].block_size));
-        DO(dstu7624_encrypt(ctx, data_ba, &actual_ba));
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_init_kw(ctx, key_ba, kw_test_data[i].block_size));
-        DO(dstu7624_decrypt(ctx, expected_ba, &actual_ba));
-
-        if (ba_cmp(data_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(expected_ba);
-        expected_ba = NULL;
-        ba_free(data_ba);
-        data_ba = NULL;
-        ba_free(key_ba);
-        key_ba = NULL;
-    }
-
-cleanup:
-    ba_free(actual_ba);
-    ba_free(expected_ba);
-    ba_free(data_ba);
-    ba_free(key_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_ccm_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* auth_data;
-        const char* plain_data;
-        const char* exp_h;
-        const char* exp_cip;
-        size_t q;
-        size_t Nb;
-    } ccm_test_data[5] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F",
-            "26A936173A4DC9160D6E3FDA3A974060",
-            "B91A7B8790BBCFCFE65D04E5538E98E2704454C9DD39ADACE0B19D03F6AAB07E",
-            16,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B",
-            "404142434445464748494A4B4C4D4E",
-            "6C47296FF6F64D3FB8351B8407E791D5",
-            "EF93E26C7D5EB27111A188722593043585DF9998FE26308ACBA4FC0EB5F2C7",
-            16,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "9AB831B4B0BF0FDBC36E4B4FD58F0F00",
-            "7EC15C54BB553CB1437BE0EFDD2E810F6058497EBCE4408A08A73FADF3F459D56B0103702D13AB73ACD2EB33A8B5E9CFFF5EB21865A6B499C10C810C4BAEBE80"\
-            "9C48AD90A9E12A68380EF1C1B7C83EE1",
-            16,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "924FA0326824355595C98028E84D86279CEA9135FAB35F22054AE3203E68AE46",
-            "3EBDB4584B5169A26FBEBA0295B4223F58D5D8A031F2950A1D7764FAB97BA058E9E2DAB90FF0C519AA88435155A71B7B"\
-            "53BB100F5D20AFFAC0552F5F2813DEE8DD3653491737B9615A5CCD83DB32F1E479BF227C050325BBBFF60BCA9558D7FE",
-            32,
-            48
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "C0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF",
-            "D4155EC3D888C8D32FE184AC260FD60F567705E1DF362A6F1F9C287156AA96D91BC4C56F9709E72F3D79CF0A9AC8BDC2BA836BE50E823AB50FB1B39080390923",
-            "220642D7277D104788CF97B10210984F506435512F7BF153C5CDABFECC10AFB4A2E2FC51F616AF80FFDD0607FAD4F542B8EF0667717CE3EAAA8FBC303CE76C99"\
-            "BD8F80CE149143C04FC2490272A31B029DDADA82F055FE4ABEF452A7D438B21E59C1D8B3DD4606BAD66A6F36300EF3CE0E5F3BB59F11416E80B7FC5A8E8B057A",
-            64,
-            64
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* au_ba = NULL;
-    ByteArray* pl_ba = NULL;
-    ByteArray* exp_ba_h = NULL;
-    ByteArray* exp_ba_cip = NULL;
-    ByteArray* h_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 5; i++) {
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(ccm_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(ccm_test_data[i].iv));
-        CHECK_NOT_NULL(au_ba = ba_alloc_from_hex(ccm_test_data[i].auth_data));
-        CHECK_NOT_NULL(pl_ba = ba_alloc_from_hex(ccm_test_data[i].plain_data));
-        CHECK_NOT_NULL(exp_ba_h = ba_alloc_from_hex(ccm_test_data[i].exp_h));
-        CHECK_NOT_NULL(exp_ba_cip = ba_alloc_from_hex(ccm_test_data[i].exp_cip));
-
-        DO(dstu7624_init_ccm(ctx, key_ba, iv_ba, ccm_test_data[i].q, ccm_test_data[i].Nb));
-        DO(dstu7624_encrypt_mac(ctx, au_ba, pl_ba, &h_ba, &actual_ba));
-
-        if (ba_cmp(exp_ba_h, h_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-
-        DO(dstu7624_decrypt_mac(ctx, au_ba, exp_ba_cip, h_ba, &actual_ba));
-
-        if (ba_cmp(pl_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key_ba);
-        key_ba = NULL;
-        ba_free(iv_ba);
-        iv_ba = NULL;
-        ba_free(au_ba);
-        au_ba = NULL;
-        ba_free(pl_ba);
-        pl_ba = NULL;
-        ba_free(exp_ba_h);
-        exp_ba_h = NULL;
-        ba_free(h_ba);
-        h_ba = NULL;
-        ba_free(exp_ba_cip);
-        exp_ba_cip = NULL;
-        ba_free(actual_ba);
-        actual_ba = NULL;
-    }
-
-cleanup:
-    ba_free(key_ba);
-    ba_free(iv_ba);
-    ba_free(au_ba);
-    ba_free(pl_ba);
-    ba_free(exp_ba_h);
-    ba_free(h_ba);
-    ba_free(exp_ba_cip);
-    ba_free(actual_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_gmac_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* data;
-        const char* exp;
-        size_t q;
-        size_t block_size;
-    } gmac_test_data[7] = {
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "303132333435363738393A3B3C3D3E3F",
-            "5AE309EE80B583C6523397ADCB5704C4",
-            16,
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "FF48B56F2C26CC484B8F5952D7B3E1FE",
-            16,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "FF48B56F2C26CC484B8F5952D7B3E1FE69577701C50BE96517B33921E44634CD",
-            32,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "96F61FA0FDE92883C5041D748F9AE91F3A0A50415BFA1466855340A5714DC01F",
-            32,
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "897C32E05E776FD988C5171FE70BB72949172E514E3308A871BA5BD898FB6EBD6E3897D2D55697D90D6428216C08052E3A5E7D4626F4DBBF1546CE21637357A3",
-            64,
-            64
-        },
-        /* Повідомлення з трьох блоків. */
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAF",
-            "D921A61D92B2380196D92377ED605602",
-            16,
-            16
-        },
-        /* Довжина повідомлення не кратна розміру блока. */
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "808182838485868788898A8B8C8D8E8F90919293",
-            "E6125BA626EA51631F17736CEC11836D",
-            16,
-            16
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* data_ba = NULL;
-    ByteArray* key_ba = NULL;
-    ByteArray* expected_ba = NULL;
-    ByteArray* actual_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 7; i++) {
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(gmac_test_data[i].key));
-        CHECK_NOT_NULL(data_ba = ba_alloc_from_hex(gmac_test_data[i].data));
-        CHECK_NOT_NULL(expected_ba = ba_alloc_from_hex(gmac_test_data[i].exp));
-
-        DO(dstu7624_init_gmac(ctx, key_ba, gmac_test_data[i].block_size, gmac_test_data[i].q));
-        DO(dstu7624_update_mac(ctx, data_ba));
-        DO(dstu7624_final_mac(ctx, &actual_ba));
-
-        if (ba_cmp(expected_ba, actual_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(actual_ba);
-        actual_ba = NULL;
-        ba_free(data_ba);
-        data_ba = NULL;
-        ba_free(key_ba);
-        key_ba = NULL;
-        ba_free(expected_ba);
-        expected_ba = NULL;
-    }
-
-cleanup:
-    ba_free(data_ba);
-    ba_free(key_ba);
-    ba_free(actual_ba);
-    ba_free(expected_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-static int dstu7624_gcm_self_test(void)
-{
-    static const struct {
-        const char* key;
-        const char* iv;
-        const char* auth_data;
-        const char* plain_data;
-        const char* exp_h;
-        const char* exp_cip;
-        size_t q;
-    } gcm_test_data[7] = {
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
-            "C8310571CD60F9584B45C1B4ECE179AF",
-            "B91A7B8790BBCFCFE65D04E5538E98E216AC209DA33122FDA596E8928070BE51",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F",
-            "303132333435363738393A3B3C3D3E3F",
-            "505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F",
-            "3C474281AFEAE4FD6D61E995258747AB",
-            "FF83F27C6D4EA26101B1986235831406A297940D6C0E695596D612623E0E7CDC",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "1D61B0A3018F6B849CBA20AF1DDDA245",
-            "7EC15C54BB553CB1437BE0EFDD2E810F6058497EBCE4408A08A73FADF3F459D56B0103702D13AB73ACD2EB33A8B5E9CFFF5EB21865A6B499C10C810C4BAEBE80",
-            16
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
-            "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9F",
-            "1D61B0A3018F6B849CBA20AF1DDDA245B1B296258AC0352A52D3F372E72224CE",
-            "7EC15C54BB553CB1437BE0EFDD2E810F6058497EBCE4408A08A73FADF3F459D56B0103702D13AB73ACD2EB33A8B5E9CFFF5EB21865A6B499C10C810C4BAEBE80",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F",
-            "606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "8555FD3D9B02C2325ACA3CC9309D6B4B9AFC697D13BBBFF067198D5D86CB9820",
-            "3EBDB4584B5169A26FBEBA0295B4223F58D5D8A031F2950A1D7764FAB97BA058E9E2DAB90FF0C519AA88435155A71B7B53BB100F5D20AFFAC0552F5F2813DEE8",
-            32
-        },
-        {
-            "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
-            "404142434445464748494A4B4C4D4E4F505152535455565758595A5B5C5D5E5F606162636465666768696A6B6C6D6E6F707172737475767778797A7B7C7D7E7F",
-            "808182838485868788898A8B8C8D8E8F909192939495969798999A9B9C9D9E9FA0A1A2A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF",
-            "C0C1C2C3C4C5C6C7C8C9CACBCCCDCECFD0D1D2D3D4D5D6D7D8D9DADBDCDDDEDFE0E1E2E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF",
-            "78A77E5948F5DC05F551486FDBB44898C9AB1BD439D7519841AE31007C09E1B312E5EA5929F952F6A3EEF5CBEAEF262B8EC1884DFCF4BAAF7B5C9291A22489E1",
-            "220642D7277D104788CF97B10210984F506435512F7BF153C5CDABFECC10AFB4A2E2FC51F616AF80FFDD0607FAD4F542B8EF0667717CE3EAAA8FBC303CE76C99",
-            64
-        },
-        /* Довжини відкритої та конфіденційної частин не кратні розміру блока. */
-        {
-            "000102030405060708090A0B0C0D0E0F",
-            "101112131415161718191A1B1C1D1E1F",
-            "808182838485868788898A8B8C8D8E8F90919293",
-            "404142434445464748494A4B4C4D4E4F50515253",
-            "EF1987BAB791958A2DA2E28CB01F5BE9",
-            "C96A0BF7E0CBBFBF962D749523FEE89206BC308D",
-            16
-        }
-    };
-
-    int i, ret = RET_OK;
-    ByteArray* key_ba = NULL;
-    ByteArray* iv_ba = NULL;
-    ByteArray* au_ba = NULL;
-    ByteArray* pl_ba = NULL;
-    ByteArray* exp_ba_h = NULL;
-    ByteArray* exp_ba_cip = NULL;
-    ByteArray* act_h_ba = NULL;
-    ByteArray* act_cip_ba = NULL;
-    ByteArray* exp_dec_ba = NULL;
-    Dstu7624Ctx* ctx = NULL;
-
-    CHECK_NOT_NULL(ctx = dstu7624_alloc(DSTU7624_SBOX_1));
-
-    for (i = 0; i < 7; i++) {
-        CHECK_NOT_NULL(key_ba = ba_alloc_from_hex(gcm_test_data[i].key));
-        CHECK_NOT_NULL(iv_ba = ba_alloc_from_hex(gcm_test_data[i].iv));
-        CHECK_NOT_NULL(au_ba = ba_alloc_from_hex(gcm_test_data[i].auth_data));
-        CHECK_NOT_NULL(pl_ba = ba_alloc_from_hex(gcm_test_data[i].plain_data));
-        CHECK_NOT_NULL(exp_ba_h = ba_alloc_from_hex(gcm_test_data[i].exp_h));
-        CHECK_NOT_NULL(exp_ba_cip = ba_alloc_from_hex(gcm_test_data[i].exp_cip));
-
-        DO(dstu7624_init_gcm(ctx, key_ba, iv_ba, gcm_test_data[i].q));
-        DO(dstu7624_encrypt_mac(ctx, au_ba, pl_ba, &act_h_ba, &act_cip_ba));
-        if ((ba_cmp(exp_ba_h, act_h_ba) != 0) || (ba_cmp(exp_ba_cip, act_cip_ba) != 0)) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        DO(dstu7624_decrypt_mac(ctx, au_ba, act_cip_ba, act_h_ba, &exp_dec_ba));
-        if (ba_cmp(pl_ba, exp_dec_ba) != 0) {
-            SET_ERROR(RET_SELF_TEST_FAIL);
-        }
-
-        ba_free(key_ba);
-        key_ba = NULL;
-        ba_free(iv_ba);
-        iv_ba = NULL;
-        ba_free(au_ba);
-        au_ba = NULL;
-        ba_free(pl_ba);
-        pl_ba = NULL;
-        ba_free(exp_ba_h);
-        exp_ba_h = NULL;
-        ba_free(act_h_ba);
-        act_h_ba = NULL;
-        ba_free(exp_ba_cip);
-        exp_ba_cip = NULL;
-        ba_free(act_cip_ba);
-        act_cip_ba = NULL; 
-        ba_free(exp_dec_ba);
-        exp_dec_ba = NULL;
-    }
-
-cleanup:
-    ba_free(key_ba);
-    ba_free(iv_ba);
-    ba_free(au_ba);
-    ba_free(pl_ba);
-    ba_free(exp_ba_h);
-    ba_free(act_h_ba);
-    ba_free(exp_ba_cip);
-    ba_free(act_cip_ba);
-    ba_free(exp_dec_ba);
-    dstu7624_free(ctx);
-    return ret;
-}
-
-int dstu7624_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(dstu7624_ecb_self_test());
-    DO(dstu7624_cbc_self_test());
-    DO(dstu7624_ofb_self_test());
-    DO(dstu7624_cfb_self_test());
-    DO(dstu7624_ctr_self_test());
-    DO(dstu7624_cmac_self_test());
-    DO(dstu7624_xts_self_test());
-    DO(dstu7624_kw_self_test());
-    DO(dstu7624_ccm_self_test());
-    DO(dstu7624_gmac_self_test());
-    DO(dstu7624_gcm_self_test());
-
-cleanup:
-    return ret;
-}
+#include "self-test/dstu7624.inc"

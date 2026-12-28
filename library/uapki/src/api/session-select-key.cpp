@@ -110,6 +110,13 @@ int uapki_session_select_key (Context& context, JSON_Object* joParams, JSON_Obje
     DO_JSON(json_array_copy_all_items(json_object_get_array(joResult, "signAlgo"), json.getArray("signAlgo")));
     DO_JSON(json_object_set_string(joResult, "label", s_label.c_str()));
     DO_JSON(json_object_set_string(joResult, "application", s_application.c_str()));
+    if (json.getString("presence")) {
+        //  The key is confirmed before each operation (the button of the token)
+        DO_JSON(json_object_set_string(joResult, "presence", json.getString("presence")));
+    }
+    if (json.getString("pivSlot")) {
+        DO_JSON(json_object_set_string(joResult, "pivSlot", json.getString("pivSlot")));
+    }
     if (oid_is_equal(s_keyalgo, OID_DSTU4145_PARAM_PB_LE) && s_pubkey) {
         DO(keyid2_from_publickey(s_pubkey, &sba_keyid2));
         DO_JSON(json_object_set_hex(joResult, "keyId2", sba_keyid2.get()));
@@ -126,7 +133,7 @@ int uapki_session_select_key (Context& context, JSON_Object* joParams, JSON_Obje
         ret = storage->keyGetCertificates(vba_encodedcerts);
         DEBUG_OUTCON(printf("Get certs(%zu) from key, ret: %d\n", vba_encodedcerts.size(), ret));
         if ((ret == RET_OK) && !vba_encodedcerts.empty()) {
-            DO(cer_store->addCerts(
+            DO(context.sessionCerStore()->addCerts(
                 Cert::NOT_TRUSTED,
                 Cert::NOT_PERMANENT,
                 vba_encodedcerts,
@@ -191,4 +198,13 @@ cleanup:
         storage->deselectKey();
     }
     return ret;
+}
+
+int uapki_session_select_new_key (Context& context, const ByteArray* baKeyId)
+{
+    ParsonHelper params, result;
+    if (!params.create() || !result.create()) return RET_UAPKI_GENERAL_ERROR;
+
+    const int ret = json_object_set_hex(params.rootObject(), "id", baKeyId);
+    return (ret == RET_OK) ? uapki_session_select_key(context, params.rootObject(), result.rootObject()) : ret;
 }

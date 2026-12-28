@@ -117,7 +117,7 @@ public partial class Uapki : IDisposable
         if (sharedMemory is null)
             throw new ArgumentNullException(nameof(sharedMemory));
         if (sharedMemory.mode != InstanceMode.SharedMemory)
-            throw new ArgumentException("Очікується екземпляр спільної пам'яті (Uapki.CreateSharedMemory)", nameof(sharedMemory));
+            throw new ArgumentException("Not an instance made by Uapki.CreateSharedMemory", nameof(sharedMemory));
 
         this.sharedMemory = sharedMemory;
         memoryHandle = sharedMemory.memoryHandle;
@@ -145,10 +145,11 @@ public partial class Uapki : IDisposable
         }
         catch (EntryPointNotFoundException)
         {
-            throw new UapkiException("Помилка. Бібліотека uapki не підтримує сесії (потрібна версія 3.0 або новіша)");
+            //  Бібліотека до версії 3.0
+            throw new UapkiException(0x1016, "NOT_SUPPORTED");
         }
         if (handle == IntPtr.Zero)
-            throw new UapkiException("Помилка. Не вдалося створити сесію бібліотеки uapki");
+            throw new UapkiException(0x0001, "MEMORY_ALLOC_ERROR");
         return handle;
     }
 
@@ -200,9 +201,9 @@ public partial class Uapki : IDisposable
         try
         {
             if (mode == InstanceMode.Session)
-                AddRef(sessionHandle!, ref session_added, "Помилка. Сесію звільнено");
+                AddRef(sessionHandle!, ref session_added, 0x101D, "INVALID_SESSION");
             if (memoryHandle is not null)
-                AddRef(memoryHandle, ref memory_added, "Помилка. Спільну пам'ять звільнено");
+                AddRef(memoryHandle, ref memory_added, 0x101E, "INVALID_SHARED_MEMORY");
 
             IntPtr memory = (memoryHandle is not null) ? memoryHandle.DangerousGetHandle() : IntPtr.Zero;
             if (mode == InstanceMode.SharedMemory)
@@ -217,7 +218,7 @@ public partial class Uapki : IDisposable
         }
     }
 
-    private static void AddRef(SafeHandle handle, ref bool added, string releasedMessage)
+    private static void AddRef(SafeHandle handle, ref bool added, int releasedError, string releasedErrorName)
     {
         try
         {
@@ -225,7 +226,7 @@ public partial class Uapki : IDisposable
         }
         catch (ObjectDisposedException)
         {
-            throw new UapkiException(releasedMessage);
+            throw new UapkiException(releasedError, releasedErrorName);
         }
     }
 
@@ -244,27 +245,25 @@ public partial class Uapki : IDisposable
 
     public class UapkiLibraryInfo
     {
-        public string Version { get; }
-        public uint CertsCount { get; }
-        public uint TrustedCertsCount { get; }
-        public uint CrlsCount { get; }
-        /// <summary>Trusted lists applied from the directory of trusted lists / not accepted</summary>
-        public uint TrustListsCount { get; }
-        public uint RefusedTrustListsCount { get; }
+        /// <summary>The result of INIT</summary>
+        public InitResponse Init { get; }
+        public VersionInfo VersionInfo { get; }
         public List<CmProvider> Providers { get; }
+
+        public string Version => VersionInfo.Version;
+        public uint CertsCount => Init.CertCache.CountCerts;
+        public uint TrustedCertsCount => Init.CertCache.CountTrustedCerts;
+        public uint CrlsCount => Init.CrlCache.CountCrls;
+        /// <summary>Trusted lists applied from the directory of trusted lists / not accepted</summary>
+        public uint TrustListsCount => Init.TrustListCache?.CountLists ?? 0;
+        public uint RefusedTrustListsCount => Init.TrustListCache?.CountRefusedLists ?? 0;
 
         public UapkiLibraryInfo(Uapki uapki, string response)
         {
-            var ret = JsonSerializer.Deserialize(response, jsonCtx.InitResult) ?? throw new UapkiException(0x2001);
-            if (ret.ErrorCode != 0)
-                throw new UapkiException(ret.ErrorCode);
-
-            CertsCount = ret.Result!.CertCache.CountCerts;
-            TrustedCertsCount = ret.Result!.CertCache.CountTrustedCerts;
-            CrlsCount = ret.Result!.CrlCache.CountCrls;
-            TrustListsCount = ret.Result!.TrustListCache?.CountLists ?? 0;
-            RefusedTrustListsCount = ret.Result!.TrustListCache?.CountRefusedLists ?? 0;
-            Version = uapki.GetVersion();
+            using var doc = JsonDocument.Parse(response);
+            ThrowOnError(doc);
+            Init = ResultOf(doc, jsonCtx.InitResponse) ?? throw UnexpectedResponse();
+            VersionInfo = uapki.GetVersionInfo();
             //  The shared memory does not load providers (PROVIDERS is not allowed there)
             Providers = uapki.IsSharedMemory ? new List<CmProvider>() : uapki.GetProviders();
         }
@@ -277,6 +276,10 @@ public partial class Uapki : IDisposable
 
         public string Id { get; init; } = string.Empty;
         public string Name { get; init; } = string.Empty;
+
+        /// <summary>A key wrap mechanism: the algorithms of the keys and the key derivation functions it is used with (OID)</summary>
+        public List<string>? KeyAlgo { get; init; }
+        public List<string>? DhKdf { get; init; }
 
         [JsonPropertyName("keyParam")]
         public List<string> KeyParamRaw
@@ -353,13 +356,11 @@ public partial class Uapki : IDisposable
 
     private static string ConvertFromUtf8Z(IntPtr p)
     {
-        var bytes = new List<byte>(256);
-        for (int i = 0; ; i++)
-        {
-            byte b = Marshal.ReadByte(p, i);
-            if (b == 0) break;
-            bytes.Add(b);
-        }
-        return Encoding.UTF8.GetString(bytes.ToArray());
+        int length = 0;
+        while (Marshal.ReadByte(p, length) != 0)
+            length++;
+        var bytes = new byte[length];
+        Marshal.Copy(p, bytes, 0, length);
+        return Encoding.UTF8.GetString(bytes);
     }
 }

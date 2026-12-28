@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -112,9 +112,11 @@ public:
         const std::string& filename,
         CM_JSON_PCHAR* jsonResult
     );
+    //  parameterId: the curve of a key of an elliptic curve - a key of the curve SM2 signs by SM2 with SM3 only
     static CM_ERROR signAlgoByMechanismId (
         const char* mechanismId,
-        JSON_Array* jaSignAlgos
+        JSON_Array* jaSignAlgos,
+        const char* parameterId = nullptr
     );
 
 };  //  end class CmPkcs12

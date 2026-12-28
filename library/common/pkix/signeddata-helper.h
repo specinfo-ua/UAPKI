@@ -176,9 +176,6 @@ namespace Pkcs7 {
         ~SignedDataBuilder (void);
 
         int init (void);
-        int setVersion (
-            const uint32_t version
-        );
         int setEncapContentInfo (
             const char* eContentType,
             const ByteArray* baEncapContent
@@ -202,6 +199,7 @@ namespace Pkcs7 {
             const size_t index = 0
         ) const;
 
+        //  The version is assigned here: the one of RFC 5652, 5.1
         int encode (
             const char* contentType = OID_PKCS7_SIGNED_DATA
         );
@@ -228,9 +226,17 @@ namespace Pkcs7 {
         VectorBA    m_Certs;
         VectorBA    m_Crls;
         size_t      m_CountSignerInfos;
-        //  The octets of the SignedData as they are in the input
+        //  The octets of the SignedData as they are in the input: eContentType, encapContentInfo, the certificates
+        //  and crls elements (with their tags), each SignerInfo. Empty if they are not obtained
         std::vector<uint8_t>
-                    m_RawSignedData;
+                    m_RawContentType;
+        std::vector<uint8_t>
+                    m_RawEncapContentInfo;
+        bool        m_RawContentIsPresent;
+        std::vector<uint8_t>
+                    m_RawCertsCrls;
+        std::vector<std::vector<uint8_t>>
+                    m_RawSignerInfos;
 
     public:
         class SignerInfo {
@@ -242,15 +248,9 @@ namespace Pkcs7 {
                         m_RawContentType;
             std::vector<uint8_t>
                         m_RawFields;
-            //  Also as they are in the input: encapContentInfo, the certificates and crls elements of the
-            //  SignedData (with their tags), each Attribute of unsignedAttrs in its order
-            std::vector<uint8_t>
-                        m_RawEncapContentInfo;
-            std::vector<uint8_t>
-                        m_RawCertsCrls;
+            //  Also as they are in the input: each Attribute of unsignedAttrs in its order
             std::vector<std::vector<uint8_t>>
                         m_RawUnsignedAttrs;
-            bool        m_RawContentIsPresent;
             uint32_t    m_Version;
             SignerIdentifierType
                         m_SidType;
@@ -276,6 +276,16 @@ namespace Pkcs7 {
             ~SignerInfo (void);
 
             int parse (const SignerInfo_t* signerInfo);
+            //  A signature of an XML document (XAdES): what it has of the data of a SignerInfo. dataToBeSigned - the
+            //  canonical ds:SignedInfo, in place of the encoded signed attributes; the arguments are copied
+            int setXmlSignature (
+                const UapkiNS::AlgorithmIdentifier& aidDigest,
+                const ByteArray* baMessageDigest,
+                const std::string& signAlgo,
+                const ByteArray* baSignAlgoParams,
+                const ByteArray* baDataToBeSigned,
+                const ByteArray* baSignature
+            );
 
         public:
             const SignerInfo_t* getAsn1Data (void) const {
@@ -287,17 +297,8 @@ namespace Pkcs7 {
             const std::vector<uint8_t>& getRawFields (void) const {
                 return m_RawFields;
             }
-            const std::vector<uint8_t>& getRawEncapContentInfo (void) const {
-                return m_RawEncapContentInfo;
-            }
-            const std::vector<uint8_t>& getRawCertsCrls (void) const {
-                return m_RawCertsCrls;
-            }
             const std::vector<std::vector<uint8_t>>& getRawUnsignedAttrs (void) const {
                 return m_RawUnsignedAttrs;
-            }
-            bool rawContentIsPresent (void) const {
-                return m_RawContentIsPresent;
             }
             void setRaw (
                 const std::vector<uint8_t>& rawContentType,
@@ -306,15 +307,9 @@ namespace Pkcs7 {
                 m_RawContentType = rawContentType;
                 m_RawFields = rawFields;
             }
-            void setRawSignedData (
-                const std::vector<uint8_t>& rawEncapContentInfo,
-                const bool contentIsPresent,
-                const std::vector<uint8_t>& rawCertsCrls,
+            void setRawUnsignedAttrs (
                 const std::vector<std::vector<uint8_t>>& rawUnsignedAttrs
             ) {
-                m_RawEncapContentInfo = rawEncapContentInfo;
-                m_RawContentIsPresent = contentIsPresent;
-                m_RawCertsCrls = rawCertsCrls;
                 m_RawUnsignedAttrs = rawUnsignedAttrs;
             }
             uint32_t getVersion (void) const {
@@ -352,7 +347,9 @@ namespace Pkcs7 {
             }
 
         private:
-            int decodeMandatoryAttrs (void);
+            int decodeMandatoryAttrs (
+                const Attributes_t& signedAttrs
+            );
 
         public:
             static int decodeAttributes (
@@ -406,6 +403,21 @@ namespace Pkcs7 {
         size_t getCountSignerInfos (void) const {
             return m_CountSignerInfos;
         }
+        const std::vector<uint8_t>& getRawEncapContentInfo (void) const {
+            return m_RawEncapContentInfo;
+        }
+        bool rawContentIsPresent (void) const {
+            return m_RawContentIsPresent;
+        }
+        const std::vector<uint8_t>& getRawCertsCrls (void) const {
+            return m_RawCertsCrls;
+        }
+
+    private:
+        void splitRaw (
+            const uint8_t* buf,
+            const size_t len
+        );
 
     public:
         static int decodeDigestAlgorithms (

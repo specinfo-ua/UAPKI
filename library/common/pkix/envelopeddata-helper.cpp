@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,6 +29,7 @@
 
 #include "envelopeddata-helper.h"
 #include "api-json-internal.h"
+#include "der-helper.h"
 #include "dstu-ns.h"
 #include "oid-utils.h"
 #include "uapki-ns-util.h"
@@ -50,7 +51,6 @@ namespace Pkcs7 {
 
 EnvelopedDataBuilder::EnvelopedDataBuilder (void)
     : m_EnvData(nullptr)
-    , m_BaEncoded(nullptr)
 {
     DEBUG_OUTCON(puts("EnvelopedDataBuilder::EnvelopedDataBuilder()"));
 }
@@ -65,15 +65,12 @@ EnvelopedDataBuilder::~EnvelopedDataBuilder (void)
         case RecipientInfo_PR_kari:
             delete (KeyAgreeRecipientInfo*)recip_info;
             break;
-        case RecipientInfo_PR_ktri:
-            delete recip_info;
-            break;
         default:
+            delete recip_info;
             break;
         }
         recip_info = nullptr;
     }
-    ba_free(m_BaEncoded);
 }
 
 int EnvelopedDataBuilder::init (
@@ -125,6 +122,89 @@ int EnvelopedDataBuilder::addKeyTransRecipientInfo (
     DO(asn_ba2OCTSTRING(baEncryptedKey, &recip_info->choice.ktri.encryptedKey));
 
     recipinfo_item = new RecipientInfoBase(RecipientInfo_PR_ktri);
+    ASN_SET_ADD(&m_EnvData->recipientInfos, recip_info);
+    recip_info = nullptr;
+
+    m_RecipientInfos.push_back(recipinfo_item);
+    recipinfo_item = nullptr;
+
+cleanup:
+    asn_free(get_RecipientInfo_desc(), recip_info);
+    delete recipinfo_item;
+    return ret;
+}
+
+//  INTEGER (1..65535)
+static vector<uint8_t> der_uint16 (
+        const size_t value
+)
+{
+    vector<uint8_t> body;
+    if (value >= 0x8000) body.push_back(0x00);
+    if (value >= 0x80) body.push_back((uint8_t)(value >> 8));
+    body.push_back((uint8_t)value);
+    return Der::wrap(0x02, body);
+}
+
+int EnvelopedDataBuilder::addKemRecipientInfo (
+        const ByteArray* baIssuerAndSN,
+        const UapkiNS::AlgorithmIdentifier& aidKem,
+        const ByteArray* baKemCt,
+        const UapkiNS::AlgorithmIdentifier& aidKdf,
+        const size_t kekLength,
+        const UapkiNS::AlgorithmIdentifier& aidWrap,
+        const ByteArray* baEncryptedKey
+)
+{
+    int ret = RET_OK;
+    RecipientInfo_t* recip_info = nullptr;
+    RecipientInfoBase* recipinfo_item = nullptr;
+    SmartBA sba_kem, sba_kdf, sba_wrap, sba_kemri;
+    vector<uint8_t> body, kemri;
+    const auto append = [&body](const uint8_t* buf, const size_t len) {
+        body.insert(body.end(), buf, buf + len);
+    };
+    const auto append_ba = [&append](const ByteArray* ba) {
+        append(ba_get_buf_const(ba), ba_get_len(ba));
+    };
+    const auto append_octets = [&append](const ByteArray* ba) {
+        const vector<uint8_t> octets = Der::wrap(0x04, vector<uint8_t>(ba_get_buf_const(ba), ba_get_buf_const(ba) + ba_get_len(ba)));
+        append(octets.data(), octets.size());
+    };
+
+    if (
+        !m_EnvData || !baIssuerAndSN || !aidKem.isPresent() || !baKemCt || !aidKdf.isPresent() ||
+        (kekLength == 0) || (kekLength > 0xFFFF) || !aidWrap.isPresent() || !baEncryptedKey
+    ) return RET_UAPKI_INVALID_PARAMETER;
+
+    DO(Util::encodeAlgorithmIdentifier(aidKem.algorithm, aidKem.baParameters, &sba_kem));
+    DO(Util::encodeAlgorithmIdentifier(aidKdf.algorithm, aidKdf.baParameters, &sba_kdf));
+    DO(Util::encodeAlgorithmIdentifier(aidWrap.algorithm, aidWrap.baParameters, &sba_wrap));
+
+    //  version, rid, kem, kemct, kdf, kekLength, wrap, encryptedKey
+    {
+        const vector<uint8_t> version = { 0x02, 0x01, 0x00 };
+        const vector<uint8_t> kek_length = der_uint16(kekLength);
+        append(version.data(), version.size());
+        append_ba(baIssuerAndSN);
+        append_ba(sba_kem.get());
+        append_octets(baKemCt);
+        append_ba(sba_kdf.get());
+        append(kek_length.data(), kek_length.size());
+        append_ba(sba_wrap.get());
+        append_octets(baEncryptedKey);
+    }
+    kemri = Der::wrap(0x30, body);
+    if (!sba_kemri.set(ba_alloc_from_uint8(kemri.data(), kemri.size()))) {
+        SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+    }
+
+    ASN_ALLOC_TYPE(recip_info, RecipientInfo_t);
+    recip_info->present = RecipientInfo_PR_ori;
+    DO(Util::oidToAsn1(&recip_info->choice.ori.oriType, OID_ORI_KEM));
+    DO(asn_decode_ba(get_ANY_desc(), &recip_info->choice.ori.oriValue, sba_kemri.get()));
+
+    recipinfo_item = new RecipientInfoBase(RecipientInfo_PR_ori);
     ASN_SET_ADD(&m_EnvData->recipientInfos, recip_info);
     recip_info = nullptr;
 
@@ -249,17 +329,16 @@ EnvelopedDataBuilder::KeyAgreeRecipientInfo* EnvelopedDataBuilder::getKeyAgreeRe
 }
 
 int EnvelopedDataBuilder::setEncryptedContentInfo (
-        const char* contentType,
-        const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId,
-        const ByteArray* baEncryptedContent
+        const string& contentType,
+        const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId
 )
 {
     int ret = RET_OK;
 
-    if (!m_EnvData || !contentType) return RET_UAPKI_INVALID_PARAMETER;
+    if (!m_EnvData || contentType.empty()) return RET_UAPKI_INVALID_PARAMETER;
 
     //  =contentType=
-    DO(asn_set_oid_from_text(contentType, &m_EnvData->encryptedContentInfo.contentType));
+    DO(asn_set_oid_from_text(contentType.c_str(), &m_EnvData->encryptedContentInfo.contentType));
 
     //  =contentEncryptionAlgorithm=
     DO(asn_set_oid_from_text(aidContentEncryptionAlgoId.algorithm.c_str(),
@@ -269,25 +348,10 @@ int EnvelopedDataBuilder::setEncryptedContentInfo (
             (ANY_t*)asn_decode_ba_with_alloc(get_ANY_desc(), aidContentEncryptionAlgoId.baParameters));
     }
 
-    //  =encryptedContent=
-    if (baEncryptedContent) {
-        ASN_ALLOC_TYPE(m_EnvData->encryptedContentInfo.encryptedContent, OCTET_STRING_t);
-        DO(asn_ba2OCTSTRING(baEncryptedContent, m_EnvData->encryptedContentInfo.encryptedContent));
-    }
+    //  =encryptedContent=: see encode()
 
 cleanup:
     return ret;
-}
-
-int EnvelopedDataBuilder::setEncryptedContentInfo (
-        const string& contentType,
-        const UapkiNS::AlgorithmIdentifier& aidContentEncryptionAlgoId,
-        const ByteArray* baEncryptedContent
-)
-{
-    if (!m_EnvData || contentType.empty()) return RET_UAPKI_INVALID_PARAMETER;
-
-    return setEncryptedContentInfo(contentType.c_str(), aidContentEncryptionAlgoId, baEncryptedContent);
 }
 
 int EnvelopedDataBuilder::addUnprotectedAttr (
@@ -308,44 +372,70 @@ cleanup:
     return ret;
 }
 
+//  ContentInfo.contentType of an envelope: id-envelopedData, 1.2.840.113549.1.7.3
+static const uint8_t DER_OID_ENVELOPED_DATA[] = {
+    0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03
+};
+
+static void append (
+        vector<uint8_t>& dst,
+        const vector<uint8_t>& src
+)
+{
+    dst.insert(dst.end(), src.begin(), src.end());
+}
+
 int EnvelopedDataBuilder::encode (
-        const char* contentType
+        const bool hasContent,
+        const size_t lenContent,
+        vector<uint8_t>& header,
+        vector<uint8_t>& tail
 )
 {
     int ret = RET_OK;
-    ContentInfo_t* content_info = nullptr;
+    SmartBA sba_encoded;
+    vector<Der::Element> env_data;
+    vector<uint8_t> before;
+    //  Puts what is written into a TLV: its length covers the content and the tail
+    const auto enclose = [&header, &tail, lenContent](const uint8_t tag) {
+        const vector<uint8_t> outer = Der::header(tag, header.size() + lenContent + tail.size());
+        header.insert(header.begin(), outer.begin(), outer.end());
+    };
 
-    if (!m_EnvData || !contentType) return RET_UAPKI_INVALID_PARAMETER;
+    if (!m_EnvData) return RET_UAPKI_INVALID_PARAMETER;
 
-    ASN_ALLOC_TYPE(content_info, ContentInfo_t);
-    DO(asn_set_oid_from_text(contentType, &content_info->contentType));
-    DO(asn_set_any(get_EnvelopedData_desc(), (void*)m_EnvData, &content_info->content));
+    //  EnvelopedData { version, originatorInfo [0], recipientInfos, encryptedContentInfo, unprotectedAttrs [1] }:
+    //  encryptedContentInfo is the only SEQUENCE, it is { contentType, contentEncryptionAlgorithm } so far
+    DO(asn_encode_ba(get_EnvelopedData_desc(), m_EnvData, &sba_encoded));
+    if (!Der::childrenBer(sba_encoded.buf(), sba_encoded.size(), env_data)) {
+        SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+    }
 
-    DO(asn_encode_ba(get_ContentInfo_desc(), content_info, &m_BaEncoded));
+    header.clear();
+    tail.clear();
+    for (const auto& it : env_data) {
+        if (it.ptr[0] == 0x30) {
+            header.assign(it.ptr + it.lenHeader, it.ptr + it.lenTotal);
+            if (hasContent) {
+                append(header, Der::header(0x80, lenContent));
+            }
+            enclose(0x30);
+        }
+        else {
+            vector<uint8_t>& part = header.empty() ? before : tail;
+            part.insert(part.end(), it.ptr, it.ptr + it.lenTotal);
+        }
+    }
+
+    //  ContentInfo { contentType, [0] { EnvelopedData } }
+    header.insert(header.begin(), before.begin(), before.end());
+    enclose(0x30);
+    enclose(0xA0);
+    header.insert(header.begin(), DER_OID_ENVELOPED_DATA, DER_OID_ENVELOPED_DATA + sizeof(DER_OID_ENVELOPED_DATA));
+    enclose(0x30);
 
 cleanup:
-    asn_free(get_ContentInfo_desc(), content_info);
     return ret;
-}
-
-int EnvelopedDataBuilder::encode (
-        const string& contentType
-)
-{
-    if (contentType.empty()) return RET_UAPKI_INVALID_PARAMETER;
-
-    return encode(contentType.c_str());
-}
-
-ByteArray* EnvelopedDataBuilder::getEncoded (
-        const bool move
-)
-{
-    ByteArray* rv_ba = m_BaEncoded;
-    if (move) {
-        m_BaEncoded = nullptr;
-    }
-    return rv_ba;
 }
 
 
@@ -596,25 +686,69 @@ EnvelopedDataParser::~EnvelopedDataParser (void)
     asn_free(get_EnvelopedData_desc(), m_EnvData);
 }
 
+//  EnvelopedData without the field encryptedContent, for the generated decoder, and this field where it lies: its
+//  octets are not copied. An envelope written as a stream has the indefinite lengths and the content in segments
+static int cut_encrypted_content (
+        const uint8_t* encoded,
+        const size_t len,
+        vector<uint8_t>& envelopedData,
+        Der::Element& encryptedContent
+)
+{
+    vector<Der::Element> cinfo, content, env_data;
+    vector<uint8_t> env_body;
+
+    //  ContentInfo { contentType, [0] { EnvelopedData } }
+    if (!Der::childrenBer(encoded, len, cinfo) || (encoded[0] != 0x30)) return RET_UAPKI_INVALID_STRUCT;
+    if (
+        (cinfo.size() != 2) || (cinfo[1].ptr[0] != 0xA0) ||
+        (cinfo[0].lenTotal != sizeof(DER_OID_ENVELOPED_DATA)) ||
+        (memcmp(cinfo[0].ptr, DER_OID_ENVELOPED_DATA, sizeof(DER_OID_ENVELOPED_DATA)) != 0)
+    ) return RET_UAPKI_INVALID_CONTENT_INFO;
+    if (
+        !Der::childrenBer(cinfo[1].ptr, cinfo[1].lenTotal, content) || (content.size() != 1) || (content[0].ptr[0] != 0x30) ||
+        !Der::childrenBer(content[0].ptr, content[0].lenTotal, env_data)
+    ) return RET_UAPKI_INVALID_STRUCT;
+
+    //  EnvelopedData: encryptedContentInfo is the only SEQUENCE, encryptedContent [0] is its third field
+    for (const auto& it : env_data) {
+        if (it.ptr[0] == 0x30) {
+            vector<Der::Element> info;
+            vector<uint8_t> info_body;
+            if (!Der::childrenBer(it.ptr, it.lenTotal, info)) return RET_UAPKI_INVALID_STRUCT;
+            if ((info.size() == 3) && ((info[2].ptr[0] == 0x80) || (info[2].ptr[0] == 0xA0))) {
+                encryptedContent = info[2];
+                info.pop_back();
+            }
+            for (const auto& field : info) {
+                info_body.insert(info_body.end(), field.ptr, field.ptr + field.lenTotal);
+            }
+            append(env_body, Der::wrap(0x30, info_body));
+        }
+        else {
+            env_body.insert(env_body.end(), it.ptr, it.ptr + it.lenTotal);
+        }
+    }
+
+    envelopedData = Der::wrap(0x30, env_body);
+    return RET_OK;
+}
+
 int EnvelopedDataParser::parse (
-        const ByteArray* baEncoded
+        const uint8_t* encoded,
+        const size_t len
 )
 {
     int ret = RET_OK;
-    ContentInfo_t* cinfo = nullptr;
+    vector<uint8_t> enveloped_data;
+    SmartBA sba_envdata;
     long version = 0;
 
-    CHECK_NOT_NULL(cinfo = (ContentInfo_t*)asn_decode_ba_with_alloc(get_ContentInfo_desc(), baEncoded));
-
-    if (!OID_is_equal_oid(&cinfo->contentType, OID_PKCS7_ENVELOPED_DATA)) {
-        SET_ERROR(RET_UAPKI_INVALID_CONTENT_INFO);
+    DO(cut_encrypted_content(encoded, len, enveloped_data, m_EncryptedContentInfo.encryptedContent));
+    if (!sba_envdata.set(ba_alloc_from_uint8(enveloped_data.data(), enveloped_data.size()))) {
+        SET_ERROR(RET_UAPKI_GENERAL_ERROR);
     }
-
-    if (!cinfo->content.buf || !cinfo->content.size) {
-        SET_ERROR(RET_UAPKI_INVALID_CONTENT_INFO);
-    }
-
-    CHECK_NOT_NULL(m_EnvData = (EnvelopedData_t*)asn_any2type(&cinfo->content, get_EnvelopedData_desc()));
+    CHECK_NOT_NULL(m_EnvData = (EnvelopedData_t*)asn_decode_ba_with_alloc(get_EnvelopedData_desc(), sba_envdata.get()));
 
     //  =version=
     DO(asn_INTEGER2long(&m_EnvData->version, &version));
@@ -646,7 +780,6 @@ int EnvelopedDataParser::parse (
     }
 
 cleanup:
-    asn_free(get_ContentInfo_desc(), cinfo);
     return ret;
 }
 
@@ -709,6 +842,126 @@ cleanup:
     return ret;
 }
 
+//  An encoded AlgorithmIdentifier: the identifier and the parameters as they are
+static int parse_algid (
+        const vector<uint8_t>& encoded,
+        UapkiNS::AlgorithmIdentifier& aid
+)
+{
+    int ret = RET_OK;
+    SmartBA sba_encoded;
+    AlgorithmIdentifier_t* asn_aid = nullptr;
+
+    if (!sba_encoded.set(ba_alloc_from_uint8(encoded.data(), encoded.size()))) return RET_UAPKI_GENERAL_ERROR;
+    asn_aid = (AlgorithmIdentifier_t*)asn_decode_ba_with_alloc(get_AlgorithmIdentifier_desc(), sba_encoded.get());
+    if (!asn_aid) return RET_UAPKI_INVALID_STRUCT;
+
+    DO(Util::oidFromAsn1(&asn_aid->algorithm, aid.algorithm));
+    if (asn_aid->parameters) {
+        CHECK_NOT_NULL(aid.baParameters = ba_alloc_from_uint8(asn_aid->parameters->buf, asn_aid->parameters->size));
+    }
+
+cleanup:
+    asn_free(get_AlgorithmIdentifier_desc(), asn_aid);
+    return ret;
+}
+
+//  The content of a primitive element
+static ByteArray* der_content (
+        const vector<uint8_t>& element
+)
+{
+    size_t header = 0, content = 0;
+    if (!Der::read(element.data(), element.size(), header, content)) return nullptr;
+    return ba_alloc_from_uint8(element.data() + header, content);
+}
+
+int EnvelopedDataParser::parseKemRecipientInfo (
+        const size_t index,
+        KemRecipientInfo& kemri
+)
+{
+    if (index >= (size_t)m_EnvData->recipientInfos.list.count) return RET_INDEX_OUT_OF_RANGE;
+
+    const RecipientInfo_t* recip_info = m_EnvData->recipientInfos.list.array[index];
+    if (recip_info->present != RecipientInfo_PR_ori) return RET_UAPKI_INVALID_STRUCT;
+    if (!OID_is_equal_oid(&recip_info->choice.ori.oriType, OID_ORI_KEM)) return RET_UAPKI_NOT_SUPPORTED;
+
+    int ret = RET_OK;
+    const ANY_t& value = recip_info->choice.ori.oriValue;
+    vector<vector<uint8_t>> items;
+    SmartBA sba_rid, sba_keklength;
+    size_t idx = 0;
+
+    //  version, rid, kem, kemct, kdf, kekLength, ukm [0] OPTIONAL, wrap, encryptedKey
+    if (
+        !value.buf || (value.size < 2) || (value.buf[0] != 0x30) || !Der::children(value.buf, (size_t)value.size, items) ||
+        ((items.size() != 8) && (items.size() != 9))
+    ) return RET_UAPKI_INVALID_STRUCT;
+    const bool has_ukm = (items.size() == 9);
+    const uint8_t tags[9] = { 0x02, items[1][0], 0x30, 0x04, 0x30, 0x02, 0xA0, 0x30, 0x04 };
+    for (size_t i = 0; i < items.size(); i++) {
+        if (items[i][0] != tags[(has_ukm || (i < 6)) ? i : i + 1]) return RET_UAPKI_INVALID_STRUCT;
+    }
+
+    //  =version=: always 0
+    if ((items[idx].size() != 3) || (items[idx][2] != 0x00)) return RET_UAPKI_INVALID_STRUCT;
+    kemri.version = 0;
+    idx++;
+
+    //  =rid=: issuerAndSerialNumber or subjectKeyIdentifier [0]
+    if (items[idx][0] == 0x30) {
+        IssuerAndSerialNumber_t* issuer_sn = nullptr;
+        if (!sba_rid.set(ba_alloc_from_uint8(items[idx].data(), items[idx].size()))) return RET_UAPKI_GENERAL_ERROR;
+        issuer_sn = (IssuerAndSerialNumber_t*)asn_decode_ba_with_alloc(get_IssuerAndSerialNumber_desc(), sba_rid.get());
+        if (!issuer_sn) return RET_UAPKI_INVALID_STRUCT;
+        kemri.ridType = RecipientIdentifier_PR_issuerAndSerialNumber;
+        ret = asn_encode_ba(get_Name_desc(), &issuer_sn->issuer, &kemri.baIssuer);
+        if (ret == RET_OK) {
+            ret = asn_INTEGER2ba(&issuer_sn->serialNumber, &kemri.baSerialNumber);
+        }
+        asn_free(get_IssuerAndSerialNumber_desc(), issuer_sn);
+        if (ret != RET_OK) return ret;
+    }
+    else if (items[idx][0] == 0x80) {
+        kemri.ridType = RecipientIdentifier_PR_subjectKeyIdentifier;
+        CHECK_NOT_NULL(kemri.baSubjectKeyId = der_content(items[idx]));
+    }
+    else {
+        return RET_UAPKI_INVALID_STRUCT;
+    }
+    idx++;
+
+    //  =kem=, =kemct=, =kdf=
+    DO(parse_algid(items[idx++], kemri.kem));
+    CHECK_NOT_NULL(kemri.baKemCt = der_content(items[idx++]));
+    DO(parse_algid(items[idx++], kemri.kdf));
+
+    //  =kekLength=: 1..65535
+    if (!sba_keklength.set(der_content(items[idx++])) || (sba_keklength.size() == 0) || (sba_keklength.size() > 3) || (sba_keklength.buf()[0] & 0x80)) {
+        return RET_UAPKI_INVALID_STRUCT;
+    }
+    for (size_t i = 0; i < sba_keklength.size(); i++) {
+        kemri.kekLength = (kemri.kekLength << 8) | sba_keklength.buf()[i];
+    }
+    if ((kemri.kekLength == 0) || (kemri.kekLength > 0xFFFF)) return RET_UAPKI_INVALID_STRUCT;
+
+    //  =ukm= (optional): [0] EXPLICIT OCTET STRING
+    if (has_ukm) {
+        vector<vector<uint8_t>> ukm;
+        if (!Der::children(items[idx].data(), items[idx].size(), ukm) || (ukm.size() != 1) || (ukm[0][0] != 0x04)) return RET_UAPKI_INVALID_STRUCT;
+        CHECK_NOT_NULL(kemri.baUkm = der_content(ukm[0]));
+        idx++;
+    }
+
+    //  =wrap=, =encryptedKey=
+    DO(parse_algid(items[idx++], kemri.keyEncryptionAlgorithm));
+    CHECK_NOT_NULL(kemri.baEncryptedKey = der_content(items[idx++]));
+
+cleanup:
+    return ret;
+}
+
 int EnvelopedDataParser::parseEncryptedContentInfo (
         const EncryptedContentInfo_t& encryptedContentInfo,
         EncryptedContentInfo& parsedECI
@@ -726,10 +979,6 @@ int EnvelopedDataParser::parseEncryptedContentInfo (
         if (!parsedECI.contentEncryptionAlgo.baParameters) {
             SET_ERROR(RET_UAPKI_GENERAL_ERROR);
         }
-    }
-
-    if (encryptedContentInfo.encryptedContent) {
-        DO(asn_OCTSTRING2ba(encryptedContentInfo.encryptedContent, &parsedECI.baEncryptedContent));
     }
 
 cleanup:

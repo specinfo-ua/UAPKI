@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -41,21 +41,26 @@ typedef struct GfpCtx_st {
     WordArray *p;
     WordArray *one;
     WordArray *two;
-    WordArray *invert_const;
+    /* Множення Монтгомері, R = 2^(бітова довжина слова * p->len) */
+    word_t mont_n0;         /* -p^(-1) mod 2^(довжина слова) */
+    WordArray *mont_one;    /* R mod p */
+    WordArray *mont_r2;     /* R^2 mod p */
 } GfpCtx;
 
+/* Модуль p непарний, не довший за 8192 біти */
 GfpCtx *gfp_alloc(const WordArray *p);
-GfpCtx *gfp_copy_with_alloc(const GfpCtx *ctx);
-void gfp_init(GfpCtx *ctx, const WordArray *p);
 void gfp_mod_add(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out);
 void gfp_mod_sub(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out);
-void gfp_mod(const GfpCtx *ctx, const WordArray *a, WordArray *out);
 void gfp_mod_mul(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out);
 void gfp_mod_sqr(const GfpCtx *ctx, const WordArray *a, WordArray *out);
-WordArray *gfp_mod_inv(const GfpCtx *ctx, const WordArray *a);
+/* out = a * b / R mod p: удвічі швидше за gfp_mod_mul, якщо всі числа зберігати помноженими на R */
+void gfp_mont_mul(const GfpCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out);
+/* out = a mod p; a - не довше ніж подвоєна довжина p. Час не залежить від значень */
+void gfp_mod(const GfpCtx *ctx, const WordArray *a, WordArray *out);
+/* out = a^(-1) mod p, p просте; час не залежить від значення a */
+void gfp_mod_inv(const GfpCtx *ctx, const WordArray *a, WordArray *out);
+/* out = a^x mod p; час залежить лише від бітової довжини x */
 void gfp_mod_pow(const GfpCtx *ctx, const WordArray *a, const WordArray *x, WordArray *out);
-void gfp_mod_dual_pow(const GfpCtx *ctx, const WordArray *a, const WordArray *x,
-        const WordArray *b, const WordArray *y, WordArray *out);
 
 /**
  * Обчислює один із квадратних коренів елемента поля GF(p).
@@ -68,8 +73,6 @@ void gfp_mod_dual_pow(const GfpCtx *ctx, const WordArray *a, const WordArray *x,
 bool gfp_mod_sqrt(const GfpCtx *ctx, const WordArray *a, WordArray *out);
 
 void gfp_free(GfpCtx *ctx);
-
-WordArray *gfp_mod_inv_core(const WordArray *in, const WordArray *p);
 
 #ifdef  __cplusplus
 }

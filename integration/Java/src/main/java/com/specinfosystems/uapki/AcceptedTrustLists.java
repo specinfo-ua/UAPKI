@@ -32,9 +32,10 @@ import java.util.List;
 /**
  * Результат методу LIST_TRUST_LISTS
  */
-record AcceptedTrustLists(List<AcceptedTrustList> trustLists) {
+record AcceptedTrustLists(List<AcceptedTrustList> trustLists, List<TrustListUpdateInfo> updates) {
 
     AcceptedTrustLists {
         trustLists = Util.list(trustLists);
+        updates = Util.list(updates);
     }
 }

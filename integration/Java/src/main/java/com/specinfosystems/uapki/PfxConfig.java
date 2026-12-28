@@ -28,13 +28,15 @@
 package com.specinfosystems.uapki;
 
 /**
- * Параметри створення PKCS#12-сховища (cmProviders.allowedProviders[].config.createPfx)
+ * Параметри створення PKCS#12-сховища (cmProviders.allowedProviders[].config.createPfx, openParams.createPfx методу OPEN)
  */
 public class PfxConfig {
-    private String bagCipher = "";
-    private String bagKdf = "";
-    private String macAlgo = "";
-    private Integer iterations;
+    //  The library takes either all of the values or none; these are its own defaults:
+    //  AES-256-CBC, PBKDF2 with HMAC-SHA-512, SHA-512
+    private String bagCipher = "2.16.840.1.101.3.4.1.42";
+    private String bagKdf = "1.2.840.113549.2.11";
+    private String macAlgo = "2.16.840.1.101.3.4.2.3";
+    private int iterations = 10000;
 
     public String getBagCipher() { return bagCipher; }
     public PfxConfig setBagCipher(String bagCipher) { this.bagCipher = bagCipher; return this; }
@@ -45,6 +47,6 @@ public class PfxConfig {
     public String getMacAlgo() { return macAlgo; }
     public PfxConfig setMacAlgo(String macAlgo) { this.macAlgo = macAlgo; return this; }
 
-    public Integer getIterations() { return iterations; }
-    public PfxConfig setIterations(Integer iterations) { this.iterations = iterations; return this; }
+    public int getIterations() { return iterations; }
+    public PfxConfig setIterations(int iterations) { this.iterations = iterations; return this; }
 }

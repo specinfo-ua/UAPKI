@@ -128,7 +128,7 @@ int uapki_storage_open (Context& context, JSON_Object* joParams, JSON_Object* jo
     if (ret != RET_OK) return ret;
 
     CmStorageProxy* storage = context.openedStorage();
-    Cert::CerStore* cer_store = context.cerStore();
+    Cert::CerStore* cer_store = context.sessionCerStore();
     if (!storage || !cer_store) return RET_UAPKI_GENERAL_ERROR;
 
     ret = session_info(*storage, joResult);

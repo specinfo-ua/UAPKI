@@ -27,10 +27,15 @@
 
 package com.specinfosystems.uapki;
 
+import java.util.List;
+
 /**
  * Результат перевірки запиту на сертифікат (метод VERIFY_CSR)
  */
 public record VerifyCsrInfo(
+        int version,
+        DistinguishedName subject,
+        List<AttributeInfo> attributes,
         String keyId,
         String keyId2,
         String statusSignature,

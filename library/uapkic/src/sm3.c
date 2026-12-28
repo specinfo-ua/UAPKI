@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -31,6 +31,7 @@
 #include <stddef.h>
 
 #include "sm3.h"
+#include "self-test-internal.h"
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
 #include "macros-internal.h"
@@ -68,7 +69,8 @@ struct Sm3Ctx_st {
 #define GG1(x,y,z) (((x) & (y)) | ( (~(x)) & (z)) )
 
 #define  SHL(x,n) (((x) & 0xFFFFFFFF) << n)
-#define ROTL(x,n) (SHL((x),n) | ((x) >> (32 - n)))
+/* Циклічний зсув на n (за модулем 32) бітів: n = 0 і n = 32 не зсувають; зсув 32-бітового слова на 32 біти не визначений у C */
+#define ROTL(x,n) (((uint32_t)(x) << ((n) & 31)) | ((uint32_t)(x) >> ((32 - (n)) & 31)))
 
 #define P0(x) ((x) ^  ROTL((x),9) ^ ROTL((x),17)) 
 #define P1(x) ((x) ^  ROTL((x),15) ^ ROTL((x),23)) 
@@ -187,6 +189,10 @@ static void sm3_process(Sm3Ctx* ctx, const uint8_t data[64])
 
 Sm3Ctx* sm3_alloc(void)
 {
+    if (self_test_require(SELF_TEST_ID_SM3) != RET_OK) {
+        return NULL;
+    }
+
     Sm3Ctx *ctx = calloc(1, sizeof(Sm3Ctx));
     if (ctx) {
         sm3_init(ctx);
@@ -308,44 +314,4 @@ void sm3_free(Sm3Ctx* ctx)
     }
 }
 
-int sm3_self_test(void)
-{
-// GB/T 32905-2016 A.1, A.2 
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0x66, 0xC7, 0xF0, 0xF4, 0x62, 0xEE, 0xED, 0xD9, 0xD1, 0xF2, 0xD4, 0x6B, 0xDC, 0x10, 0xE4, 0xE2,
-        0x41, 0x67, 0xC4, 0x87, 0x5C, 0xF2, 0xF7, 0xA2, 0x29, 0x7D, 0xA0, 0x2B, 0x8F, 0x4B, 0xA8, 0xE0 };
-    static const uint8_t M2[] = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
-    static const uint8_t H2[] = {
-        0xDE, 0xBE, 0x9F, 0xF9, 0x22, 0x75, 0xB8, 0xA1, 0x38, 0x60, 0x48, 0x89, 0xC1, 0x8E, 0x5A, 0x4D, 
-        0x6F, 0xDB, 0x70, 0xE5, 0x38, 0x7E, 0x57, 0x65, 0x29, 0x3D, 0xCB, 0xA3, 0x9C, 0x0C, 0x57, 0x32 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sm3Ctx* ctx = NULL;
-    ByteArray* ba_hash = NULL;
-
-    CHECK_NOT_NULL(ctx = sm3_alloc());
-    DO(sm3_update(ctx, &ba_M1));
-    DO(sm3_final(ctx, &ba_hash));
-    if ((ba_hash->len != sizeof(H1)) ||
-        (memcmp(ba_hash->buf, H1, sizeof(H1)) != 0)) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(ba_hash);
-    ba_hash = NULL;
-
-    DO(sm3_update(ctx, &ba_M2));
-    DO(sm3_final(ctx, &ba_hash));
-    if ((ba_hash->len != sizeof(H2)) ||
-        (memcmp(ba_hash->buf, H2, sizeof(H2)) != 0)) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(ba_hash);
-    sm3_free(ctx);
-    return ret;
-}
+#include "self-test/sm3.inc"

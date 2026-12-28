@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -53,12 +53,12 @@ typedef enum {
 UAPKIC_EXPORT Dstu7624Ctx *dstu7624_alloc(Dstu7624SboxId sbox_id);
 
 /**
- * Створює контекст ДСТУ 7624 з користувацьким sbox.
+ * Створює контекст ДСТУ 7624 з користувацькими s-блоками.
  *
- * @param sbox користувацький sbox
- * @return контекст ДСТУ 7624
+ * @param sbox чотири s-блоки по 256 байтів поспіль, кожен - підстановка
+ * @return контекст ДСТУ 7624 або NULL
  */
-UAPKIC_EXPORT Dstu7624Ctx *dstu7624_alloc_user_sbox(ByteArray *sbox);
+UAPKIC_EXPORT Dstu7624Ctx *dstu7624_alloc_user_sbox(const ByteArray *sbox);
 
 /**
  * Генерує секретний ключ.
@@ -180,6 +180,8 @@ UAPKIC_EXPORT int dstu7624_init_xts(Dstu7624Ctx *ctx, const ByteArray *key, cons
 
 /**
  * Ініціалізує контекст для шифрування у режимі захисту ключових даних.
+ * Дані - не коротші за блок (ДСТУ 7624, 15.1). Якщо їх довжина не кратна блоку, застосовується доповнення (KW-p, 15.4);
+ * під час розшифрування воно розпізнається за полем довжини.
  *
  * @param ctx контекст ДСТУ 7624
  * @param key ключ шифрування
@@ -212,7 +214,7 @@ UAPKIC_EXPORT int dstu7624_encrypt_mac(Dstu7624Ctx *ctx, const ByteArray *auth_d
  * @return код помилки
  */
 UAPKIC_EXPORT int dstu7624_decrypt_mac(Dstu7624Ctx *ctx, const ByteArray *auth_data,
-        const ByteArray *encrypted_data, ByteArray *mac, ByteArray **data);
+        const ByteArray *encrypted_data, const ByteArray *mac, ByteArray **data);
 
 /**
  * Шифрування даних.
@@ -262,13 +264,6 @@ UAPKIC_EXPORT int dstu7624_final_mac(Dstu7624Ctx *ctx, ByteArray **mac);
  * @param ctx контекст ДСТУ 7624
  */
 UAPKIC_EXPORT void dstu7624_free(Dstu7624Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму ДСТУ 7624.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int dstu7624_self_test(void);
 
 #ifdef  __cplusplus
 }

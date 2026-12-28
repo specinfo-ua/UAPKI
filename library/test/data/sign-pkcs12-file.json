@@ -13,56 +13,52 @@
           "dir": "", // full path
           "allowedProviders": [
             {
-              "lib": "cm-pkcs12",
-              "config": { // optional parameters
-                "createPfx": { // specific parameters
-                  "bagCipher": "2.16.840.1.101.3.4.1.22",
-                  "bagKdf": "1.2.840.113549.2.10",
-                  "iterations": 10000,
-                  "macAlgo": "2.16.840.1.101.3.4.2.2"
-                }
-              }
+              "lib": "cm-pkcs12"
             }
           ]
         },
         "certCache": {
-          "path": "certs/", // full path
-          "trustedCerts": []
+          "path": "", // каталог, де зберігаються сертифікати; порожній рядок - лише в пам'яті
+          "trustedCerts": [
+            "MIICMzCCAbmgAwIBAgIEVQAAATAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBSb290IENBMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAERNZBcDaqlTSB5WTqEFTvd+kNShajif0WhmulY6jt1xYQmE+1vsupeOB5bSMV7Gb0vn3hdflQMN/RInE3vj8tKdnBdz76b9WiS7pUc2GHT9X7s8fe6JUmczYZYzaiw1Hro2YwZDAdBgNVHQ4EFgQU5GqLs8TgObI5JPXfyAyXpj1GDM8wHwYDVR0jBBgwFoAU5GqLs8TgObI5JPXfyAyXpj1GDM8wDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8CAQEwCgYIKoZIzj0EAwMDaAAwZQIwOwstb25j0K87iJ/vjMATQK/EQ1sBbEJFMHPgaeZ//AHBdYGTSU0tSV4flYpP3+MTAjEAlSlaCysoA4wBDU0zUZW+toxdn6x5bCW0QNxiK5FrGbo2JDeVyOezjrHoNK3j0TsJ" // pki/certs/root.cer
+          ]
         },
         "crlCache": {
-          "path": "crls/" // full path
+          "path": "" // каталог, де зберігаються СВС; порожній рядок - лише в пам'яті
         },
-        "offline": false
+        "offline": true // без мережі: статус сертифікатів перевіряється за СВС
       }
     },
     {
-      "comment": "Отримання переліку провайдерів підпису (типів носіів ключів: файли, токени, смарт-картки, хмарні криптомодулі та ін.)",
-      "method": "PROVIDERS",
-      "skip": true
+      "comment": "Сертифікати тестового ЦСК",
+      "method": "ADD_CERT",
+      "parameters": {
+        "certificates": [
+          "MIICSjCCAdCgAwIBAgIEVQAAAjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQTAeFw0yNjAxMDEwMDAwMDBaFw00OTEyMzEyMzU5NTlaME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBDQSBEU1RVMEYwHgYLKoYkAgEBAQEDAQEwDwYNKoYkAgEBAQEDAQECBgMkAAQhtUnR/TdsujIyt31YfxA3R6yBvKwzm76sGDntB1BtUscBo4GsMIGpMCkGA1UdDgQiBCDigPcsIHFxSSsosJj1MePJF90HDbbbaO9y5W5Ek/KaGTAfBgNVHSMEGDAWgBTkaouzxOA5sjkk9d/IDJemPUYMzzAOBgNVHQ8BAf8EBAMCAQYwEgYDVR0TAQH/BAgwBgEB/wIBADA3BgNVHR8EMDAuMCygKqAohiZodHRwOi8vcGtpLnVhcGtpLXRlc3QuaW52YWxpZC9yb290LmNybDAKBggqhkjOPQQDAwNoADBlAjBpkmLCGF+90g06nubA/thXHCn1QDOqsHXh4UgVmj9TK1fcgcx6EZ7FGUXNYBtc8b0CMQDSWwhha3m3a4k42SQXsftAcvxipjSUcN9kbNfKhu1k386HIEI6yxLeIJQqQeqUntI=", // pki/certs/ca-dstu.cer
+          "MIICOTCCAeCgAwIBAgIEVQAACDAOBgwqhiQCAQEBAQMGAQEwTzELMAkGA1UEBhMCVUExIzAhBgNVBAoMGlVBUEtJIFRlc3QgUEtJIC0gVEVTVCBPTkxZMRswGQYDVQQDDBJVQVBLSSBUZXN0IENBIERTVFUwHhcNMjYwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjBVMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxITAfBgNVBAMMGFVBUEtJIFRlc3QgZHN0dTQxNDUtbTI1NzBGMB4GCyqGJAIBAQEBAwEBMA8GDSqGJAIBAQEBAwEBAgYDJAAEIREDU//orXHVNjKIAGMDxishNlYWVEg7WdVZkst1TRBBAaOBsjCBrzApBgNVHQ4EIgQgthqGsfAS2OZrjLeOeO5WM1pnQJcYBNdcNkwKtsjZbv8wKwYDVR0jBCQwIoAg4oD3LCBxcUkrKLCY9THjyRfdBw2222jvcuVuRJPymhkwDgYDVR0PAQH/BAQDAgbAMAkGA1UdEwQCMAAwOgYDVR0fBDMwMTAvoC2gK4YpaHR0cDovL3BraS51YXBraS10ZXN0LmludmFsaWQvY2EtZHN0dS5jcmwwDgYMKoYkAgEBAQEDBgEBA0MABECbPPuGXEAY7ECIEPCI5XDM8x2eR35EGvsI8Jh0ef5aCT1gmV3vw/2A8Uwo4+AK4HgovIwA7PEz5oS1qxW4n0ku" // pki/certs/dstu4145-m257.cer
+        ]
+      }
     },
     {
-      "comment": "Отримання переліку носіїв ключів для заданого провайдера та їх властивостей",
-      "method": "STORAGES",
+      "comment": "Список скасованих сертифікатів ЦСК root",
+      "method": "ADD_CRL",
       "parameters": {
-        "provider": "PKCS12" // Обов'язковий (ідентифікатор провайдера зі списку що повертає метод PROVIDERS)
-      },
-      "skip": true
+        "bytes": "MIIBTzCB1gIBATAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJVQTEjMCEGA1UECgwaVUFQS0kgVGVzdCBQS0kgLSBURVNUIE9OTFkxGzAZBgNVBAMMElVBUEtJIFRlc3QgUm9vdCBDQRcNMjYxMjI4MDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAlMCMCBFUAAAYXDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBAqAvMC0wHwYDVR0jBBgwFoAU5GqLs8TgObI5JPXfyAyXpj1GDM8wCgYDVR0UBAMCAQEwCgYIKoZIzj0EAwMDaAAwZQIwYyMPsYfL93ClSE6DpzOiC7ihCeWG71XJFPJgyTJC/kUYEka7PTAsMhvv4U4iAGjbAjEAmptb04id9dv5bOlC0FaBgZsZNc9rk8is6iG7siwu5BuLM8rFuNxs3Sh7E+pJ9QTq" // pki/crls/root.crl
+      }
     },
     {
-      "comment": "Отримання переліку носіїв ключів для заданого провайдера та їх властивостей",
-      "method": "STORAGE_INFO",
+      "comment": "Список скасованих сертифікатів ЦСК ca-dstu",
+      "method": "ADD_CRL",
       "parameters": {
-        "provider": "PKCS12", // Опціональний, по замовчанню PKCS12
-        "storage": "storage-id" // для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
-      },
-      "skip": true
+        "bytes": "MIIDLzCCAtYCAQEwDgYMKoYkAgEBAQEDBgEBME8xCzAJBgNVBAYTAlVBMSMwIQYDVQQKDBpVQVBLSSBUZXN0IFBLSSAtIFRFU1QgT05MWTEbMBkGA1UEAwwSVUFQS0kgVGVzdCBDQSBEU1RVFw0yNjEyMjgwMDAwMDBaFw00OTEyMzEyMzU5NTlaMIICEzA9AgRVAAAJFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWjAjAgRVAAALFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQMwIwIEVQAADRcNMjYwNzAxMDAwMDAwWjAMMAoGA1UdFQQDCgEEMCMCBFUAAA8XDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBBTAjAgRVAAARFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQkwFQIEVQAAExcNMjYwNzAxMDAwMDAwWjA9AgRVAAAVFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWjAjAgRVAAAXFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQMwIwIEVQAAGRcNMjYwNzAxMDAwMDAwWjAMMAoGA1UdFQQDCgEEMCMCBFUAAEsXDTI2MDcwMTAwMDAwMFowDDAKBgNVHRUEAwoBBTAjAgRVAABNFw0yNjA3MDEwMDAwMDBaMAwwCgYDVR0VBAMKAQkwFQIEVQAATxcNMjYwNzAxMDAwMDAwWjA9AgRVAABRFw0yNjA3MDEwMDAwMDBaMCYwCgYDVR0VBAMKAQEwGAYDVR0YBBEYDzIwMjYwNjMwMTIwMDAwWqA7MDkwKwYDVR0jBCQwIoAg4oD3LCBxcUkrKLCY9THjyRfdBw2222jvcuVuRJPymhkwCgYDVR0UBAMCAQEwDgYMKoYkAgEBAQEDBgEBA0MABEAjoIcKj5EFfWqSwZr8/86mBQso7C32AXZO8BTU6UsiadHg+zs28/SanJceZwFxzBu4UFCWgSq2BDhw3/WSBiJd" // pki/crls/ca-dstu.crl
+      }
     },
     {
       "comment": "Відкриття носія ключів",
       "method": "OPEN",
       "parameters": {
         "provider": "PKCS12", // Опціональний, по замовчанню PKCS12
-        "storage": "test-diia.p12", // Для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
+        "storage": "pki/keys/dstu4145-m257.p12", // Для PKCS12-provider обов'язковий, шлях до контейнера PKCS#8,PKCS#12,JKS,IIT
         "password": "testpassword", // Для PKCS12 обов'язковий, пароль
         "mode": "RO" // Опціональний, RO - тільки читання, RW - читання/запис, CREATE - створення
       }
@@ -75,17 +71,17 @@
       "comment": "Обрання ключа з переліку ключів на носії (та отримання його сертифікату)",
       "method": "SELECT_KEY",
       "parameters": {
-        "id": "5BC6C06EE1E00C1700E92AA7A9AD75F82D3CB7A9B66E3A98023209B24513315C"
+        "id": "B61A86B1F012D8E66B8CB78E78EE56335A6740971804D75C364C0AB6C8D96EFF" // pki/keys/dstu4145-m257.p12 keyId
       }
     },
     {
-      "comment": "формування підпису. Параметри наступні: CAdES-BES, attached data",
+      "comment": "Формування підпису: CAdES-BES, attached data",
       "method": "SIGN",
       "parameters": {
         "signParams": {
-          "signatureFormat": "CAdES-BES", // Обов'язковий. Підтримує формати CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CMS/RAW.
-          "signAlgo": "1.2.804.2.1.1.1.1.3.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
-          //"digestAlgo": "1.2.804.2.1.1.1.1.2.1", // Опціональний
+          "signatureFormat": "CAdES-BES", // Обов'язковий: RAW/CMS/CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CAdES-B-LT/CAdES-B-LTA/XAdES-B-B/XAdES-B-T/XAdES-B-LT/XAdES-B-LTA
+          "signAlgo": "1.2.804.2.1.1.1.1.3.6.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
+          //"digestAlgo": "1.2.804.2.1.1.1.1.2.2.1", // Опціональний
           "detachedData": false, // Опціональний, по замовчанню true (дані не інкапсулюються)
           "includeCert": true, // Опціональний, по замовчанню false (додати до підпису сертифікат)
           "includeTime": true, // Опціональний, по замовчанню false (додати до підпису час хосту (не довірений))
@@ -94,20 +90,19 @@
         "dataTbs": [
           {
             "id": "doc-0", // Обов'язковий, ідентифікатор даних
-            "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==" // обов'язковий, дані для підпису у кодировці base64
+            "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==" // Дані для підпису у кодировці base64
           }
         ]
-      },
-      "skip": false
+      }
     },
     {
-      "comment": "формування підпису. Параметри наступні: CAdES-BES, attached data and custom attributes",
+      "comment": "Формування підпису: CAdES-BES, attached data and custom attributes",
       "method": "SIGN",
       "parameters": {
         "signParams": {
-          "signatureFormat": "CAdES-BES", // Обов'язковий. Підтримує формати CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CMS/RAW.
-          "signAlgo": "1.2.804.2.1.1.1.1.3.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
-          //"digestAlgo": "1.2.804.2.1.1.1.1.2.1", // Опціональний
+          "signatureFormat": "CAdES-BES", // Обов'язковий: RAW/CMS/CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CAdES-B-LT/CAdES-B-LTA/XAdES-B-B/XAdES-B-T/XAdES-B-LT/XAdES-B-LTA
+          "signAlgo": "1.2.804.2.1.1.1.1.3.6.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
+          //"digestAlgo": "1.2.804.2.1.1.1.1.2.2.1", // Опціональний
           "detachedData": false, // Опціональний, по замовчанню true (дані не інкапсулюються)
           "includeCert": true, // Опціональний, по замовчанню false (додати до підпису сертифікат)
           "includeTime": true, // Опціональний, по замовчанню false (додати до підпису час хосту (не довірений))
@@ -116,7 +111,7 @@
         "dataTbs": [
           {
             "id": "doc-0", // Обов'язковий, ідентифікатор даних
-            "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==", // обов'язковий, дані для підпису у кодировці base64
+            "bytes": "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==", // Дані для підпису у кодировці base64
             "signedAttributes": [
               {
                 "type": "1.2.3.4.1",
@@ -135,8 +130,25 @@
             ]
           }
         ]
-      },
-      "skip": false
+      }
+    },
+    {
+      "comment": "Формування підпису: XAdES-B-B, enveloped",
+      "method": "SIGN",
+      "parameters": {
+        "signParams": {
+          "signatureFormat": "XAdES-B-B", // Обов'язковий: RAW/CMS/CAdES-BES/CAdES-T/CAdES-C/CAdES-XL/CAdES-A/CAdES-B-LT/CAdES-B-LTA/XAdES-B-B/XAdES-B-T/XAdES-B-LT/XAdES-B-LTA
+          "signAlgo": "1.2.804.2.1.1.1.1.3.6.1.1", // Опціональний, якщо не вказаний, то використовується перший алгоритм підпису із списку signAlgo для ключа
+          //"digestAlgo": "1.2.804.2.1.1.1.1.2.2.1", // Опціональний
+          "includeContentTS": false // Опціональний, по замовчанню false (додати до підпису TSP від даних)
+        },
+        "dataTbs": [
+          {
+            "id": "doc-0", // Обов'язковий, ідентифікатор даних
+            "bytes": "PGRvYz48Yj50ZXh0PC9iPjwvZG9jPg==" // Дані для підпису у кодировці base64
+          }
+        ]
+      }
     },
     {
       "method": "CLOSE"

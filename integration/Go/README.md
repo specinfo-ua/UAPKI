@@ -1,172 +1,117 @@
-# UAPKI Go bindings
+# UAPKI for Go
 
-Go bindings for the [UAPKI](https://github.com/specinfo-ua/UAPKI) library.
+Electronic signatures (CAdES, XAdES, CMS), encryption and certificates with Ukrainian and international algorithms:
+DSTU 4145, ECDSA, RSA, EdDSA, ML-DSA, SLH-DSA and others. The package is a typed wrapper of the native library
+[UAPKI](https://github.com/specinfo-ua/UAPKI), Go 1.26 or later, no dependencies.
 
-The native library exposes a single JSON-based entry point
-(`char* process(const char* request)` / `void json_free(char*)`). This package
-loads the shared library at runtime and provides:
-
-* `Library.Process` / `Library.Call` — generic access to every UAPKI method;
-* typed helpers for the most common methods: `Version`, `Init`, `Deinit`,
-  `Providers`, `Open`, `CloseStorage`, `Keys`, `SelectKey`, `Sign`,
-  `SignDetached`, `Verify`, `VerifyDetached`, `VerifyWithOptions`,
-  `VerifyDetachedWithOptions`, `AugmentCms`, `AugmentCmsDetached`, `Digest`,
-  `RandomBytes`.
-
-Binary fields (`bytes`, certificates, …) are declared as `[]byte` in Go and
-are marshalled to/from base64 automatically, matching the UAPKI JSON API.
-
-## Platform support
-
-| Platform | Mechanism | cgo required |
-|----------|-----------|--------------|
-| Windows  | `LoadLibrary`/`GetProcAddress` via `syscall` | no |
-| Linux, macOS and other unixes | `dlopen`/`dlsym` | yes (only for `dlopen`) |
-
-The shared libraries themselves (`uapki`, `uapkic`, `uapkif` and the CM
-providers such as `cm-pkcs12`) are built from this repository with CMake, with
-any compiler — MSVC-built DLLs work fine, since no compile-time linking against
-the library is performed.
-
-## Building the native libraries
-
-Windows (MSVC; the bundled `libcurl.lib` import library is MSVC-only):
-
-```powershell
-cmake -S library -B build-native
-cmake --build build-native --config Release --target uapki cm-pkcs12
-# -> build-native\Release\{uapki,uapkic,uapkif,cm-pkcs12}.dll
+```
+go get github.com/specinfo-ua/UAPKI/integration/Go/v3
 ```
 
-Linux (needs `cmake`, `g++`, `make` and `libcurl4-openssl-dev` or the distro
-equivalent):
+## The native library
 
-```sh
-cmake -S library -B build-native
-cmake --build build-native --target uapki cm-pkcs12 -j"$(nproc)"
-# -> build-native/uapki/libuapki.so, build-native/cm-pkcs12/libcm-pkcs12.so, ...
-```
+The package does not contain the native library, version 3.0 or later: take the archive for your system from the
+[releases](https://github.com/specinfo-ua/UAPKI/releases). It is one file - `uapki.dll`, `libuapki.so` or `libuapki.dylib` - and it
+is found:
 
-At runtime `libuapki.so` must be able to find `libuapkic.so.2`/`libuapkif.so.2`
-(install them, or point `LD_LIBRARY_PATH` at `build-native/uapkic` and
-`build-native/uapkif`).
+1. by the environment variable `UAPKI_LIBRARY`, the path to the file;
+2. next to the program;
+3. by the search of the system: `PATH`, `LD_LIBRARY_PATH` and so on.
 
-Both platforms are exercised by the
-[go-test.yml](../../.github/workflows/go-test.yml) CI workflow.
+On Linux and macOS the package needs cgo (a C compiler) to call the library, on Windows it does not.
 
-## Quick start
+## Validation of a signature
 
 ```go
-package main
+session, err := uapki.NewSession(nil)
+if err != nil {
+	return err
+}
+defer session.Close()
+_, err = session.Init(uapki.InitRequest{
+	CertCache: &uapki.CertCacheParams{Path: "certs/", TrustedCerts: [][]byte{root}},
+	CRLCache:  &uapki.CRLCacheParams{Path: "crls/"},
+})
+if err != nil {
+	return err
+}
 
-import (
-    "fmt"
-    "log"
-
-    uapki "github.com/specinfo-ua/UAPKI/integration/Go"
-)
-
-func main() {
-    lib, err := uapki.Load("uapki") // or an absolute path to uapki.dll / libuapki.so
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer lib.Close()
-
-    version, err := lib.Version()
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Println(version.Name, version.Version)
+result, err := session.Verify(uapki.VerifyRequest{
+	Signature: uapki.SignedData{Bytes: signature, File: "contract.pdf"},
+	Options:   &uapki.VerifyOptions{ValidationType: uapki.ValidationTypeFull},
+})
+if err != nil {
+	return err
+}
+for _, info := range result.SignatureInfos {
+	if info.Status == uapki.SignatureStatusTotalValid {
+		signer, err := session.CertInfo(uapki.CertInfoRequest{CertID: info.SignerCertID})
+		if err != nil {
+			return err
+		}
+		fmt.Println(signer.Subject["CN"], info.BestSignatureTime)
+	}
 }
 ```
 
-Any method that has no typed helper is available through `Call`:
+A signature is accepted only with the status `SignatureStatusTotalValid`. `ValidationTypeFullETSI` gives the detailed report of
+ETSI TS 119 102-2: `result.SignatureValidationReports`.
+
+## Signing
 
 ```go
-var result struct {
-    Certificates []struct {
-        CertID string `json:"certId"`
-    } `json:"certificates"`
-}
-err := lib.Call("LIST_CERTS", nil, &result)
+_, err = session.Init(uapki.InitRequest{
+	CMProviders: &uapki.CMProvidersParams{AllowedProviders: []uapki.CMProviderParams{{Lib: "cm-pkcs12"}}},
+})
+_, err = session.OpenStorage(uapki.OpenStorageRequest{Provider: "PKCS12", Storage: "key.p12", Password: password, Mode: uapki.StorageModeRO})
+keys, err := session.ListKeys(false)
+_, err = session.SelectKey(uapki.SelectKeyRequest{ID: keys[0].ID})
+signed, err := session.Sign(uapki.SignRequest{
+	SignParams: uapki.SignParams{
+		SignatureFormat: uapki.SignatureFormatCAdES_BES, SignAlgo: uapki.SignAlgoDSTU4145_KUPYNA256,
+		DetachedData: new(true), IncludeCert: true, IncludeTime: true,
+	},
+	DataTBS: []uapki.DataToSign{{File: "contract.pdf"}},
+})
+signature := signed.Signatures[0].Bytes
 ```
 
-Errors reported by the library are returned as `*uapki.Error` with the
-`errorCode` and message:
+The certificate of the key must be in the cache: `session.AddCert`.
+
+## Values
+
+- A field without a value is not sent. Where false or 0 is not the same as no value, the field is a pointer: `new(false)`.
+- `uapki.Time` is `time.Time` in the format of the library, a zero one is absent: `uapki.TimeOf(time.Now())`.
+- `Ptr` with `Size` are data in memory that are not copied: `uapki.AddressOf(data)` for a mapped file or memory pinned with
+  `runtime.Pinner`.
+
+## Sessions
+
+- Every `Session` is a separate context: its settings, caches, opened storage and selected key. Sessions work in parallel in
+  different goroutines. `Close` waits for the calls that are running.
+- A server keeps one session for the validation and does not make one for each request. Certificates and CRLs used by several
+  sessions are in a `SharedMemory`: `uapki.NewSession(memory)`.
+- `Global` is the context of the process, as in the versions 2.x.
+
+## Errors
+
+A method returns `*uapki.Error` with `Code`, `Name` ("CERT_NOT_FOUND") and `Details` (for example, the certificates and CRLs that
+are missing). The result of a validation is not an error: it is in the answer.
 
 ```go
-var uapkiErr *uapki.Error
-if errors.As(err, &uapkiErr) {
-    fmt.Println(uapkiErr.Code, uapkiErr.Message)
-}
+if e := new(uapki.Error); errors.As(err, &e) && e.Name == "CERT_NOT_FOUND" {
 ```
 
-## Signing with a PKCS#12 key
+## Methods
 
-See [example/main.go](example/main.go) for a complete program:
+There is a function for each method of the library, with typed parameters and results. `Process` sends a request as it is in the
+JSON API. The manual of the API: [doc](https://github.com/specinfo-ua/UAPKI/tree/main/doc).
 
-```sh
-go run ./example -lib /path/to/uapki.dll -providers /path/to/providers-dir \
-    -p12 key.p12 -password secret -in document.pdf
-```
+Besides them: `Certificate.Details` (key usage, addresses, qualification, codes of the owner), `DisplayName` (names of the
+algorithms in Ukrainian and English).
 
-## Files and large data
+## National standards awaiting clarification
 
-`SignDetached` signs many files or buffers in one call and `VerifyDetached`
-verifies a signature without the content against a file or memory, without
-returning the content. The library reads files in blocks and hashes memory in
-place, so nothing goes through base64 and the size is not limited; nothing is
-written to disk.
-
-```go
-signatures, err := lib.SignDetached(uapki.SignParams{SignatureFormat: "CAdES-BES"},
-    []uapki.Source{uapki.FileSource("contract.pdf")}, nil)
-
-result, err := lib.VerifyDetached(signatures[0], uapki.FileSource("contract.pdf"), "FULL")
-```
-
-`VerifyWithOptions` and `VerifyDetachedWithOptions` take all the options of the
-VERIFY method (`uapki.VerifyOptions`: `ValidationType`, `OnlyCrl`,
-`VerifySignerInfoIndex`, `CheckCriticalExtensions`, `CaRemovesExpiredCerts`); a zero field
-is not sent.
-
-```go
-result, err := lib.VerifyDetachedWithOptions(signatures[0], uapki.FileSource("contract.pdf"),
-    uapki.VerifyOptions{ValidationType: "FULL", CheckCriticalExtensions: true})
-```
-
-`AugmentCms` and `AugmentCmsDetached` augment a CAdES signature to "CAdES-T",
-"CAdES-B-LT" or "CAdES-B-LTA" (method AUGMENT_CMS). If the validation before the
-augmentation does not give TOTAL-VALID, the error NOT_ALLOWED is returned together
-with the result whose `SignatureInfos` explain why.
-
-```go
-fresh := uint32(0) // always new revocation data
-result, err := lib.AugmentCmsDetached(signature, uapki.FileSource("contract.pdf"), "CAdES-B-LTA",
-    uapki.AugmentOptions{RevocationFreshness: &fresh}, nil)
-```
-
-`uapki.MemorySource(ptr, size)` points to data in memory, for example the
-content inside a memory-mapped signature file. The Go garbage collector must not
-move that memory during the call: use memory outside the Go heap (a mapped file,
-C memory) or pin it with `runtime.Pinner`.
-
-## Running the tests
-
-The tests need the built native libraries:
-
-```sh
-# Windows (PowerShell)
-$env:UAPKI_LIBRARY = "C:\path\to\uapki.dll"
-$env:UAPKI_CM_PROVIDERS = "C:\path\to\dir-with-cm-pkcs12"   # optional, enables the signing tests
-$env:UAPKI_TEST_DATA = "C:\path\to\library\test\data"       # optional, enables the SignDetached/VerifyDetached test
-go test ./...
-
-# Linux/macOS
-UAPKI_LIBRARY=/path/to/libuapki.so UAPKI_CM_PROVIDERS=/path/to/providers \
-    UAPKI_TEST_DATA=/path/to/library/test/data go test ./...
-```
-
-Tests are skipped when `UAPKI_LIBRARY` is not set and the library is not found
-in the system search path.
+There are open questions about the texts of DSTU 9212:2023 (Vershyna), DSTU 8961:2019 (Skelya) and DSTU 9041:2020. Keys,
+signatures and ciphertexts made now by these algorithms may not be accepted by the next versions of the library: do not use
+them for data that has to be kept. Details: https://github.com/specinfo-ua/UAPKI#national-standards-awaiting-clarification

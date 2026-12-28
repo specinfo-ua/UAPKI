@@ -1,9 +1,9 @@
 # UAPKI
 
-The UAPKI is crypto library for using in PKI with support of Ukrainian and internationlal cryptographic standards.
+The UAPKI is crypto library for using in PKI with support of Ukrainian and international cryptographic standards.
 Fork of [Cryptonite](https://github.com/privat-it/cryptonite).
 
-[Expert conclusion on the results of the Ukrainian state expertise in the field of cryptographic protection of information No 04/05/02-2096 from 21.07.2021](https://data.gov.ua/dataset/7b0d45fe-75eb-4d14-9792-59e440305678).
+The Ukrainian state expertise in the field of cryptographic protection of information is in progress.
 
 ## Branches
 
@@ -12,25 +12,33 @@ Fork of [Cryptonite](https://github.com/privat-it/cryptonite).
 
 ## Project structure
 
-+ library. Directory contains c/cpp libraries and applications of The UAPKI Project
-  + uapkic. Library of cryptoprimitives (symmetric and strem ciphers, hashes, MACs, signatures etc.)
-  + uapkif. Library provides ASN.1 encoder/decoder, implements parsing and constructing most of ASN.1 encoded cryptographic data.
-  + cm-*. Libraries that provides work with secure storages of private keys. This is private key isolation level.
-  + uapki. Main library with JSON that implements interface for message signing and verification, private key and CSR generation, crtificate verification and other.
++ library. Directory contains c/cpp libraries of The UAPKI Project
+  + uapki. Main library with JSON that implements interface for message signing and verification, private key and CSR generation, certificate verification and other. It is the one shared library to ship (uapki.dll, libuapki.so, libuapki.dylib): uapkic, uapkif and the providers cm-pkcs12 and cm-pkcs11 are built into it.
+  + uapkic. Cryptoprimitives (symmetric and stream ciphers, hashes, MACs, signatures etc.). Also built as a separate library, for the tests of the algorithms and for the applications in apps.
+  + uapkif. ASN.1 encoder/decoder, implements parsing and constructing most of ASN.1 encoded cryptographic data. Also built as a separate library, for the applications in apps.
+  + cm-pkcs12, cm-pkcs11. Providers that work with secure storages of private keys (files and PKCS #11 devices). This is private key isolation level. PKCS #11 libraries and other providers (cm-*) are loaded at run time.
   + test. Application for testing library and use as examples of library calls.
-  + hostapp. Native messaging host for communicate library with web pages in modern browsers.
 + apps. Directory contains applications built on the library (see [apps/README.md](apps/README.md)).
 + integration. Directory contains components for embedding library into applications developed with other programming languages.
 + doc. Directory contains manual for developers.
 
 ## Supported cryptographic algorithms
 
-+ Digital signatures: DSTU 4145-2002, ECDSA, RSA, EC-GDSA, EC-RDSA, SM2-DSA
-+ Hashes: DSTU 7564:2014 (Kupyna), GOST 34.311-95, MD5, SHA1, SHA2, SHA3, WHIRLPOOL, RIPEMD, GOST R 34.11-2012, SM3
-+ HMACs based at all hashes
-+ Symmetric ciphers: DSTU 7624:2014 (Kalyna), DSTU 8845:2019 (Strumok), GOST 28147-89 (Magma), AES, DES, TDES
-+ Asymmetric ciphers: RSA
-+ Key agreement: ECDH
++ Digital signatures: DSTU 4145-2002, DSTU 9212:2023 (Vershyna), ML-DSA (FIPS 204), SLH-DSA (FIPS 205), ECDSA, SM2, EdDSA (Ed25519, Ed448), RSA (PKCS #1 v1.5, PSS)
++ Hashes: DSTU 7564:2014 (Kupyna), GOST 34.311 (RFC 5831), SHA-1, SHA-2, SHA-3 and SHAKE, SM3
++ Message authentication codes: HMAC with all the hashes but SHAKE, Kupyna KMAC, Kalyna CMAC and GMAC, AES CMAC, CBC-MAC, DSTU 9311:2024 (GOST 28147-89)
++ Symmetric ciphers: DSTU 7624:2014 (Kalyna), DSTU 8845:2019 (Strumok), DSTU 9311:2024 (GOST 28147-89), AES, DES, TDES
++ Key wrap: Kalyna KW, AES KW and KWP, the national key wrap with DSTU 9311:2024 (GOST 28147-89) and Kalyna
++ Asymmetric encryption and key encapsulation: DSTU 8961:2019 (Skelya), DSTU 9041:2020, ML-KEM (FIPS 203), RSA (OAEP, PKCS #1 v1.5)
++ Key agreement: ECDH, X25519, X448
++ Key derivation: PBKDF2, HKDF, the KDF of ANSI X9.63, KDF2, the national KDF with Kupyna and with GOST 34.311 (RFC 5831)
++ Random numbers: HMAC_DRBG (SP 800-90A) seeded from the operating system and a jitter entropy source (in WebAssembly from the operating system only)
+
+### National standards awaiting clarification
+
+DSTU 9212:2023 (Vershyna), DSTU 8961:2019 (Skelya) and DSTU 9041:2020 are checked against the examples printed in the standards. In some places the text and the examples of a standard disagree, or the text can be read in more than one way. [doc/DSTU-ambiguities.docx](doc/DSTU-ambiguities.docx) (in Ukrainian) lists these places, our questions and what the library does in each of them. The question about DSTU 8845:2019 (Strumok) there concerns only the text of the standard and does not affect the results.
+
+We are waiting for the answers. The library will follow them, so keys, signatures and ciphertexts of DSTU 9212, DSTU 8961 and DSTU 9041 made now may not be accepted by its next versions.
 
 ## Supported platforms
 
@@ -42,7 +50,7 @@ Fork of [Cryptonite](https://github.com/privat-it/cryptonite).
 + Google Android armv8, x86-64 (Android 9, API level 28 or later)
 + WebAssembly: browsers and Node.js with Web Crypto API (built with Emscripten 2.0.5 or later)
 
-The minimum versions are determined by the operating system entropy source used by the library: BCryptGenRandom (Windows), getrandom (Linux, Android), getentropy (macOS, iOS, FreeBSD, WebAssembly). There is no fallback to /dev/urandom.
+The minimum versions are determined by the operating system entropy source used by the library: BCryptGenRandom (Windows), getrandom (Linux, Android), getentropy (macOS, FreeBSD, WebAssembly), CCRandomGenerateBytes (iOS). There is no fallback to /dev/urandom.
 
 ## Telegram group for developers
 https://t.me/joinchat/UTjOABGHYxEqUYDp

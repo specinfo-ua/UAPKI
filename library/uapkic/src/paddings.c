@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -60,13 +60,33 @@ cleanup:
 int make_pkcs7_unpadding(const ByteArray *data_with_padding, ByteArray **data_without_padding)
 {
     int ret = RET_OK;
+    size_t pad_len, i;
 
     CHECK_PARAM(data_with_padding != NULL);
     CHECK_PARAM(data_without_padding != NULL);
 
-    CHECK_NOT_NULL(*data_without_padding = ba_copy_with_alloc(data_with_padding, 0,
-                                               data_with_padding->len -
-                                               data_with_padding->buf[data_with_padding->len - 1]));
+    /* Доповнення PKCS #7 (RFC 5652, 6.3): останній байт - кількість байтів доповнення (від 1), і всі вони йому
+       дорівнюють. Інакше дані розшифровано не тим ключем або їх змінено */
+    if (data_with_padding->len == 0) {
+        SET_ERROR(RET_INVALID_PARAM);
+    }
+    pad_len = data_with_padding->buf[data_with_padding->len - 1];
+    if ((pad_len == 0) || (pad_len > data_with_padding->len)) {
+        SET_ERROR(RET_INVALID_PARAM);
+    }
+    for (i = data_with_padding->len - pad_len; i < data_with_padding->len; i++) {
+        if (data_with_padding->buf[i] != pad_len) {
+            SET_ERROR(RET_INVALID_PARAM);
+        }
+    }
+
+    if (pad_len == data_with_padding->len) {
+        /* Порожні дані: ba_copy_with_alloc з довжиною 0 копіює все */
+        CHECK_NOT_NULL(*data_without_padding = ba_alloc());
+    }
+    else {
+        CHECK_NOT_NULL(*data_without_padding = ba_copy_with_alloc(data_with_padding, 0, data_with_padding->len - pad_len));
+    }
 
 cleanup:
 
@@ -94,28 +114,6 @@ int make_iso_7816_4_padding(const ByteArray *data, uint8_t block_len, ByteArray 
 cleanup:
 
     ba_free(padding);
-
-    return ret;
-}
-
-int make_iso_7816_4_unpadding(const ByteArray *data_with_padding, ByteArray **data_without_padding)
-{
-
-    int ret = RET_OK;
-    size_t i = 0;
-
-    CHECK_PARAM(data_with_padding != NULL);
-    CHECK_PARAM(data_without_padding != NULL);
-
-    i = data_with_padding->len - 1;
-
-    while(data_with_padding->buf[i] == 0){
-        --i;
-    }
-
-    CHECK_NOT_NULL(*data_without_padding = ba_copy_with_alloc(data_with_padding, 0, i));
-
-cleanup:
 
     return ret;
 }

@@ -46,6 +46,41 @@ public enum SignAlgo {
     RSA_PKCS_SHA384("1.2.840.113549.1.1.12"),
     RSA_PKCS_SHA512("1.2.840.113549.1.1.13"),
     RSA_PSS("1.2.840.113549.1.1.10"),
+    //  ML-DSA (RFC 9881): the identifier of the signature is that of the key
+    ML_DSA_44("2.16.840.1.101.3.4.3.17"),
+    ML_DSA_65("2.16.840.1.101.3.4.3.18"),
+    ML_DSA_87("2.16.840.1.101.3.4.3.19"),
+    //  SLH-DSA (RFC 9909): the same
+    SLH_DSA_SHA2_128S("2.16.840.1.101.3.4.3.20"),
+    SLH_DSA_SHA2_128F("2.16.840.1.101.3.4.3.21"),
+    SLH_DSA_SHA2_192S("2.16.840.1.101.3.4.3.22"),
+    SLH_DSA_SHA2_192F("2.16.840.1.101.3.4.3.23"),
+    SLH_DSA_SHA2_256S("2.16.840.1.101.3.4.3.24"),
+    SLH_DSA_SHA2_256F("2.16.840.1.101.3.4.3.25"),
+    SLH_DSA_SHAKE_128S("2.16.840.1.101.3.4.3.26"),
+    SLH_DSA_SHAKE_128F("2.16.840.1.101.3.4.3.27"),
+    SLH_DSA_SHAKE_192S("2.16.840.1.101.3.4.3.28"),
+    SLH_DSA_SHAKE_192F("2.16.840.1.101.3.4.3.29"),
+    SLH_DSA_SHAKE_256S("2.16.840.1.101.3.4.3.30"),
+    SLH_DSA_SHAKE_256F("2.16.840.1.101.3.4.3.31"),
+    ECDSA_SHA3_224("2.16.840.1.101.3.4.3.9"),
+    ECDSA_SHA3_256("2.16.840.1.101.3.4.3.10"),
+    ECDSA_SHA3_384("2.16.840.1.101.3.4.3.11"),
+    ECDSA_SHA3_512("2.16.840.1.101.3.4.3.12"),
+    RSA_PKCS_SHA512_224("1.2.840.113549.1.1.15"),
+    RSA_PKCS_SHA512_256("1.2.840.113549.1.1.16"),
+    RSA_PKCS_SHA3_224("2.16.840.1.101.3.4.3.13"),
+    RSA_PKCS_SHA3_256("2.16.840.1.101.3.4.3.14"),
+    RSA_PKCS_SHA3_384("2.16.840.1.101.3.4.3.15"),
+    RSA_PKCS_SHA3_512("2.16.840.1.101.3.4.3.16"),
+    RSA_PKCS_SM3("1.2.156.10197.1.504"),
+    SM2_SM3("1.2.156.10197.1.501"),
+    ED25519("1.3.101.112"),
+    ED448("1.3.101.113"),
+    DSTU9212_128_64("1.2.804.2.1.1.1.1.3.9.1"),
+    DSTU9212_256_128("1.2.804.2.1.1.1.1.3.9.2"),
+    DSTU9212_384_192("1.2.804.2.1.1.1.1.3.9.3"),
+    DSTU9212_512_256("1.2.804.2.1.1.1.1.3.9.4"),
     UNSUPPORTED(null);
 
     private final String oid;
@@ -60,7 +95,7 @@ public enum SignAlgo {
      */
     public String oid() {
         if (oid == null)
-            throw new UapkiException("Непідтримуваний алгоритм підпису");
+            throw new UapkiException(0x100E, "UNSUPPORTED_ALG");
         return oid;
     }
 
@@ -78,6 +113,24 @@ public enum SignAlgo {
                 return a;
         }
         return UNSUPPORTED;
+    }
+
+    /**
+     * @return true для алгоритму, що підписує самі дані, а не їх геш. ML-DSA і ДСТУ 9212: значення, яке займає
+     *         місце гешу (представлення повідомлення), залежить від відкритого ключа підписувача. SLH-DSA і EdDSA:
+     *         такого значення немає, підписуються лише самі дані
+     */
+    public boolean signsMessage() {
+        return this == ML_DSA_44 || this == ML_DSA_65 || this == ML_DSA_87 || isSlhDsa()
+            || this == ED25519 || this == ED448
+            || (compareTo(DSTU9212_128_64) >= 0 && compareTo(DSTU9212_512_256) <= 0);
+    }
+
+    /**
+     * @return true для SLH-DSA (усіх наборів параметрів)
+     */
+    public boolean isSlhDsa() {
+        return compareTo(SLH_DSA_SHA2_128S) >= 0 && compareTo(SLH_DSA_SHAKE_256F) <= 0;
     }
 
     /**

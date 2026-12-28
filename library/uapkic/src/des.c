@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -31,6 +31,7 @@
 #include <memory.h>
 
 #include "des.h"
+#include "self-test-internal.h"
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
 #include "drbg.h"
@@ -39,6 +40,7 @@
 #define DES_BLOCK_LEN 8
 
 typedef enum {
+    NONE = 0,       /* ключ не задано */
     ECB,
     CTR,
     CFB,
@@ -47,12 +49,10 @@ typedef enum {
 } CipherMode;
 
 struct DesCtx_st {
-    uint8_t iv[24];
     uint8_t key[24];
-    uint8_t gamma_des3[24];
-    uint8_t gamma_des[24];
-    size_t offset;
-    uint8_t feed[24];
+    uint8_t gamma[DES_BLOCK_LEN];
+    uint8_t counter[DES_BLOCK_LEN];     /* лише для CTR */
+    size_t offset;                      /* скільки байтів гами вже використано */
     uint32_t enc_key[96];
     uint32_t dec_key[96];
     CipherMode mode;
@@ -1319,13 +1319,13 @@ static const uint64_t des_fp[8][256] = {
 #define RORc(x, y) ( ((((uint32_t)(x)&0xFFFFFFFFUL)>>(uint32_t)((y)&31)) | ((uint32_t)(x)<<(uint32_t)(32-((y)&31)))) & 0xFFFFFFFFUL)
 #define SWAP_BYTE_U32(in, out) out = ((in) >> (uint32_t)24 & 255) ^ (((in) >> (uint32_t)16 & 255) << 8) ^ (((in) >> (uint32_t)8 & 255) << 16) ^ (((in) >> (uint32_t)0 & 255) << 24);
 
-static void des_xor(void *arg1, void *arg2, void *out)
+static void xor_bytes(uint8_t *x, const uint8_t *a, const uint8_t *b, size_t n)
 {
-    uint64_t *a1 = (uint64_t *) arg1;
-    uint64_t *a2 = (uint64_t *) arg2;
-    uint64_t *o = (uint64_t *) out;
+    size_t i;
 
-    o[0] = a1[0] ^ a2[0];
+    for (i = 0; i < n; i++) {
+        x[i] = a[i] ^ b[i];
+    }
 }
 
 static int des_init_base(DesCtx *ctx, const ByteArray *key)
@@ -1336,6 +1336,9 @@ static int des_init_base(DesCtx *ctx, const ByteArray *key)
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(key != NULL);
+
+    ctx->mode = NONE;
+
     key_len = ba_get_len(key);
     CHECK_PARAM(key_len == 8 || key_len == 16 || key_len == 24);
 
@@ -1505,7 +1508,7 @@ static void des_setup(DesCtx *ctx, const uint8_t *key)
     deskey(key + 16, DE1, &ctx->dec_key[0]);
 }
 
-static void des_crypt(uint8_t *block, uint8_t *out, const uint32_t *key)
+static void des_crypt(const uint8_t *block, uint8_t *out, const uint32_t *key)
 {
     uint32_t block32[2];
 
@@ -1514,7 +1517,7 @@ static void des_crypt(uint8_t *block, uint8_t *out, const uint32_t *key)
     uint32_to_uint8(block32, 2, out, 8);
 }
 
-static void des3_crypt(uint8_t *block, uint8_t *out, const uint32_t *keys)
+static void des3_crypt(const uint8_t *block, uint8_t *out, const uint32_t *keys)
 {
     uint32_t block32[2];
 
@@ -1527,550 +1530,216 @@ static void des3_crypt(uint8_t *block, uint8_t *out, const uint32_t *keys)
     uint32_to_uint8(block32, 2, out, 8);
 }
 
-static int des_encrypt_ofb(DesCtx *ctx, uint32_t *key_shedule, const ByteArray *in, ByteArray **dst)
+/* Перетворення блока: des_crypt або des3_crypt. Режими однакові для обох. */
+typedef void (DesBlockFunc)(const uint8_t *in, uint8_t *out, const uint32_t *key);
+
+static int crypt_ecb(DesBlockFunc *crypt_block, const uint32_t *key, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *gamma = ctx->gamma_des;
-    ByteArray *out = NULL;
+    ByteArray *data = NULL;
+    size_t off;
     int ret = RET_OK;
-    size_t data_off = 0;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            ctx->offset++;
-            data_off++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des_crypt(gamma, gamma, key_shedule);
-            ctx->offset = 0;
-        }
+    if (in->len % DES_BLOCK_LEN != 0) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    if (data_off < in_len) {
-        /* Шифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-            des_crypt(gamma, gamma, key_shedule);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            ctx->offset++;
-        }
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+
+    for (off = 0; off < in->len; off += DES_BLOCK_LEN) {
+        crypt_block(&in->buf[off], &data->buf[off], key);
     }
 
-    *dst = out;
+    *out = data;
 
 cleanup:
 
     return ret;
 }
 
-static int des3_encrypt_ofb(DesCtx *ctx, uint32_t *key_shedule, const ByteArray *in, ByteArray **dst)
+static int encrypt_cbc(DesCtx *ctx, DesBlockFunc *crypt_block, const ByteArray *in, ByteArray **out)
 {
-    uint8_t *gamma = ctx->gamma_des3;
-    ByteArray *out = NULL;
+    ByteArray *data = NULL;
+    size_t off;
     int ret = RET_OK;
-    size_t data_off = 0;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            ctx->offset++;
-            data_off++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des3_crypt(gamma, gamma, key_shedule);
-            ctx->offset = 0;
-        }
+    if (in->len % DES_BLOCK_LEN != 0) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
     }
 
-    if (data_off < in_len) {
-        /* Шифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-            des3_crypt(gamma, gamma, key_shedule);
-        }
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
 
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            ctx->offset++;
-        }
+    for (off = 0; off < in->len; off += DES_BLOCK_LEN) {
+        xor_bytes(ctx->gamma, ctx->gamma, &in->buf[off], DES_BLOCK_LEN);
+        crypt_block(ctx->gamma, ctx->gamma, ctx->enc_key);
+        memcpy(&data->buf[off], ctx->gamma, DES_BLOCK_LEN);
     }
 
-    *dst = out;
+    *out = data;
 
 cleanup:
 
     return ret;
 }
 
-static int des_encrypt_ecb(uint32_t *key_shedule, const ByteArray *in, ByteArray **out)
+static int decrypt_cbc(DesCtx *ctx, DesBlockFunc *crypt_block, const uint32_t *key, const ByteArray *in, ByteArray **out)
+{
+    ByteArray *data = NULL;
+    size_t off;
+    int ret = RET_OK;
+
+    if (in->len % DES_BLOCK_LEN != 0) {
+        SET_ERROR(RET_INVALID_DATA_LEN);
+    }
+
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+
+    for (off = 0; off < in->len; off += DES_BLOCK_LEN) {
+        crypt_block(&in->buf[off], &data->buf[off], key);
+        xor_bytes(&data->buf[off], &data->buf[off], ctx->gamma, DES_BLOCK_LEN);
+        memcpy(ctx->gamma, &in->buf[off], DES_BLOCK_LEN);
+    }
+
+    *out = data;
+
+cleanup:
+
+    return ret;
+}
+
+/* Наступний блок гами: CTR - зашифрований лічильник, OFB - зашифрована попередня гама. */
+static void next_gamma(DesCtx *ctx, DesBlockFunc *crypt_block)
 {
     size_t i;
-    int ret = RET_OK;
-    ByteArray *cip = NULL;
 
-    if (in->len % DES_BLOCK_LEN != 0) {
-        SET_ERROR(RET_INVALID_DATA_LEN);
-    }
-
-    CHECK_NOT_NULL(cip = ba_alloc_by_len(in->len));
-
-    for (i = 0; i < in->len; i += DES_BLOCK_LEN) {
-        des_crypt(&in->buf[i], &cip->buf[i], key_shedule);
-    }
-
-    *out = cip;
-
-cleanup:
-
-    return ret;
-}
-
-static __inline int des3_encrypt_ecb(uint32_t *key_shedule, const ByteArray *in, ByteArray **out)
-{
-    size_t i;
-    int ret = RET_OK;
-    ByteArray *cip = NULL;
-
-    if (in->len % DES_BLOCK_LEN != 0) {
-        SET_ERROR(RET_INVALID_DATA_LEN);
-    }
-
-    CHECK_NOT_NULL(cip = ba_alloc_by_len(in->len));
-
-    for (i = 0; i < in->len; i += DES_BLOCK_LEN) {
-        des3_crypt(&in->buf[i], &cip->buf[i], key_shedule);
-    }
-
-    *out = cip;
-
-cleanup:
-
-    return ret;
-}
-
-static int des_encrypt_cbc(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
-{
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    int data_off = 0;
-
-    if (in->len % DES_BLOCK_LEN != 0) {
-        SET_ERROR(RET_INVALID_DATA_LEN);
-    }
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in->len));
-
-    for (; data_off + DES_BLOCK_LEN <= (int)in->len; data_off += DES_BLOCK_LEN) {
-        des_xor(&in->buf[data_off], ctx->gamma_des3, ctx->gamma_des3);
-        des_crypt(ctx->gamma_des3, &out->buf[data_off], ctx->enc_key);
-        memcpy(&ctx->gamma_des3[0], &out->buf[data_off], DES_BLOCK_LEN);
-    }
-
-    *dst = out;
-    out = NULL;
-
-cleanup:
-
-    ba_free(out);
-
-    return ret;
-}
-
-static int des3_encrypt_cbc(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
-{
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    int data_off = 0;
-
-    if (in->len % DES_BLOCK_LEN != 0) {
-        SET_ERROR(RET_INVALID_DATA_LEN);
-    }
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in->len));
-
-    for (; data_off + DES_BLOCK_LEN <= (int)in->len; data_off += DES_BLOCK_LEN) {
-        des_xor(&in->buf[data_off], ctx->gamma_des3, ctx->gamma_des3);
-        des3_crypt(ctx->gamma_des3, &out->buf[data_off], ctx->enc_key);
-        memcpy(&ctx->gamma_des3[0], &out->buf[data_off], DES_BLOCK_LEN);
-    }
-
-    *dst = out;
-    out = NULL;
-
-cleanup:
-
-    ba_free(out);
-
-    return ret;
-}
-
-static int des_encrypt_cfb(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
-{
-    uint8_t *gamma = ctx->gamma_des;
-    uint8_t *feed = ctx->feed;
-    uint8_t *in_buf = in->buf;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-    size_t in_len = in->len;
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off++];
+    if (ctx->mode == CTR) {
+        crypt_block(ctx->counter, ctx->gamma, ctx->enc_key);
+        for (i = DES_BLOCK_LEN; i > 0; i--) {
+            if (++ctx->counter[i - 1] != 0) {
+                break;
+            }
         }
+    } else {
+        crypt_block(ctx->gamma, ctx->gamma, ctx->enc_key);
+    }
+}
 
+/* Режими CTR і OFB. Залишок гами йде на дані наступного виклику. */
+static int crypt_gamma(DesCtx *ctx, DesBlockFunc *crypt_block, const ByteArray *in, ByteArray **out)
+{
+    ByteArray *data = NULL;
+    size_t off, part_len;
+    int ret = RET_OK;
+
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+
+    for (off = 0; off < in->len; off += part_len) {
         if (ctx->offset == DES_BLOCK_LEN) {
-            des_crypt(feed, gamma, ctx->enc_key);
+            next_gamma(ctx, crypt_block);
             ctx->offset = 0;
         }
+        part_len = DES_BLOCK_LEN - ctx->offset;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
+        }
+        xor_bytes(&data->buf[off], &in->buf[off], &ctx->gamma[ctx->offset], part_len);
+        ctx->offset += part_len;
     }
 
-    if (data_off < in_len) {
-        /* Шифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-            memcpy(&feed[0], &out->buf[data_off], DES_BLOCK_LEN);
-
-            des_crypt(feed, gamma, ctx->enc_key);
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off];
-        }
-    }
-
-    *dst = out;
+    *out = data;
 
 cleanup:
 
     return ret;
 }
 
-static int des3_encrypt_cfb(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
+/* Режим CFB: гама - зашифрований попередній блок шифротексту; прочитані байти гами замінюються шифротекстом. */
+static int crypt_cfb(DesCtx *ctx, DesBlockFunc *crypt_block, const ByteArray *in, bool is_encrypt, ByteArray **out)
 {
-    uint8_t *gamma = ctx->gamma_des;
-    uint8_t *feed = ctx->feed;
-    ByteArray *out = NULL;
+    ByteArray *data = NULL;
+    const ByteArray *cipher;
+    size_t off, part_len;
     int ret = RET_OK;
-    size_t data_off = 0;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
+    CHECK_NOT_NULL(data = ba_alloc_by_len(in->len));
+    cipher = is_encrypt ? data : in;
 
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off++];
-        }
-
+    for (off = 0; off < in->len; off += part_len) {
         if (ctx->offset == DES_BLOCK_LEN) {
-            des3_crypt(feed, gamma, ctx->enc_key);
+            crypt_block(ctx->gamma, ctx->gamma, ctx->enc_key);
             ctx->offset = 0;
         }
+        part_len = DES_BLOCK_LEN - ctx->offset;
+        if (part_len > in->len - off) {
+            part_len = in->len - off;
+        }
+        xor_bytes(&data->buf[off], &in->buf[off], &ctx->gamma[ctx->offset], part_len);
+        memcpy(&ctx->gamma[ctx->offset], &cipher->buf[off], part_len);
+        ctx->offset += part_len;
     }
 
-    if (data_off < in_len) {
-        /* Шифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-            memcpy(&feed[0], &out->buf[data_off], DES_BLOCK_LEN);
-
-            des3_crypt(feed, gamma, ctx->enc_key);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            feed[ctx->offset++] = out->buf[data_off];
-        }
-    }
-
-    *dst = out;
+    *out = data;
 
 cleanup:
 
     return ret;
 }
 
-static int des_decrypt_cfb(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
+static int encrypt(DesCtx *ctx, DesBlockFunc *crypt_block, const ByteArray *in, ByteArray **out)
 {
     int ret = RET_OK;
-    uint8_t *gamma = ctx->gamma_des;
-    uint8_t *feed = ctx->feed;
-    size_t data_off = 0;
-    ByteArray *out = NULL;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
+    CHECK_PARAM(ctx != NULL);
+    CHECK_PARAM(in != NULL);
+    CHECK_PARAM(out != NULL);
 
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            feed[ctx->offset] = in_buf[data_off];
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-            data_off++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des_crypt(feed, gamma, ctx->enc_key);
-            ctx->offset = 0;
-        }
+    switch (ctx->mode) {
+    case ECB:
+        DO(crypt_ecb(crypt_block, ctx->enc_key, in, out));
+        break;
+    case CBC:
+        DO(encrypt_cbc(ctx, crypt_block, in, out));
+        break;
+    case CFB:
+        DO(crypt_cfb(ctx, crypt_block, in, true, out));
+        break;
+    case CTR:
+    case OFB:
+        DO(crypt_gamma(ctx, crypt_block, in, out));
+        break;
+    default:
+        SET_ERROR(RET_INVALID_CTX_MODE);
     }
-
-    if (data_off < in_len) {
-        /* Розшифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            memcpy(&feed[0], &in_buf[data_off], DES_BLOCK_LEN);
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-
-            des_crypt(feed, gamma, ctx->enc_key);
-        }
-
-
-        /* Розшифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            feed[ctx->offset] = in_buf[data_off];
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
 
 cleanup:
 
     return ret;
 }
 
-static int des3_decrypt_cfb(DesCtx *ctx, const ByteArray *in, ByteArray **dst)
+/* key - ключі розшифрування блока для crypt_block */
+static int decrypt(DesCtx *ctx, DesBlockFunc *crypt_block, const uint32_t *key, const ByteArray *in, ByteArray **out)
 {
     int ret = RET_OK;
-    uint8_t *gamma = ctx->gamma_des;
-    uint8_t *feed = ctx->feed;
-    size_t data_off = 0;
-    ByteArray *out = NULL;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
 
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
+    CHECK_PARAM(in != NULL);
+    CHECK_PARAM(out != NULL);
 
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            feed[ctx->offset] = in_buf[data_off];
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-            data_off++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des3_crypt(feed, gamma, ctx->enc_key);
-            ctx->offset = 0;
-        }
+    switch (ctx->mode) {
+    case ECB:
+        DO(crypt_ecb(crypt_block, key, in, out));
+        break;
+    case CBC:
+        DO(decrypt_cbc(ctx, crypt_block, key, in, out));
+        break;
+    case CFB:
+        DO(crypt_cfb(ctx, crypt_block, in, false, out));
+        break;
+    case CTR:
+    case OFB:
+        DO(crypt_gamma(ctx, crypt_block, in, out));
+        break;
+    default:
+        SET_ERROR(RET_INVALID_CTX_MODE);
     }
-
-    if (data_off < in_len) {
-        /* Розшифрування блоками по DES_BLOCK_LEN байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            memcpy(&feed[0], &in_buf[data_off], DES_BLOCK_LEN);
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-
-            des3_crypt(feed, gamma, ctx->enc_key);
-        }
-
-        /* Розшифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            feed[ctx->offset] = in_buf[data_off];
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
-
-cleanup:
-
-    return ret;
-}
-
-static int des_decrypt_cbc(DesCtx *ctx, const ByteArray *in, ByteArray **out)
-{
-    size_t i = 0;
-    uint8_t prev[8];
-    int ret = RET_OK;
-    ByteArray *pt = NULL;
-
-    CHECK_NOT_NULL(pt = ba_copy_with_alloc(in, 0, 0));
-    uint8_t *in_buf = pt->buf;
-    size_t in_len = pt->len;
-
-    memcpy(&ctx->gamma_des3[0], in_buf, DES_BLOCK_LEN);
-    des_crypt(&in_buf[i], &in_buf[i], &ctx->dec_key[64]);
-    des_xor(&in_buf[i], ctx->iv, &in_buf[i]);
-
-    for (i = DES_BLOCK_LEN; i < in_len; i += DES_BLOCK_LEN) {
-        memcpy(prev, &in_buf[i], DES_BLOCK_LEN);
-        des_crypt(&in_buf[i], &in_buf[i], &ctx->dec_key[64]);
-        des_xor(&in_buf[i], ctx->gamma_des3, &in_buf[i]);
-        memcpy(&ctx->gamma_des3[0], prev, DES_BLOCK_LEN);
-    }
-
-    *out = pt;
-
-cleanup:
-
-    return ret;
-}
-
-static int des3_decrypt_cbc(DesCtx *ctx, const ByteArray *in, ByteArray **out)
-{
-    size_t i = 0;
-    uint8_t prev[8];
-    int ret = RET_OK;
-    ByteArray *pt = NULL;
-
-    CHECK_NOT_NULL(pt = ba_copy_with_alloc(in, 0, 0));
-    uint8_t *in_buf = pt->buf;
-    size_t in_len = pt->len;
-
-    memcpy(&ctx->gamma_des3[0], in_buf, DES_BLOCK_LEN);
-    des3_crypt(&in_buf[i], &in_buf[i], ctx->dec_key);
-    des_xor(&in_buf[i], ctx->iv, &in_buf[i]);
-
-    for (i = 8; i < in_len; i += DES_BLOCK_LEN) {
-        memcpy(prev, &in_buf[i], DES_BLOCK_LEN);
-        des3_crypt(&in_buf[i], &in_buf[i], ctx->dec_key);
-        des_xor(&in_buf[i], ctx->gamma_des3, &in_buf[i]);
-        memcpy(&ctx->gamma_des3[0], prev, DES_BLOCK_LEN);
-    }
-
-    *out = pt;
-
-cleanup:
-
-    return ret;
-}
-
-static void gamma_gen(uint8_t *gamma, size_t size)
-{
-    size--;
-    do {
-        gamma[size]++;
-    } while (gamma[size--] == 0);
-}
-
-static int des_encrypt_ctr(DesCtx *ctx, uint32_t *key_shedule, const ByteArray *in, ByteArray **dst)
-{
-    uint8_t *gamma = ctx->gamma_des3;
-    uint8_t *feed = ctx->feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            data_off++;
-            ctx->offset++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des3_crypt(feed, gamma, key_shedule);
-            gamma_gen(feed, DES_BLOCK_LEN);
-            ctx->offset = 0;
-        }
-    }
-
-    if (data_off < in_len) {
-        /* Шифрування блоками по 8 байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-
-            des3_crypt(feed, gamma, key_shedule);
-            gamma_gen(feed, DES_BLOCK_LEN);
-        }
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
-
-cleanup:
-
-    return ret;
-}
-
-static int des3_encrypt_ctr(DesCtx *ctx, uint32_t *key_shedule, const ByteArray *in, ByteArray **dst)
-{
-    uint8_t *gamma = ctx->gamma_des3;
-    uint8_t *feed = ctx->feed;
-    ByteArray *out = NULL;
-    int ret = RET_OK;
-    size_t data_off = 0;
-    uint8_t *in_buf = in->buf;
-    size_t in_len = in->len;
-
-    CHECK_NOT_NULL(out = ba_alloc_by_len(in_len));
-
-    /* Використання залишку гами. */
-    if (ctx->offset != 0) {
-        while (ctx->offset < DES_BLOCK_LEN && data_off < in_len) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset];
-            data_off++;
-            ctx->offset++;
-        }
-
-        if (ctx->offset == DES_BLOCK_LEN) {
-            des3_crypt(feed, gamma, key_shedule);
-            gamma_gen(feed, DES_BLOCK_LEN);
-            ctx->offset = 0;
-        }
-    }
-
-    if (data_off < in_len) {
-        /* Шифрування блоками по 8 байт. */
-        for (; data_off + DES_BLOCK_LEN <= in_len; data_off += DES_BLOCK_LEN) {
-            des_xor(&in_buf[data_off], gamma, &out->buf[data_off]);
-
-            des3_crypt(feed, gamma, key_shedule);
-            gamma_gen(feed, DES_BLOCK_LEN);
-        }
-
-        /* Шифрування останнього неповного блока. */
-        for (; data_off < in_len; data_off++) {
-            out->buf[data_off] = in_buf[data_off] ^ gamma[ctx->offset++];
-        }
-    }
-
-    *dst = out;
 
 cleanup:
 
@@ -2090,195 +1759,62 @@ cleanup:
     return ret;
 }
 
-int des_init_cbc(DesCtx *ctx, const ByteArray *key, const ByteArray *iv)
+static int des_init_with_iv(DesCtx *ctx, const ByteArray *key, const ByteArray *iv, CipherMode mode)
 {
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(key != NULL);
     CHECK_PARAM(iv != NULL);
     CHECK_PARAM(iv->len == DES_BLOCK_LEN);
-    CHECK_PARAM(key->len == DES_BLOCK_LEN || key->len == (DES_BLOCK_LEN << 1) || key->len == (DES_BLOCK_LEN * 3));
 
     DO(des_init_base(ctx, key));
-    DO(ba_to_uint8(iv, ctx->iv, ba_get_len(iv)));
     des_setup(ctx, ctx->key);
-    ctx->mode = CBC;
-    memcpy(&ctx->gamma_des[0], ctx->iv, ba_get_len(iv));
-    memcpy(&ctx->gamma_des3[0], ctx->iv, ba_get_len(iv));
+    memcpy(ctx->gamma, iv->buf, DES_BLOCK_LEN);
+    memcpy(ctx->counter, iv->buf, DES_BLOCK_LEN);
+    ctx->offset = DES_BLOCK_LEN;
+    ctx->mode = mode;
 
 cleanup:
 
     return ret;
+}
+
+int des_init_cbc(DesCtx *ctx, const ByteArray *key, const ByteArray *iv)
+{
+    return des_init_with_iv(ctx, key, iv, CBC);
 }
 
 int des_init_ofb(DesCtx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(key != NULL);
-    CHECK_PARAM(iv != NULL);
-
-    DO(des_init_base(ctx, key));
-    DO(ba_to_uint8(iv, ctx->iv, ba_get_len(iv)));
-    des_setup(ctx, ctx->key);
-    ctx->mode = OFB;
-    memcpy(&ctx->gamma_des[0], &ctx->iv[0], DES_BLOCK_LEN);
-    memcpy(&ctx->gamma_des3[0], &ctx->iv[0], DES_BLOCK_LEN);
-
-    DO(ba_to_uint8(iv, ctx->feed, DES_BLOCK_LEN));
-    ctx->offset = DES_BLOCK_LEN;
-
-cleanup:
-
-    return ret;
+    return des_init_with_iv(ctx, key, iv, OFB);
 }
 
 int des_init_ctr(DesCtx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(key != NULL);
-    CHECK_PARAM(iv != NULL);
-
-    DO(des_init_base(ctx, key));
-    DO(ba_to_uint8(iv, ctx->iv, ba_get_len(iv)));
-    des_setup(ctx, ctx->key);
-
-    ctx->mode = CTR;
-    memcpy(&ctx->gamma_des[0], &ctx->iv[0], DES_BLOCK_LEN);
-    memcpy(&ctx->gamma_des3[0], &ctx->iv[0], DES_BLOCK_LEN);
-
-    DO(ba_to_uint8(iv, ctx->feed, DES_BLOCK_LEN));
-    ctx->offset = DES_BLOCK_LEN;
-
-cleanup:
-
-    return ret;
+    return des_init_with_iv(ctx, key, iv, CTR);
 }
 
 int des_init_cfb(DesCtx *ctx, const ByteArray *key, const ByteArray *iv)
 {
-    int ret = RET_OK;
-    size_t iv_len;
-
-    CHECK_PARAM(ctx != NULL);
-    CHECK_PARAM(key != NULL);
-    CHECK_PARAM(iv != NULL);
-
-    iv_len = ba_get_len(iv);
-    DO(des_init_base(ctx, key));
-    DO(ba_to_uint8(iv, ctx->iv, iv_len));
-    des_setup(ctx, ctx->key);
-
-    ctx->mode = CFB;
-    memcpy(&ctx->gamma_des[0], ctx->iv, iv_len);
-    memcpy(&ctx->gamma_des3[0], ctx->iv, iv_len);
-
-    DO(ba_to_uint8(iv, ctx->feed, DES_BLOCK_LEN));
-    ctx->offset = DES_BLOCK_LEN;
-
-cleanup:
-
-    return ret;
+    return des_init_with_iv(ctx, key, iv, CFB);
 }
 
 int des3_encrypt(DesCtx *ctx, const ByteArray *in, ByteArray **out)
 {
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx);
-    CHECK_PARAM(in);
-    CHECK_PARAM(out);
-
-    switch (ctx->mode) {
-    case ECB:
-        DO(des3_encrypt_ecb(ctx->enc_key, in, out));
-        break;
-    case CTR:
-        DO(des3_encrypt_ctr(ctx, ctx->enc_key, in, out));
-        break;
-    case CFB:
-        DO(des3_encrypt_cfb(ctx, in, out));
-        break;
-    case CBC:
-        DO(des3_encrypt_cbc(ctx, in, out));
-        break;
-    case OFB:
-        DO(des3_encrypt_ofb(ctx, ctx->enc_key, in, out));
-        break;
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-    }
-
-cleanup:
-
-    return ret;
+    return encrypt(ctx, des3_crypt, in, out);
 }
 
 int des_encrypt(DesCtx *ctx, const ByteArray *in, ByteArray **out)
 {
-    int ret = RET_OK;
-
-    CHECK_PARAM(ctx);
-    CHECK_PARAM(in);
-    CHECK_PARAM(out);
-
-    switch (ctx->mode) {
-    case ECB:
-        DO(des_encrypt_ecb(ctx->enc_key, in, out));
-        break;
-    case CTR:
-        DO(des_encrypt_ctr(ctx, ctx->enc_key, in, out));
-        break;
-    case CFB:
-        DO(des_encrypt_cfb(ctx, in, out));
-        break;
-    case CBC:
-        DO(des_encrypt_cbc(ctx, in, out));
-        break;
-    case OFB:
-        DO(des_encrypt_ofb(ctx, ctx->enc_key, in, out));
-        break;
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-    }
-
-cleanup:
-
-    return ret;
+    return encrypt(ctx, des_crypt, in, out);
 }
 
 int des_decrypt(DesCtx *ctx, const ByteArray *in, ByteArray **out)
 {
     int ret = RET_OK;
 
-    CHECK_PARAM(ctx);
-    CHECK_PARAM(in);
-    CHECK_PARAM(out);
-
-    switch (ctx->mode) {
-    case ECB:
-        DO(des_encrypt_ecb(&ctx->dec_key[64], in, out));
-        break;
-    case CTR:
-        DO(des_encrypt_ctr(ctx, ctx->enc_key, in, out));
-        break;
-    case CFB:
-        DO(des_decrypt_cfb(ctx, in, out));
-        break;
-    case CBC:
-        DO(des_decrypt_cbc(ctx, in, out));
-        break;
-    case OFB:
-        DO(des_encrypt_ofb(ctx, ctx->enc_key, in, out));
-        break;
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-        break;
-    }
+    CHECK_PARAM(ctx != NULL);
+    DO(decrypt(ctx, des_crypt, &ctx->dec_key[64], in, out));
 
 cleanup:
 
@@ -2289,30 +1825,8 @@ int des3_decrypt(DesCtx *ctx, const ByteArray *in, ByteArray **out)
 {
     int ret = RET_OK;
 
-    CHECK_PARAM(ctx);
-    CHECK_PARAM(in);
-    CHECK_PARAM(out);
-
-    switch (ctx->mode) {
-    case ECB:
-        DO(des3_encrypt_ecb(ctx->dec_key, in, out));
-        break;
-    case CTR:
-        DO(des3_encrypt_ctr(ctx, ctx->enc_key, in, out));
-        break;
-    case CFB:
-        DO(des3_decrypt_cfb(ctx, in, out));
-        break;
-    case CBC:
-        DO(des3_decrypt_cbc(ctx, in, out));
-        break;
-    case OFB:
-        DO(des3_encrypt_ofb(ctx, ctx->enc_key, in, out));
-        break;
-    default:
-        SET_ERROR(RET_INVALID_CTX_MODE);
-        break;
-    }
+    CHECK_PARAM(ctx != NULL);
+    DO(decrypt(ctx, des3_crypt, ctx->dec_key, in, out));
 
 cleanup:
 
@@ -2321,6 +1835,10 @@ cleanup:
 
 DesCtx *des_alloc(void)
 {
+    if (self_test_require(SELF_TEST_ID_DES3) != RET_OK) {
+        return NULL;
+    }
+
     DesCtx *ctx = NULL;
     int ret = RET_OK;
 
@@ -2358,204 +1876,4 @@ void des_free(DesCtx *ctx)
     }
 }
 
-// https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/des/tdesmmt.zip
-static int des3_ecb_self_test(void)
-{
-    int ret = RET_OK;
-    DesCtx* ctx = NULL;
-    ByteArray* data = ba_alloc_from_hex("4656ed81a8bc58a9");
-    ByteArray* key = ba_alloc_from_hex("e97c8313ba265d43254cbf9e8f7c2aa8a754d65e8ae997e3");
-    ByteArray* exp = ba_alloc_from_hex("426a0ac26586bf6c");
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = des_alloc());
-    DO(des_init_ecb(ctx, key));
-    DO(des3_encrypt(ctx, data, &act));
-
-    if (ba_cmp(exp, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ba_free(act);
-    act = NULL;
-
-    DO(des3_decrypt(ctx, exp, &act));
-
-    if (ba_cmp(data, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    des_free(ctx);
-    return ret;
-}
-
-static int des3_cbc_self_test(void)
-{
-    int ret = RET_OK;
-    DesCtx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("6d0d67da68ab166d1f43c7204c4c2aa4c81a528515f1dff2");
-    ByteArray* iv = ba_alloc_from_hex("68e63a07b22e33eb");
-    ByteArray* data = ba_alloc_from_hex("4346c4e81380626fa0b2776d30a4fc05");
-    ByteArray* exp = ba_alloc_from_hex("5274be183f5dfb6b018f22b322f0392d");
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = des_alloc());
-    DO(des_init_cbc(ctx, key, iv));
-    DO(des3_encrypt(ctx, data, &act));
-
-    if (ba_cmp(exp, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ba_free(act);
-    act = NULL;
-
-    DO(des_init_cbc(ctx, key, iv));
-    DO(des3_decrypt(ctx, exp, &act));
-
-    if (ba_cmp(data, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    des_free(ctx);
-    return ret;
-}
-
-static int des3_ofb_self_test(void)
-{
-    int ret = RET_OK;
-    DesCtx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("8386c464efbff1a71ca84cbfbf760e322a078a2f6d1ff231");
-    ByteArray* iv = ba_alloc_from_hex("15edcde1bd53c4c5");
-    ByteArray* data = ba_alloc_from_hex("327da40b70e356868d22151c96e7658e");
-    ByteArray* exp = ba_alloc_from_hex("da190d06db6269efa06ae72a79b986b1");
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = des_alloc());
-    DO(des_init_ofb(ctx, key, iv));
-    DO(des3_encrypt(ctx, data, &act));
-
-    if (ba_cmp(exp, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ba_free(act);
-    act = NULL;
-
-    DO(des_init_ofb(ctx, key, iv));
-    DO(des3_decrypt(ctx, exp, &act));
-
-    if (ba_cmp(data, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    des_free(ctx);
-    return ret;
-}
-
-static int des3_cfb_self_test(void)
-{
-    int ret = RET_OK;
-    DesCtx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("02f1b56451c8207fce70928f1fcde0b36dcda858efe9b06b");
-    ByteArray* iv = ba_alloc_from_hex("ee346153c09dc873");
-    ByteArray* data = ba_alloc_from_hex("a72f0d3fb8d4d8f784ce120f2b4b8538");
-    ByteArray* exp = ba_alloc_from_hex("3b6b32365dace6c99b7674fbbea17a9b");
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = des_alloc());
-    DO(des_init_cfb(ctx, key, iv));
-    DO(des3_encrypt(ctx, data, &act));
-
-    if (ba_cmp(exp, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ba_free(act);
-    act = NULL;
-
-    DO(des_init_cfb(ctx, key, iv));
-    DO(des3_decrypt(ctx, exp, &act));
-
-    if (ba_cmp(data, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    des_free(ctx);
-    return ret;
-}
-
-static int des3_ctr_self_test(void)
-{
-    int ret = RET_OK;
-    DesCtx* ctx = NULL;
-    ByteArray* key = ba_alloc_from_hex("02f1b56451c8207fce70928f1fcde0b36dcda858efe9b06b");
-    ByteArray* iv = ba_alloc_from_hex("ee346153c09dc873");
-    ByteArray* data = ba_alloc_from_hex("a72f0d3fb8d4d8f784ce120f2b4b8538");
-    ByteArray* exp = ba_alloc_from_hex("3b6b32365dace6c9ca5098af3b98104e");
-    ByteArray* act = NULL;
-
-    CHECK_NOT_NULL(ctx = des_alloc());
-    DO(des_init_ctr(ctx, key, iv));
-    DO(des3_encrypt(ctx, data, &act));
-
-    if (ba_cmp(exp, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-    ba_free(act);
-    act = NULL;
-
-    DO(des_init_ctr(ctx, key, iv));
-    DO(des3_decrypt(ctx, exp, &act));
-
-    if (ba_cmp(data, act) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    ba_free(key);
-    ba_free(iv);
-    ba_free(data);
-    ba_free(exp);
-    ba_free(act);
-    des_free(ctx);
-    return ret;
-}
-
-int des3_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(des3_ecb_self_test());
-    DO(des3_cbc_self_test());
-    DO(des3_ofb_self_test());
-    DO(des3_cfb_self_test());
-    DO(des3_ctr_self_test());
-
-cleanup:
-    return ret;
-}
+#include "self-test/des.inc"

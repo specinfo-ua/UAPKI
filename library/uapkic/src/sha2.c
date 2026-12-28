@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -31,7 +31,8 @@
 #include <string.h>
 #include <stddef.h>
 
-#include "sha2.h"
+#include "sha2-internal.h"
+#include "self-test-internal.h"
 #include "byte-utils-internal.h"
 #include "byte-array-internal.h"
 #include "macros-internal.h"
@@ -41,41 +42,8 @@
 #define SHA384_DIGEST_SIZE (384 >> 3)
 #define SHA512_DIGEST_SIZE (512 >> 3)
 
-#define SHA256_BLOCK_SIZE  (512 >> 3)
-#define SHA512_BLOCK_SIZE  (1024 >> 3)
 #define SHA384_BLOCK_SIZE  SHA512_BLOCK_SIZE
 #define SHA224_BLOCK_SIZE  SHA256_BLOCK_SIZE
-
-struct Sha256Ctx_st {
-    uint64_t tot_len;
-    size_t len;
-    uint8_t block[SHA256_BLOCK_SIZE << 1];
-    uint32_t h[8];
-};
-
-struct Sha512Ctx_st {
-    uint64_t tot_len[2];
-    size_t len;
-    uint8_t block[SHA512_BLOCK_SIZE << 1];
-    uint64_t h[8];
-};
-
-typedef struct Sha256Ctx_st Sha224Ctx;
-typedef struct Sha256Ctx_st Sha256Ctx;
-typedef struct Sha512Ctx_st Sha384Ctx;
-typedef struct Sha512Ctx_st Sha512Ctx;
-
-struct Sha2Ctx_st {
-    Sha2Variant variant;
-    uint8_t k_opad[SHA512_BLOCK_SIZE];
-
-    union {
-        Sha224Ctx ctx224;
-        Sha256Ctx ctx256;
-        Sha384Ctx ctx384;
-        Sha512Ctx ctx512;
-    } type;
-};
 
 #define BASE_INIT(ctx, h0)          \
         ctx->h[0] = h0[0];          \
@@ -537,17 +505,14 @@ static void sha224_update(Sha224Ctx *ctx, const ByteArray *data_ba)
     ctx->len = rem_len;
 }
 
-static int sha224_final(Sha2Ctx *ctx, ByteArray **hash_code)
+static void sha224_final(Sha2Ctx *ctx, uint8_t *digest)
 {
     Sha224Ctx *ctx224;
-    uint8_t digest[28];
     size_t block_nb;
     size_t pm_len;
-    int ret = RET_OK;
 
     ctx224 = &ctx->type.ctx224;
 
-    memset(digest, 0, 28);
     block_nb = (size_t)1 + ((SHA224_BLOCK_SIZE - 9) < (ctx224->len % SHA224_BLOCK_SIZE));
     pm_len = block_nb << 6;
     memset(&ctx224->block[ctx224->len], 0, pm_len - ctx224->len);
@@ -563,12 +528,7 @@ static int sha224_final(Sha2Ctx *ctx, ByteArray **hash_code)
     UNPACK32(ctx224->h[5], &digest[20]);
     UNPACK32(ctx224->h[6], &digest[24]);
 
-    CHECK_NOT_NULL(*hash_code = ba_alloc_from_uint8(digest, 28));
     sha224_init(ctx);
-
-cleanup:
-
-    return ret;
 }
 
 static void sha256_update(Sha256Ctx *ctx, const ByteArray *msg_ba)
@@ -581,6 +541,9 @@ static void sha256_update(Sha256Ctx *ctx, const ByteArray *msg_ba)
 
     msg = msg_ba->buf;
     msg_len = msg_ba->len;
+    if (msg_len == 0) {
+        return;
+    }
 
     tmp_len = SHA256_BLOCK_SIZE - ctx->len;
     rem_len = msg_len < tmp_len ? msg_len : tmp_len;
@@ -603,17 +566,13 @@ static void sha256_update(Sha256Ctx *ctx, const ByteArray *msg_ba)
     ctx->len = rem_len;
 }
 
-static int sha256_final(Sha2Ctx *ctx, ByteArray **hash_code)
+static void sha256_final(Sha2Ctx *ctx, uint8_t *digest)
 {
-    int ret = RET_OK;
     Sha256Ctx *ctx256;
-    uint8_t digest[32];
     size_t block_nb;
     size_t pm_len;
 
     ctx256 = &ctx->type.ctx256;
-
-    memset(digest, 0, 32);
 
     block_nb = (size_t)1 + ((SHA256_BLOCK_SIZE - 9) < (ctx256->len % SHA256_BLOCK_SIZE));
 
@@ -634,12 +593,7 @@ static int sha256_final(Sha2Ctx *ctx, ByteArray **hash_code)
     UNPACK32(ctx256->h[6], &digest[24]);
     UNPACK32(ctx256->h[7], &digest[28]);
 
-    CHECK_NOT_NULL(*hash_code = ba_alloc_from_uint8(digest, SHA256_DIGEST_SIZE));
     sha256_init(ctx);
-
-cleanup:
-
-    return ret;
 }
 
 static void sha384_update(Sha384Ctx *ctx, const ByteArray *msg_ba)
@@ -652,6 +606,9 @@ static void sha384_update(Sha384Ctx *ctx, const ByteArray *msg_ba)
 
     msg = msg_ba->buf;
     msg_len = msg_ba->len;
+    if (msg_len == 0) {
+        return;
+    }
 
     tmp_len = SHA384_BLOCK_SIZE - ctx->len;
     rem_len = msg_len < tmp_len ? msg_len : tmp_len;
@@ -677,17 +634,14 @@ static void sha384_update(Sha384Ctx *ctx, const ByteArray *msg_ba)
     ctx->len = rem_len;
 }
 
-static int sha384_final(Sha2Ctx *ctx, ByteArray **hash_code)
+static void sha384_final(Sha2Ctx *ctx, uint8_t *digest)
 {
-    int ret = RET_OK;
     Sha384Ctx *ctx384;
-    uint8_t digest[48];
     size_t block_nb;
     size_t pm_len;
 
     ctx384 = &ctx->type.ctx384;
 
-    memset(digest, 0, 48);
     block_nb = (size_t)1 + ((SHA384_BLOCK_SIZE - 17) < (ctx384->len % SHA384_BLOCK_SIZE));
     pm_len = block_nb << 7;
     memset(ctx384->block + ctx384->len, 0, pm_len - ctx384->len);
@@ -703,12 +657,7 @@ static int sha384_final(Sha2Ctx *ctx, ByteArray **hash_code)
     UNPACK64(ctx384->h[4], &digest[32]);
     UNPACK64(ctx384->h[5], &digest[40]);
 
-    CHECK_NOT_NULL(*hash_code = ba_alloc_from_uint8(digest, SHA384_DIGEST_SIZE));
     sha384_init(ctx);
-
-cleanup:
-
-    return ret;
 }
 
 static void sha512_update(Sha512Ctx *ctx, const ByteArray *msg_ba)
@@ -721,6 +670,9 @@ static void sha512_update(Sha512Ctx *ctx, const ByteArray *msg_ba)
 
     msg = msg_ba->buf;
     msg_len = msg_ba->len;
+    if (msg_len == 0) {
+        return;
+    }
 
     tmp_len = SHA512_BLOCK_SIZE - ctx->len;
     rem_len = msg_len < tmp_len ? msg_len : tmp_len;
@@ -747,17 +699,14 @@ static void sha512_update(Sha512Ctx *ctx, const ByteArray *msg_ba)
     ctx->len = rem_len;
 }
 
-static int sha512_final(Sha2Ctx *ctx, ByteArray **hash_code)
+static void sha512_final(Sha2Ctx *ctx, uint8_t *digest)
 {
-    int ret = RET_OK;
     Sha512Ctx *ctx512;
-    uint8_t digest[64];
     size_t block_nb;
     size_t pm_len;
 
     ctx512 = &ctx->type.ctx512;
 
-    memset(digest, 0, 64);
     block_nb = (size_t)1 + ((SHA512_BLOCK_SIZE - 17) < (ctx512->len % SHA512_BLOCK_SIZE));
     pm_len = block_nb << 7;
     memset(ctx512->block + ctx512->len, 0, pm_len - ctx512->len);
@@ -775,20 +724,29 @@ static int sha512_final(Sha2Ctx *ctx, ByteArray **hash_code)
     UNPACK64(ctx512->h[6], &digest[48]);
     UNPACK64(ctx512->h[7], &digest[56]);
 
-    CHECK_NOT_NULL(*hash_code = ba_alloc_from_uint8(digest, SHA512_DIGEST_SIZE));
     sha512_init(ctx);
-
-cleanup:
-
-    return ret;
 }
 
-Sha2Ctx *sha2_alloc(Sha2Variant variant)
+/* SHA-512/224 і SHA-512/256 (FIPS 180-4, 5.3.6): SHA-512 з іншим початковим значенням і скороченим результатом */
+static void sha512t_init(Sha2Ctx *ctx, Sha2Variant variant)
+{
+    static const uint64_t h0_224[8] = {
+        0x8C3D37C819544DA2ULL, 0x73E1996689DCD4D6ULL, 0x1DFAB7AE32FF9C82ULL, 0x679DD514582F9FCFULL,
+        0x0F6D2B697BD44DA8ULL, 0x77E36F7304C48942ULL, 0x3F9D85A86A1D36C8ULL, 0x1112E6AD91D692A1ULL };
+    static const uint64_t h0_256[8] = {
+        0x22312194FC2BF72CULL, 0x9F555FA3C84C64C2ULL, 0x2393B86B6F53B151ULL, 0x963877195940EABDULL,
+        0x96283EE2A88EFFE3ULL, 0xBE5E1E2553863992ULL, 0x2B0199FC2C85B8AAULL, 0x0EB72DDC81C52CA2ULL };
+
+    sha512_init(ctx);
+    memcpy(ctx->type.ctx512.h, (variant == SHA2_VARIANT_512_224) ? h0_224 : h0_256, sizeof(h0_224));
+    ctx->variant = variant;
+}
+
+int sha2_init(Sha2Ctx *ctx, Sha2Variant variant)
 {
     int ret = RET_OK;
-    Sha2Ctx *ctx = NULL;
 
-    CALLOC_CHECKED(ctx, sizeof(Sha2Ctx));
+    memset(ctx, 0, sizeof(Sha2Ctx));
 
     switch (variant) {
     case SHA2_VARIANT_224:
@@ -803,9 +761,27 @@ Sha2Ctx *sha2_alloc(Sha2Variant variant)
     case SHA2_VARIANT_512:
         sha512_init(ctx);
         break;
+    case SHA2_VARIANT_512_224:
+    case SHA2_VARIANT_512_256:
+        sha512t_init(ctx, variant);
+        break;
     default:
         SET_ERROR(RET_INVALID_PARAM);
     }
+
+cleanup:
+
+    return ret;
+}
+
+Sha2Ctx *sha2_alloc(Sha2Variant variant)
+{
+    int ret = RET_OK;
+    Sha2Ctx *ctx = NULL;
+
+    DO(self_test_require(SELF_TEST_ID_SHA2));
+    CALLOC_CHECKED(ctx, sizeof(Sha2Ctx));
+    DO(sha2_init(ctx, variant));
 
 cleanup:
 
@@ -849,6 +825,8 @@ int sha2_update(Sha2Ctx *ctx, const ByteArray *data)
         sha384_update(&ctx->type.ctx384, data);
         break;
     case SHA2_VARIANT_512:
+    case SHA2_VARIANT_512_224:
+    case SHA2_VARIANT_512_256:
         sha512_update(&ctx->type.ctx512, data);
         break;
     default:
@@ -860,29 +838,65 @@ cleanup:
     return ret;
 }
 
+/* Розмір гешу, 0 - невідомий варіант */
+static size_t digest_size(Sha2Variant variant)
+{
+    switch (variant) {
+    case SHA2_VARIANT_224:
+    case SHA2_VARIANT_512_224:
+        return SHA224_DIGEST_SIZE;
+    case SHA2_VARIANT_256:
+    case SHA2_VARIANT_512_256:
+        return SHA256_DIGEST_SIZE;
+    case SHA2_VARIANT_384:
+        return SHA384_DIGEST_SIZE;
+    case SHA2_VARIANT_512:
+        return SHA512_DIGEST_SIZE;
+    default:
+        return 0;
+    }
+}
+
+void sha2_final_to(Sha2Ctx *ctx, uint8_t *digest)
+{
+    switch (ctx->variant) {
+    case SHA2_VARIANT_224:
+        sha224_final(ctx, digest);
+        break;
+    case SHA2_VARIANT_256:
+        sha256_final(ctx, digest);
+        break;
+    case SHA2_VARIANT_384:
+        sha384_final(ctx, digest);
+        break;
+    case SHA2_VARIANT_512:
+        sha512_final(ctx, digest);
+        break;
+    case SHA2_VARIANT_512_224:
+    case SHA2_VARIANT_512_256: {
+        const Sha2Variant variant = ctx->variant;
+        uint8_t full[SHA512_DIGEST_SIZE];
+
+        sha512_final(ctx, full);
+        memcpy(digest, full, digest_size(variant));
+        sha512t_init(ctx, variant);
+        break;
+    }
+    }
+}
+
 int sha2_final(Sha2Ctx* ctx, ByteArray** out)
 {
     int ret = RET_OK;
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(out != NULL);
-
-    switch (ctx->variant) {
-    case SHA2_VARIANT_224:
-        DO(sha224_final(ctx, out));
-        break;
-    case SHA2_VARIANT_256:
-        DO(sha256_final(ctx, out));
-        break;
-    case SHA2_VARIANT_384:
-        DO(sha384_final(ctx, out));
-        break;
-    case SHA2_VARIANT_512:
-        DO(sha512_final(ctx, out));
-        break;
-    default:
+    if (digest_size(ctx->variant) == 0) {
         SET_ERROR(RET_INVALID_CTX_MODE);
     }
+
+    CHECK_NOT_NULL(*out = ba_alloc_by_len(digest_size(ctx->variant)));
+    sha2_final_to(ctx, (*out)->buf);
 
 cleanup:
 
@@ -900,6 +914,8 @@ size_t sha2_get_block_size(const Sha2Ctx* ctx)
         case SHA2_VARIANT_384:
             return SHA384_BLOCK_SIZE;
         case SHA2_VARIANT_512:
+        case SHA2_VARIANT_512_224:
+        case SHA2_VARIANT_512_256:
             return SHA512_BLOCK_SIZE;
         default:
             return 0;
@@ -916,189 +932,4 @@ void sha2_free(Sha2Ctx *ctx)
     }
 }
 
-static int sha224_self_test(void)
-{
-    // RFC 3874. 3. Test Vectors (3.1, 3.2)
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0x23, 0x09, 0x7D, 0x22, 0x34, 0x05, 0xD8, 0x22, 0x86, 0x42, 0xA4, 0x77, 0xBD, 0xA2, 0x55, 0xB3, 
-        0x2A, 0xAD, 0xBC, 0xE4, 0xBD, 0xA0, 0xB3, 0xF7, 0xE3, 0x6C, 0x9D, 0xA7 };
-    static const uint8_t M2[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-    static const uint8_t H2[] = {
-        0x75, 0x38, 0x8B, 0x16, 0x51, 0x27, 0x76, 0xCC, 0x5D, 0xBA, 0x5D, 0xA1, 0xFD, 0x89, 0x01, 0x50, 
-        0xB0, 0xC6, 0x45, 0x5C, 0xB4, 0xF5, 0x8B, 0x19, 0x52, 0x52, 0x25, 0x25 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sha2Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = sha2_alloc(SHA2_VARIANT_224));
-    DO(sha2_update(ctx, &ba_M1));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(sha2_update(ctx, &ba_M2));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    sha2_free(ctx);
-    ba_free(H);
-    return ret;
-}
-
-static int sha256_self_test(void)
-{
-    // ДСТУ ISO/IEC 10118-3:2005. A.4.3, A.4.6
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0xBA, 0x78, 0x16, 0xBF, 0x8F, 0x01, 0xCF, 0xEA, 0x41, 0x41, 0x40, 0xDE, 0x5D, 0xAE, 0x22, 0x23, 
-        0xB0, 0x03, 0x61, 0xA3, 0x96, 0x17, 0x7A, 0x9C, 0xB4, 0x10, 0xFF, 0x61, 0xF2, 0x00, 0x15, 0xAD };
-    static const uint8_t M2[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    static const uint8_t H2[] = {
-        0xDB, 0x4B, 0xFC, 0xBD, 0x4D, 0xA0, 0xCD, 0x85, 0xA6, 0x0C, 0x3C, 0x37, 0xD3, 0xFB, 0xD8, 0x80, 
-        0x5C, 0x77, 0xF1, 0x5F, 0xC6, 0xB1, 0xFD, 0xFE, 0x61, 0x4E, 0xE0, 0xA7, 0xC8, 0xFD, 0xB4, 0xC0 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sha2Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = sha2_alloc(SHA2_VARIANT_256));
-    DO(sha2_update(ctx, &ba_M1));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(sha2_update(ctx, &ba_M2));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    sha2_free(ctx);
-    ba_free(H);
-    return ret;
-}
-
-static int sha384_self_test(void)
-{
-    // ДСТУ ISO/IEC 10118-3:2005. A.6.3, A.6.6
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0xCB, 0x00, 0x75, 0x3F, 0x45, 0xA3, 0x5E, 0x8B, 0xB5, 0xA0, 0x3D, 0x69, 0x9A, 0xC6, 0x50, 0x07, 
-        0x27, 0x2C, 0x32, 0xAB, 0x0E, 0xDE, 0xD1, 0x63, 0x1A, 0x8B, 0x60, 0x5A, 0x43, 0xFF, 0x5B, 0xED, 
-        0x80, 0x86, 0x07, 0x2B, 0xA1, 0xE7, 0xCC, 0x23, 0x58, 0xBA, 0xEC, 0xA1, 0x34, 0xC8, 0x25, 0xA7 };
-    static const uint8_t M2[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    static const uint8_t H2[] = {
-        0x17, 0x61, 0x33, 0x6E, 0x3F, 0x7C, 0xBF, 0xE5, 0x1D, 0xEB, 0x13, 0x7F, 0x02, 0x6F, 0x89, 0xE0, 
-        0x1A, 0x44, 0x8E, 0x3B, 0x1F, 0xAF, 0xA6, 0x40, 0x39, 0xC1, 0x46, 0x4E, 0xE8, 0x73, 0x2F, 0x11, 
-        0xA5, 0x34, 0x1A, 0x6F, 0x41, 0xE0, 0xC2, 0x02, 0x29, 0x47, 0x36, 0xED, 0x64, 0xDB, 0x1A, 0x84 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sha2Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = sha2_alloc(SHA2_VARIANT_384));
-    DO(sha2_update(ctx, &ba_M1));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(sha2_update(ctx, &ba_M2));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    sha2_free(ctx);
-    ba_free(H);
-    return ret;
-}
-
-static int sha512_self_test(void)
-{
-    // ДСТУ ISO/IEC 10118-3:2005. A.5.3, A.5.6
-    static const uint8_t M1[] = "abc";
-    static const uint8_t H1[] = {
-        0xDD, 0xAF, 0x35, 0xA1, 0x93, 0x61, 0x7A, 0xBA, 0xCC, 0x41, 0x73, 0x49, 0xAE, 0x20, 0x41, 0x31, 
-        0x12, 0xE6, 0xFA, 0x4E, 0x89, 0xA9, 0x7E, 0xA2, 0x0A, 0x9E, 0xEE, 0xE6, 0x4B, 0x55, 0xD3, 0x9A, 
-        0x21, 0x92, 0x99, 0x2A, 0x27, 0x4F, 0xC1, 0xA8, 0x36, 0xBA, 0x3C, 0x23, 0xA3, 0xFE, 0xEB, 0xBD, 
-        0x45, 0x4D, 0x44, 0x23, 0x64, 0x3C, 0xE8, 0x0E, 0x2A, 0x9A, 0xC9, 0x4F, 0xA5, 0x4C, 0xA4, 0x9F };
-    static const uint8_t M2[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    static const uint8_t H2[] = {
-        0x1E, 0x07, 0xBE, 0x23, 0xC2, 0x6A, 0x86, 0xEA, 0x37, 0xEA, 0x81, 0x0C, 0x8E, 0xC7, 0x80, 0x93, 
-        0x52, 0x51, 0x5A, 0x97, 0x0E, 0x92, 0x53, 0xC2, 0x6F, 0x53, 0x6C, 0xFC, 0x7A, 0x99, 0x96, 0xC4, 
-        0x5C, 0x83, 0x70, 0x58, 0x3E, 0x0A, 0x78, 0xFA, 0x4A, 0x90, 0x04, 0x1D, 0x71, 0xA4, 0xCE, 0xAB, 
-        0x74, 0x23, 0xF1, 0x9C, 0x71, 0xB9, 0xD5, 0xA3, 0xE0, 0x12, 0x49, 0xF0, 0xBE, 0xBD, 0x58, 0x94 };
-
-    static const ByteArray ba_M1 = { (uint8_t*)M1, sizeof(M1) - 1 };
-    static const ByteArray ba_M2 = { (uint8_t*)M2, sizeof(M2) - 1 };
-
-    int ret = RET_OK;
-    Sha2Ctx* ctx = NULL;
-    ByteArray* H = NULL;
-
-    CHECK_NOT_NULL(ctx = sha2_alloc(SHA2_VARIANT_512));
-    DO(sha2_update(ctx, &ba_M1));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H1) ||
-        memcmp(H->buf, H1, sizeof(H1)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-    ba_free(H);
-    H = NULL;
-
-    DO(sha2_update(ctx, &ba_M2));
-    DO(sha2_final(ctx, &H));
-    if (H->len != sizeof(H2) ||
-        memcmp(H->buf, H2, sizeof(H2)) != 0) {
-        SET_ERROR(RET_SELF_TEST_FAIL);
-    }
-
-cleanup:
-    sha2_free(ctx);
-    ba_free(H);
-    return ret;
-}
-
-int sha2_self_test(void)
-{
-    int ret = RET_OK;
-
-    DO(sha224_self_test());
-    DO(sha256_self_test());
-    DO(sha384_self_test());
-    DO(sha512_self_test());
-
-cleanup:
-    return ret;
-}
+#include "self-test/sha2.inc"

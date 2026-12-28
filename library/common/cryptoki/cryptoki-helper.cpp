@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -167,6 +167,16 @@ CK_RV Helper::getTokenInfo (
     tokenInfo = TokenInfo();
     if (!m_IsInitialized) return CKR_CRYPTOKI_NOT_INITIALIZED;
 
+    //  Before C_GetTokenInfo: it reads the attempts from the token, and the flags say the same
+    CK_SIS_TOKEN_STATE token_state;
+    if (
+        getApiSis() &&
+        (getApiSis()->SIS_GetTokenState(slotId, &token_state) == CKR_OK) &&
+        (token_state.ulPinTriesLeft != CK_UNAVAILABLE_INFORMATION)
+    ) {
+        tokenInfo.pinTriesLeft = (uint32_t)token_state.ulPinTriesLeft;
+    }
+
     CK_TOKEN_INFO token_info;
     memset(&token_info, 0, sizeof(token_info));
 
@@ -194,6 +204,18 @@ CK_RV Helper::getTokenInfo (
         tokenInfo.utcTime = stringFromChars((CK_CHAR*)token_info.utcTime, sizeof(CK_TOKEN_INFO::utcTime));
     }
     return m_LastResult;
+}
+
+bool Helper::hasPivSlots (
+        const CK_SLOT_ID slotId
+) const
+{
+    CK_SIS_TOKEN_STATE token_state;
+    return (
+        getApiSis() &&
+        (getApiSis()->SIS_GetTokenState(slotId, &token_state) == CKR_OK) &&
+        (token_state.ulPivPinTriesLeft != CK_UNAVAILABLE_INFORMATION)
+    );
 }
 
 CK_RV Helper::getMechanismList (
@@ -317,6 +339,31 @@ CK_RV Session::open (
     if (m_LastResult == CKR_OK) {
         m_SlotId = slotId;
         m_IsOpened = true;
+    }
+    return m_LastResult;
+}
+
+CK_RV Session::open (
+        const string& address,
+        const CK_FLAGS flags
+)
+{
+    if (!m_Helper.isInitialized()) return CKR_CRYPTOKI_NOT_INITIALIZED;
+
+    (void)close();
+    if (m_LastResult != CKR_OK) return m_LastResult;
+
+    m_LastResult = m_Helper.getApiSis()->SIS_OpenSession(
+        (CK_UTF8CHAR_PTR)address.c_str(),
+        flags,
+        &m_Handle
+    );
+    if (m_LastResult == CKR_OK) {
+        m_IsOpened = true;
+        SessionInfo session_info;
+        if (getSessionInfo(session_info) == CKR_OK) {
+            m_SlotId = session_info.slotId;
+        }
     }
     return m_LastResult;
 }
@@ -1222,6 +1269,30 @@ CK_RV Session::setAttributeText (
     return setAttributeValue(hObject, (CK_ATTRIBUTE_PTR)&template_label);
 }
 
+CK_RV Session::decapsulateKey (
+        const CK_MECHANISM_PTR pMechParam,
+        const CK_OBJECT_HANDLE hPrivateKey,
+        const Buffer& ciphertext,
+        const vector<CK_ATTRIBUTE>& templateAttrs,
+        CK_OBJECT_HANDLE& hKey
+)
+{
+    hKey = (CK_OBJECT_HANDLE)-1;
+    if (!m_Helper.getApi32()) return (m_LastResult = CKR_FUNCTION_NOT_SUPPORTED);
+
+    m_LastResult = m_Helper.getApi32()->C_DecapsulateKey(
+        m_Handle,
+        pMechParam,
+        hPrivateKey,
+        (CK_ATTRIBUTE_PTR)templateAttrs.data(),
+        (CK_ULONG)templateAttrs.size(),
+        (CK_BYTE_PTR)ciphertext.data(),
+        (CK_ULONG)ciphertext.size(),
+        &hKey
+    );
+    return m_LastResult;
+}
+
 CK_RV Session::decrypt (
         const CK_OBJECT_HANDLE hObject,
         const CK_MECHANISM_PTR pMechParam,
@@ -1253,10 +1324,59 @@ CK_RV Session::decrypt (
     return m_LastResult;
 }
 
+CK_RV Session::sign (
+        const CK_OBJECT_HANDLE hObject,
+        const CK_MECHANISM_PTR pMechParam,
+        const CK_ULONG dataType,
+        const vector<CK_SIS_SIGN_DATA>& data,
+        vector<Buffer>& signValues
+)
+{
+    signValues.assign(data.size(), Buffer());
+
+    if (!m_Helper.getApiSis()) {
+        if (dataType == CK_SIS_DATA_MU) return (m_LastResult = CKR_FUNCTION_NOT_SUPPORTED);
+        for (size_t i = 0; i < data.size(); i++) {
+            if (signHash(hObject, pMechParam, data[i], signValues[i]) != CKR_OK) break;
+        }
+        return m_LastResult;
+    }
+
+    //  The signatures of one key are of one length: it is asked for the first of them
+    CK_SIS_SIGNATURE sign_len = { NULL_PTR, 0, CKR_OK };
+    m_LastResult = m_Helper.getApiSis()->SIS_SignMulti(
+        m_Handle,
+        pMechParam,
+        hObject,
+        dataType,
+        (CK_SIS_SIGN_DATA_PTR)data.data(),
+        &sign_len,
+        1
+    );
+    if (m_LastResult != CKR_OK) return m_LastResult;
+
+    vector<CK_SIS_SIGNATURE> signatures(data.size());
+    for (size_t i = 0; i < data.size(); i++) {
+        signValues[i].resize((size_t)sign_len.ulSignatureLen);
+        signatures[i] = { signValues[i].data(), sign_len.ulSignatureLen, CKR_OK };
+    }
+
+    m_LastResult = m_Helper.getApiSis()->SIS_SignMulti(
+        m_Handle,
+        pMechParam,
+        hObject,
+        dataType,
+        (CK_SIS_SIGN_DATA_PTR)data.data(),
+        signatures.data(),
+        (CK_ULONG)signatures.size()
+    );
+    return m_LastResult;
+}
+
 CK_RV Session::signHash (
         const CK_OBJECT_HANDLE hObject,
         const CK_MECHANISM_PTR pMechParam,
-        const Buffer& hashValue,
+        const CK_SIS_SIGN_DATA& data,
         Buffer& signValue
 )
 {
@@ -1268,8 +1388,8 @@ CK_RV Session::signHash (
     CK_ULONG len_signvalue = 0;
     m_LastResult = getApi()->C_Sign(
         m_Handle,
-        (CK_BYTE_PTR)hashValue.data(),
-        (CK_ULONG)hashValue.size(),
+        data.pData,
+        data.ulDataLen,
         NULL_PTR,
         &len_signvalue
     );
@@ -1278,8 +1398,8 @@ CK_RV Session::signHash (
     signValue.resize((size_t)len_signvalue);
     m_LastResult = getApi()->C_Sign(
         m_Handle,
-        (CK_BYTE_PTR)hashValue.data(),
-        (CK_ULONG)hashValue.size(),
+        data.pData,
+        data.ulDataLen,
         (CK_BYTE_PTR)signValue.data(),
         &len_signvalue
     );

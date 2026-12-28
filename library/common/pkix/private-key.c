@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -132,12 +132,6 @@ static int private_key_generate_ec(const char* alg, const char* curve, ByteArray
     if (oid_is_equal(alg, OID_EC_KEY)) {
         DO(ecdsa_generate_privkey(ec_ctx, &d));
     }
-    else if (oid_is_equal(alg, OID_ECGDSA_KEY)) {
-        DO(ecgdsa_generate_privkey(ec_ctx, &d));
-    }
-    else if ((oid_is_equal(alg, OID_GOST_KEY_3410_2012_256)) || (oid_is_equal(alg, OID_GOST_KEY_3410_2012_512))) {
-        DO(ecrdsa_generate_privkey(ec_ctx, &d));
-    }
 
     ASN_ALLOC(ec_key);
     DO(asn_long2INTEGER(&ec_key->version, 1));
@@ -181,9 +175,8 @@ static int private_key_generate_rsa(const char* bits, ByteArray** key)
         bits = "2048";
     }
 
-    if (strcmp("1024", bits) == 0) rsabits = 1024;
-    else if (strcmp("1536", bits) == 0) rsabits = 1536;
-    else if (strcmp("2048", bits) == 0) rsabits = 2048;
+    //  Shorter keys are not generated (FIPS 186-5, 5.1)
+    if (strcmp("2048", bits) == 0) rsabits = 2048;
     else if (strcmp("3072", bits) == 0) rsabits = 3072;
     else if (strcmp("4096", bits) == 0) rsabits = 4096;
     else if (strcmp("8192", bits) == 0) rsabits = 8192;
@@ -236,8 +229,382 @@ cleanup:
     return ret;
 }
 
+//  ML-DSA (RFC 9881): the identifier of the key names the parameter set, 0 for another identifier
+static int mldsa_params_from_oid(const char* oid)
+{
+    if (oid_is_equal(OID_ML_DSA_44, oid)) return MLDSA_44;
+    if (oid_is_equal(OID_ML_DSA_65, oid)) return MLDSA_65;
+    if (oid_is_equal(OID_ML_DSA_87, oid)) return MLDSA_87;
+    return 0;
+}
+
+//  DSTU 9212 "Vershyna": the mode, 0 for another identifier
+static int dstu9212_params_from_oid(const char* oid)
+{
+    if (oid_is_equal(OID_DSTU9212_128_64, oid)) return DSTU9212_128_64;
+    if (oid_is_equal(OID_DSTU9212_256_128, oid)) return DSTU9212_256_128;
+    if (oid_is_equal(OID_DSTU9212_384_192, oid)) return DSTU9212_384_192;
+    if (oid_is_equal(OID_DSTU9212_512_256, oid)) return DSTU9212_512_256;
+    return 0;
+}
+
+//  ML-KEM (RFC 9935): the identifier of the key names the parameter set, 0 for another identifier
+static int mlkem_params_from_oid(const char* oid)
+{
+    if (oid_is_equal(OID_ML_KEM_512, oid)) return MLKEM_512;
+    if (oid_is_equal(OID_ML_KEM_768, oid)) return MLKEM_768;
+    if (oid_is_equal(OID_ML_KEM_1024, oid)) return MLKEM_1024;
+    return 0;
+}
+
+//  DSTU 8961 "Skelya": the mode, 0 for another identifier
+static int dstu8961_params_from_oid(const char* oid)
+{
+    if (oid_is_equal(OID_DSTU8961_256_128, oid)) return DSTU8961_256_128;
+    if (oid_is_equal(OID_DSTU8961_384_192, oid)) return DSTU8961_384_192;
+    if (oid_is_equal(OID_DSTU8961_512_256, oid)) return DSTU8961_512_256;
+    return 0;
+}
+
+//  The keys that are their own signature algorithm and sign a message representative: ML-DSA and DSTU 9212.
+//  The national algorithm is carried in the formats of the international one (RFC 9881)
+static bool is_mu_key(const char* oid)
+{
+    return (mldsa_params_from_oid(oid) != 0) || (dstu9212_params_from_oid(oid) != 0);
+}
+
+//  The keys of key encapsulation: ML-KEM and DSTU 8961. The national algorithm is carried in the formats of the
+//  international one (RFC 9935)
+static bool is_kem_key(const char* oid)
+{
+    return (mlkem_params_from_oid(oid) != 0) || (dstu8961_params_from_oid(oid) != 0);
+}
+
+//  The keys of the lattice algorithms, kept by their seed or as the full key of the standard
+static bool is_lattice_key(const char* oid)
+{
+    return is_mu_key(oid) || is_kem_key(oid);
+}
+
+static size_t lattice_key_seed_size(const char* oid)
+{
+    if (mldsa_params_from_oid(oid) != 0) return MLDSA_SEED_SIZE;
+    if (mlkem_params_from_oid(oid) != 0) return MLKEM_SEED_SIZE;
+    if (dstu9212_params_from_oid(oid) != 0) return dstu9212_seed_size((Dstu9212Params)dstu9212_params_from_oid(oid));
+    return dstu8961_seed_size((Dstu8961Params)dstu8961_params_from_oid(oid));
+}
+
+static size_t lattice_key_privkey_size(const char* oid)
+{
+    if (mldsa_params_from_oid(oid) != 0) return mldsa_privkey_size((MldsaParams)mldsa_params_from_oid(oid));
+    if (mlkem_params_from_oid(oid) != 0) return mlkem_privkey_size((MlkemParams)mlkem_params_from_oid(oid));
+    if (dstu9212_params_from_oid(oid) != 0) return dstu9212_privkey_size((Dstu9212Params)dstu9212_params_from_oid(oid));
+    return dstu8961_privkey_size((Dstu8961Params)dstu8961_params_from_oid(oid));
+}
+
+static int lattice_key_generate_seed(const char* oid, ByteArray** seed)
+{
+    if (mldsa_params_from_oid(oid) != 0) return mldsa_generate_seed(seed);
+    if (mlkem_params_from_oid(oid) != 0) return mlkem_generate_seed(seed);
+    if (dstu9212_params_from_oid(oid) != 0) return dstu9212_generate_seed((Dstu9212Params)dstu9212_params_from_oid(oid), seed);
+    return dstu8961_generate_seed((Dstu8961Params)dstu8961_params_from_oid(oid), seed);
+}
+
+static int lattice_key_from_seed(const char* oid, const ByteArray* seed, ByteArray** sk, ByteArray** pk)
+{
+    if (mldsa_params_from_oid(oid) != 0) return mldsa_keypair_from_seed((MldsaParams)mldsa_params_from_oid(oid), seed, sk, pk);
+    if (mlkem_params_from_oid(oid) != 0) return mlkem_keypair_from_seed((MlkemParams)mlkem_params_from_oid(oid), seed, sk, pk);
+    if (dstu9212_params_from_oid(oid) != 0) return dstu9212_keypair_from_seed((Dstu9212Params)dstu9212_params_from_oid(oid), seed, sk, pk);
+    return dstu8961_keypair_from_seed((Dstu8961Params)dstu8961_params_from_oid(oid), seed, sk, pk);
+}
+
+static int lattice_key_get_pubkey(const char* oid, const ByteArray* sk, ByteArray** pk)
+{
+    if (mldsa_params_from_oid(oid) != 0) return mldsa_get_pubkey((MldsaParams)mldsa_params_from_oid(oid), sk, pk);
+    if (mlkem_params_from_oid(oid) != 0) return mlkem_get_pubkey((MlkemParams)mlkem_params_from_oid(oid), sk, pk);
+    if (dstu9212_params_from_oid(oid) != 0) return dstu9212_get_pubkey((Dstu9212Params)dstu9212_params_from_oid(oid), sk, pk);
+    return dstu8961_get_pubkey((Dstu8961Params)dstu8961_params_from_oid(oid), sk, pk);
+}
+
+//  EdDSA, X25519, X448 (RFC 8410): the identifier of the key names the curve; the key size, 0 for another identifier
+static size_t edwards_key_size(const char* oid)
+{
+    if (oid_is_equal(OID_ED25519, oid) || oid_is_equal(OID_X25519, oid)) return 32;
+    if (oid_is_equal(OID_ED448, oid)) return 57;
+    if (oid_is_equal(OID_X448, oid)) return 56;
+    return 0;
+}
+
+static EdwardsCurve edwards_curve(const char* oid)
+{
+    return (oid_is_equal(OID_ED25519, oid) || oid_is_equal(OID_X25519, oid)) ? EDWARDS_25519 : EDWARDS_448;
+}
+
+static bool is_eddsa_key(const char* oid)
+{
+    return oid_is_equal(OID_ED25519, oid) || oid_is_equal(OID_ED448, oid);
+}
+
+//  The private key (RFC 8410, 7): privateKey is the DER of OCTET STRING with the key, the parameters are absent
+static int private_key_generate_edwards(const char* alg, ByteArray** key)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ByteArray* inner = NULL;
+    ByteArray* random = NULL;
+    const size_t size = edwards_key_size(alg);
+
+    CHECK_NOT_NULL(random = ba_alloc_by_len(size));
+    DO(drbg_random(random));
+    CHECK_NOT_NULL(inner = ba_alloc_by_len(2 + size));
+    DO(ba_set_byte(inner, 0, 0x04));
+    DO(ba_set_byte(inner, 1, (uint8_t)size));
+    DO(ba_copy(random, 0, size, inner, 2));
+
+    ASN_ALLOC(privkey);
+    DO(asn_long2INTEGER(&privkey->version, 0));
+    DO(asn_set_oid_from_text(alg, &privkey->privateKeyAlgorithm.algorithm));
+    DO(asn_ba2OCTSTRING(inner, &privkey->privateKey));
+    DO(asn_encode_ba(get_PrivateKeyInfo_desc(), privkey, key));
+
+cleanup:
+    ba_free_private(random);
+    ba_free_private(inner);
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
+static int edwards_key_material(const PrivateKeyInfo_t* privkey, const char* algo, ByteArray** sk, ByteArray** pk)
+{
+    int ret = RET_OK;
+    const uint8_t* buf = privkey->privateKey.buf;
+    const size_t size = edwards_key_size(algo);
+    ByteArray* my_sk = NULL;
+
+    if ((privkey->privateKeyAlgorithm.parameters != NULL) || ((size_t)privkey->privateKey.size != 2 + size)
+        || (buf[0] != 0x04) || (buf[1] != size)) {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+    CHECK_NOT_NULL(my_sk = ba_alloc_from_uint8(buf + 2, size));
+    if (pk) {
+        DO(is_eddsa_key(algo) ? eddsa_get_pubkey(edwards_curve(algo), my_sk, pk) : xdh(edwards_curve(algo), my_sk, NULL, pk));
+    }
+    if (sk) {
+        *sk = my_sk;
+        my_sk = NULL;
+    }
+
+cleanup:
+    ba_free_private(my_sk);
+    return ret;
+}
+
+//  The private key of ML-DSA in the seed format (RFC 9881, 6): privateKey is the DER of [0] IMPLICIT OCTET STRING (32),
+//  the parameters of the algorithm are absent. A key of DSTU 9212 is made the same way: its seed is rho || rho1 || key.
+//  So are the keys of ML-KEM (RFC 9935, 6: the seed is d || z, 64 bytes) and of DSTU 8961 (the key and the
+//  synchronization vector of the generator)
+static int private_key_generate_lattice(const char* alg, ByteArray** key)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ByteArray* seed = NULL;
+    ByteArray* inner = NULL;
+    const size_t seed_size = lattice_key_seed_size(alg);
+    const size_t header = (seed_size < 0x80) ? 2 : 3;
+
+    DO(lattice_key_generate_seed(alg, &seed));
+    if ((ba_get_len(seed) != seed_size) || (seed_size > 0xFF)) {
+        SET_ERROR(RET_CM_GENERAL_ERROR);
+    }
+    CHECK_NOT_NULL(inner = ba_alloc_by_len(header + seed_size));
+    DO(ba_set_byte(inner, 0, 0x80));
+    if (header == 2) {
+        DO(ba_set_byte(inner, 1, (uint8_t)seed_size));
+    }
+    else {
+        DO(ba_set_byte(inner, 1, 0x81));
+        DO(ba_set_byte(inner, 2, (uint8_t)seed_size));
+    }
+    DO(ba_copy(seed, 0, seed_size, inner, header));
+
+    ASN_ALLOC(privkey);
+    DO(asn_long2INTEGER(&privkey->version, 0));
+    DO(asn_set_oid_from_text(alg, &privkey->privateKeyAlgorithm.algorithm));
+    DO(asn_ba2OCTSTRING(inner, &privkey->privateKey));
+    DO(asn_encode_ba(get_PrivateKeyInfo_desc(), privkey, key));
+
+cleanup:
+    ba_free_private(seed);
+    ba_free_private(inner);
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
+//  The length of a DER element at buf: the header in *header, the content in *content; false for a bad encoding
+static bool der_element(const uint8_t* buf, size_t len, size_t* header, size_t* content)
+{
+    size_t n, i, value = 0;
+
+    if (len < 2) return false;
+    if (buf[1] < 0x80) {
+        *header = 2;
+        *content = buf[1];
+    }
+    else {
+        n = buf[1] & 0x7F;
+        if ((n == 0) || (n > 3) || (len < 2 + n)) return false;
+        for (i = 0; i < n; i++) {
+            value = (value << 8) | buf[2 + i];
+        }
+        *header = 2 + n;
+        *content = value;
+    }
+    return (*header + *content) <= len;
+}
+
+//  The expanded private key and the public key of ML-DSA (and of DSTU 9212) from the three formats of RFC 9881, 6:
+//  seed [0] OCTET STRING, expandedKey OCTET STRING, both SEQUENCE { seed, expandedKey } (they must agree).
+//  The keys of ML-KEM have the same three formats (RFC 9935, 6), and so do the keys of DSTU 8961
+static int lattice_key_material(const PrivateKeyInfo_t* privkey, const char* algo, ByteArray** sk, ByteArray** pk)
+{
+    int ret = RET_OK;
+    const uint8_t* buf = privkey->privateKey.buf;
+    const size_t len = (size_t)privkey->privateKey.size;
+    const size_t sk_size = lattice_key_privkey_size(algo);
+    const size_t seed_size = lattice_key_seed_size(algo);
+    size_t header = 0, content = 0, h2 = 0, c2 = 0;
+    ByteArray* seed = NULL;
+    ByteArray* expanded = NULL;
+    ByteArray* my_sk = NULL;
+    ByteArray* my_pk = NULL;
+
+    if ((sk_size == 0) || (privkey->privateKeyAlgorithm.parameters != NULL) || !der_element(buf, len, &header, &content)
+        || (header + content != len)) {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+
+    if ((buf[0] == 0x80) && (content == seed_size)) {
+        CHECK_NOT_NULL(seed = ba_alloc_from_uint8(buf + header, content));
+    }
+    else if ((buf[0] == 0x04) && (content == sk_size)) {
+        CHECK_NOT_NULL(expanded = ba_alloc_from_uint8(buf + header, content));
+    }
+    else if (buf[0] == 0x30) {
+        const uint8_t* p = buf + header;
+        if (!der_element(p, content, &h2, &c2) || (p[0] != 0x04) || (c2 != seed_size)) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+        CHECK_NOT_NULL(seed = ba_alloc_from_uint8(p + h2, c2));
+        p += h2 + c2;
+        content -= h2 + c2;
+        if (!der_element(p, content, &h2, &c2) || (p[0] != 0x04) || (c2 != sk_size) || (h2 + c2 != content)) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+        CHECK_NOT_NULL(expanded = ba_alloc_from_uint8(p + h2, c2));
+    }
+    else {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+
+    if (seed) {
+        DO(lattice_key_from_seed(algo, seed, &my_sk, &my_pk));
+        if (expanded && (ba_cmp(expanded, my_sk) != 0)) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+    }
+    else {
+        DO(lattice_key_get_pubkey(algo, expanded, &my_pk));
+        my_sk = expanded;
+        expanded = NULL;
+    }
+
+    if (sk) {
+        *sk = my_sk;
+        my_sk = NULL;
+    }
+    if (pk) {
+        *pk = my_pk;
+        my_pk = NULL;
+    }
+
+cleanup:
+    ba_free_private(seed);
+    ba_free_private(expanded);
+    ba_free_private(my_sk);
+    ba_free(my_pk);
+    return ret;
+}
+
+//  SLH-DSA (RFC 9909, 7): privateKey is the private key of FIPS 205 as it is, the parameters are absent
+static int private_key_generate_slhdsa(const char* alg, ByteArray** key)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ByteArray* sk = NULL;
+
+    DO(slhdsa_generate_keypair((SlhdsaParams)slhdsa_params_from_oid(alg), &sk, NULL));
+
+    ASN_ALLOC(privkey);
+    DO(asn_long2INTEGER(&privkey->version, 0));
+    DO(asn_set_oid_from_text(alg, &privkey->privateKeyAlgorithm.algorithm));
+    DO(asn_ba2OCTSTRING(sk, &privkey->privateKey));
+    DO(asn_encode_ba(get_PrivateKeyInfo_desc(), privkey, key));
+
+cleanup:
+    ba_free_private(sk);
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
+static int slhdsa_key_material(const PrivateKeyInfo_t* privkey, const char* algo, ByteArray** sk, ByteArray** pk)
+{
+    int ret = RET_OK;
+    const SlhdsaParams params = (SlhdsaParams)slhdsa_params_from_oid(algo);
+    ByteArray* my_sk = NULL;
+
+    if ((privkey->privateKeyAlgorithm.parameters != NULL) || ((size_t)privkey->privateKey.size != slhdsa_privkey_size(params))) {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+    DO(asn_OCTSTRING2ba(&privkey->privateKey, &my_sk));
+    if (pk) {
+        DO(slhdsa_get_pubkey(params, my_sk, pk));
+    }
+    if (sk) {
+        *sk = my_sk;
+        my_sk = NULL;
+    }
+
+cleanup:
+    ba_free_private(my_sk);
+    return ret;
+}
+
+//  The keys whose identifier names the parameter set: AlgorithmIdentifier has no parameters
+//  (RFC 9881, 2; RFC 9909, 3; RFC 9935, 3; RFC 8410, 3)
+static bool is_key_without_params(const char* oid)
+{
+    return is_lattice_key(oid) || (edwards_key_size(oid) != 0) || (slhdsa_params_from_oid(oid) != 0);
+}
+
+static int key_without_params_material(const PrivateKeyInfo_t* privkey, const char* algo, ByteArray** sk, ByteArray** pk)
+{
+    if (is_lattice_key(algo)) return lattice_key_material(privkey, algo, sk, pk);
+    if (edwards_key_size(algo) != 0) return edwards_key_material(privkey, algo, sk, pk);
+    return slhdsa_key_material(privkey, algo, sk, pk);
+}
+
 int private_key_generate(const char *alg, const char* param, ByteArray** key)
 {
+    if (is_lattice_key(alg)) {
+        return private_key_generate_lattice(alg, key);
+    }
+    if (edwards_key_size(alg) != 0) {
+        return private_key_generate_edwards(alg, key);
+    }
+    if (slhdsa_params_from_oid(alg) != 0) {
+        return private_key_generate_slhdsa(alg, key);
+    }
+
     if (
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, alg) || 
         oid_is_parent(OID_DSTU4145_WITH_GOST3411, alg)
@@ -255,38 +622,6 @@ int private_key_generate(const char *alg, const char* param, ByteArray** key)
         }
 
         return private_key_generate_ec(OID_EC_KEY, param, key);
-    }
-
-    if (oid_is_equal(OID_ECKCDSA, alg)) {
-        if (param == NULL) {
-            param = OID_NIST_P256;
-        }
-
-        return private_key_generate_ec(OID_ECGDSA_KEY, param, key);
-    }
-
-    if (oid_is_parent(OID_ECGDSA_STD, alg)) {
-        if (param == NULL) {
-            param = OID_BRAINPOOL_P256R1;
-        }
-
-        return private_key_generate_ec(OID_ECGDSA_KEY, param, key);
-    }
-
-    if (oid_is_equal(OID_GOST_KEY_3410_2012_256, alg)) {
-        if (param == NULL) {
-            param = OID_ECRDSA_256A;
-        }
-
-        return private_key_generate_ec(OID_GOST_KEY_3410_2012_256, param, key);
-    }
-
-    if (oid_is_equal(OID_GOST_KEY_3410_2012_512, alg)) {
-        if (param == NULL) {
-            param = OID_ECRDSA_512A;
-        }
-
-        return private_key_generate_ec(OID_GOST_KEY_3410_2012_512, param, key);
     }
 
     if (oid_is_equal(OID_SM2, alg)) {
@@ -406,15 +741,15 @@ int private_key_get_info(const ByteArray* key, char** alg, char** param)
         DO(private_key_get_param_dstu(privkey->privateKeyAlgorithm.parameters, &params));
     }
     else if (oid_is_equal(OID_EC_KEY, algo) ||
-        oid_is_equal(OID_ECKCDSA, algo) ||
-        oid_is_parent(OID_ECGDSA_STD, algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_256, algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_512, algo) ||
         oid_is_equal(OID_SM2, algo)) {
         DO(private_key_get_param_ec(privkey->privateKeyAlgorithm.parameters, &params));
     }
     else if (oid_is_equal(OID_RSA, algo)) {
         DO(private_key_get_param_rsa(&privkey->privateKey, &params));
+    }
+    else if (is_key_without_params(algo)) {
+        //  The identifier of the key names the parameter set: there is no separate parameter
+        CHECK_NOT_NULL(params = strdup(""));
     }
     else {
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
@@ -494,13 +829,8 @@ static int private_key_get_spki_ec(PrivateKeyInfo_t* privkey, const char* algo, 
         }
         CHECK_NOT_NULL(ec_ctx = ec_alloc_default(ec_id));
         if (oid_is_equal(OID_EC_KEY, algo) || 
-            oid_is_equal(OID_GOST_KEY_3410_2012_256, algo) ||
-            oid_is_equal(OID_GOST_KEY_3410_2012_512, algo) ||
             oid_is_equal(OID_SM2, algo)) {
             DO(ecdsa_get_pubkey(ec_ctx, d, &qx, &qy));
-        }
-        else if (oid_is_equal(OID_ECGDSA_KEY, algo)) { //ec-gdsa and ec-kcdsa 
-            DO(eckcdsa_get_pubkey(ec_ctx, d, &qx, &qy));
         }
         else { 
             SET_ERROR(RET_CM_UNSUPPORTED_ALG); 
@@ -559,6 +889,160 @@ cleanup:
     return ret;
 }
 
+//  A big-endian unsigned integer of at least min_len bytes: leading zeros are dropped, then it is padded on the left
+static ByteArray* be_integer(const uint8_t* buf, size_t len, size_t min_len)
+{
+    ByteArray* ba = NULL;
+    uint8_t* tmp;
+    size_t n;
+
+    while ((len > 1) && (buf[0] == 0)) {
+        buf++;
+        len--;
+    }
+    n = (len < min_len) ? min_len : len;
+    if ((tmp = (uint8_t*)calloc(1, n)) == NULL) return NULL;
+    memcpy(tmp + (n - len), buf, len);
+    ba = ba_alloc_from_uint8(tmp, n);
+    {
+        //  Not memset(): a call the compiler may drop before free()
+        volatile uint8_t* wipe = tmp;
+        size_t i;
+        for (i = 0; i < n; i++) wipe[i] = 0;
+    }
+    free(tmp);
+    return ba;
+}
+
+//  The length in bytes of the order of the base point: the scalar of a private key is given at this length
+static int ec_order_len(const EcCtx* ec_ctx, size_t* len)
+{
+    int ret = RET_OK;
+    EcFieldType field_type;
+    ByteArray *p = NULL, *a = NULL, *b = NULL, *n = NULL, *px = NULL, *py = NULL;
+    int* f = NULL;
+    const uint8_t* buf;
+    size_t first = 0, last;
+
+    DO(ec_get_params(ec_ctx, &field_type, &p, &f, &a, &b, &n, &px, &py));
+    buf = ba_get_buf_const(n);
+    last = ba_get_len(n);
+    while ((last > 0) && (buf[last - 1] == 0)) last--;
+    while ((first < last) && (buf[first] == 0)) first++;
+    *len = last - first;
+
+cleanup:
+    ba_free(p);
+    ba_free(a);
+    ba_free(b);
+    ba_free(n);
+    ba_free(px);
+    ba_free(py);
+    free(f);
+    return ret;
+}
+
+int private_key_get_integers(const ByteArray* key, ByteArray** values, size_t* count)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ECPrivateKey_t* ec_key = NULL;
+    RSAPrivateKey_t* rsa_key = NULL;
+    ByteArray* encoded = NULL;
+    ByteArray* d = NULL;
+    EcCtx* ec_ctx = NULL;
+    char* algo = NULL;
+    char* curve_oid = NULL;
+    size_t i, n = 0, order_len = 0;
+
+    CHECK_PARAM(key != NULL);
+    CHECK_PARAM(values != NULL);
+    CHECK_PARAM(count != NULL);
+
+    for (i = 0; i < PRIVATE_KEY_INTEGERS_MAX; i++) {
+        values[i] = NULL;
+    }
+    CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), key));
+    DO(asn_oid_to_text(&privkey->privateKeyAlgorithm.algorithm, &algo));
+
+    if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, algo) || oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo)) {
+        //  The scalar of a DSTU 4145 key is kept with the least significant byte first
+        uint8_t* buf;
+        size_t len;
+
+        DO(dstu4145_params_get_ec(&privkey->privateKeyAlgorithm, &ec_ctx));
+        DO(ec_order_len(ec_ctx, &order_len));
+        DO(asn_OCTSTRING2ba(&privkey->privateKey, &d));
+        len = ba_get_len(d);
+        if (len == 0) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+        DO(ba_swap(d));
+        buf = (uint8_t*)ba_get_buf_const(d);
+        CHECK_NOT_NULL(values[0] = be_integer(buf, len, order_len));
+        n = 1;
+    }
+    else if (oid_is_equal(OID_EC_KEY, algo)) {
+        EcParamsId ec_id;
+
+        DO(private_key_get_param_ec(privkey->privateKeyAlgorithm.parameters, &curve_oid));
+        if ((curve_oid == NULL) || ((ec_id = ecid_from_oid(curve_oid)) == EC_PARAMS_ID_UNDEFINED)) {
+            SET_ERROR(RET_CM_UNSUPPORTED_ELLIPTIC_CURVE);
+        }
+        CHECK_NOT_NULL(ec_ctx = ec_alloc_default(ec_id));
+        DO(ec_order_len(ec_ctx, &order_len));
+        DO(asn_OCTSTRING2ba(&privkey->privateKey, &encoded));
+        CHECK_NOT_NULL(ec_key = asn_decode_ba_with_alloc(get_ECPrivateKey_desc(), encoded));
+        if (ec_key->privateKey.size <= 0) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+        CHECK_NOT_NULL(values[0] = be_integer(ec_key->privateKey.buf, (size_t)ec_key->privateKey.size, order_len));
+        n = 1;
+    }
+    else if (oid_is_equal(OID_RSA, algo)) {
+        const INTEGER_t* parts[PRIVATE_KEY_INTEGERS_MAX];
+
+        DO(asn_OCTSTRING2ba(&privkey->privateKey, &encoded));
+        CHECK_NOT_NULL(rsa_key = asn_decode_ba_with_alloc(get_RSAPrivateKey_desc(), encoded));
+        parts[0] = &rsa_key->modulus;
+        parts[1] = &rsa_key->publicExponent;
+        parts[2] = &rsa_key->privateExponent;
+        parts[3] = &rsa_key->prime1;
+        parts[4] = &rsa_key->prime2;
+        parts[5] = &rsa_key->exponent1;
+        parts[6] = &rsa_key->exponent2;
+        parts[7] = &rsa_key->coefficient;
+        for (i = 0; i < PRIVATE_KEY_INTEGERS_MAX; i++) {
+            if (parts[i]->size <= 0) {
+                SET_ERROR(RET_CM_INVALID_KEY);
+            }
+            CHECK_NOT_NULL(values[i] = be_integer(parts[i]->buf, (size_t)parts[i]->size, 0));
+        }
+        n = PRIVATE_KEY_INTEGERS_MAX;
+    }
+    else {
+        SET_ERROR(RET_CM_UNSUPPORTED_ALG);
+    }
+    *count = n;
+
+cleanup:
+    if (ret != RET_OK) {
+        for (i = 0; i < PRIVATE_KEY_INTEGERS_MAX; i++) {
+            ba_free_private(values[i]);
+            values[i] = NULL;
+        }
+    }
+    free(algo);
+    free(curve_oid);
+    ba_free_private(encoded);
+    ba_free_private(d);
+    ec_free(ec_ctx);
+    asn_free(get_ECPrivateKey_desc(), ec_key);
+    asn_free(get_RSAPrivateKey_desc(), rsa_key);
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
 int private_key_get_spki(const ByteArray* key, ByteArray** spki)
 {
     int ret = RET_OK;
@@ -574,15 +1058,23 @@ int private_key_get_spki(const ByteArray* key, ByteArray** spki)
     if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, algo) ||
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo) ||
         oid_is_equal(OID_EC_KEY, algo) ||
-        oid_is_equal(OID_ECKCDSA, algo) ||
-        oid_is_parent(OID_ECGDSA_STD, algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_256, algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_512, algo) ||
         oid_is_equal(OID_SM2, algo)) {
         DO(private_key_get_spki_ec(privkey, algo, spki));
     }
     else if (oid_is_equal(OID_RSA, algo)) {
         DO(private_key_get_spki_rsa(privkey, spki));
+    }
+    else if (is_key_without_params(algo)) {
+        ByteArray* pk = NULL;
+        BIT_STRING_t* pubkey_bs = NULL;
+        ret = key_without_params_material(privkey, algo, NULL, &pk);
+        if (ret == RET_OK) ret = asn_create_bitstring_from_ba(pk, &pubkey_bs);
+        if (ret == RET_OK) ret = spki_create(&privkey->privateKeyAlgorithm, pubkey_bs, spki);
+        ba_free(pk);
+        asn_free(get_BIT_STRING_desc(), pubkey_bs);
+        if (ret != RET_OK) {
+            SET_ERROR(ret);
+        }
     }
     else {
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
@@ -624,6 +1116,29 @@ cleanup:
     return ret;
 }
 
+//  DSTU 4145: the identifiers of an originator key in the polynomial basis and in the optimal normal basis
+//  (z1273-20, clause 3, subclause 1)
+static bool is_dstu4145_pb(const char* oid)
+{
+    return oid_is_equal(OID_DSTU4145_PARAM_PB_LE, oid) || oid_is_equal(OID_DSTU4145_WITH_DSTU7564_256_PB, oid);
+}
+
+static bool is_dstu4145_onb(const char* oid)
+{
+    return oid_is_equal(OID_DSTU4145_PARAM_ONB_LE, oid) || oid_is_equal(OID_DSTU4145_WITH_DSTU7564_256_ONB, oid);
+}
+
+//  DSTU 4145: the basis of a private key by its identifier, in either octet order
+static bool is_dstu4145_key_pb(const char* oid)
+{
+    return oid_is_equal(OID_DSTU4145_PARAM_PB_LE, oid) || oid_is_equal(OID_DSTU4145_PARAM_PB_BE, oid);
+}
+
+static bool is_dstu4145_key_onb(const char* oid)
+{
+    return oid_is_equal(OID_DSTU4145_PARAM_ONB_LE, oid) || oid_is_equal(OID_DSTU4145_PARAM_ONB_BE, oid);
+}
+
 int spki_get_algo_param(const ByteArray* baSpki, char** algo, char** algoParam)
 {
     int ret = RET_OK;
@@ -637,24 +1152,23 @@ int spki_get_algo_param(const ByteArray* baSpki, char** algo, char** algoParam)
     CHECK_NOT_NULL(spki = asn_decode_ba_with_alloc(get_SubjectPublicKeyInfo_desc(), baSpki));
     DO(asn_oid_to_text(&spki->algorithm.algorithm, &s_algo));
 
-    if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, s_algo) ||
+    if ((is_dstu4145_pb(s_algo) || is_dstu4145_onb(s_algo) || oid_is_equal(OID_EC_KEY, s_algo)) &&
+        (!spki->algorithm.parameters || ((spki->algorithm.parameters->size == 2) && (spki->algorithm.parameters->buf[0] == 0x05)))) {
+        //  The parameters of an originator key may be absent or NULL (RFC 5753, 3.1.1; z1273-20, clause 3, subclause 2):
+        //  no curve is named
+    }
+    else if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, s_algo) ||
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, s_algo)) {
         DO(private_key_get_param_dstu(spki->algorithm.parameters, &s_param));
     }
-    else if (oid_is_equal(OID_EC_KEY, s_algo) &&
-        (!spki->algorithm.parameters || ((spki->algorithm.parameters->size == 2) && (spki->algorithm.parameters->buf[0] == 0x05)))) {
-        //  The parameters of an originator key may be absent or NULL (RFC 5753, 3.1.1): no curve is named
-    }
     else if (oid_is_equal(OID_EC_KEY, s_algo) ||
-        oid_is_equal(OID_ECKCDSA, s_algo) ||
-        oid_is_parent(OID_ECGDSA_STD, s_algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_256, s_algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_512, s_algo) ||
         oid_is_equal(OID_SM2, s_algo)) {
         DO(private_key_get_param_ec(spki->algorithm.parameters, &s_param));
     }
     else if (oid_is_equal(OID_RSA, s_algo)) {
         DO(spki_get_param_rsa(spki->algorithm.parameters, &s_param));
+    }
+    else if (is_key_without_params(s_algo)) {
     }
     else {
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
@@ -776,7 +1290,7 @@ cleanup:
     return ret;
 }
 
-static int private_key_sign_ec(const PrivateKeyInfo_t* privkey, SignAlg sign_alg, HashAlg hash_alg,
+static int private_key_sign_ec(const PrivateKeyInfo_t* privkey, SignAlg sign_alg,
         const ByteArray** hashes, size_t hashes_count, ByteArray** signatures)
 {
     int ret = RET_OK;
@@ -825,18 +1339,6 @@ static int private_key_sign_ec(const PrivateKeyInfo_t* privkey, SignAlg sign_alg
             case SIGN_ECDSA:
                 DO(ecdsa_sign(ec_ctx, hashes[i], &r, &s));
                 DO(pack_ec_signature(r, s, &signatures[i]));
-                break;
-            case SIGN_ECKCDSA:
-                DO(eckcdsa_sign(ec_ctx, hashes[i], hash_alg, &r, &s));
-                CHECK_NOT_NULL(signatures[i] = ba_join(r, s));
-                break;
-            case SIGN_ECGDSA:
-                DO(ecgdsa_sign(ec_ctx, hashes[i], &r, &s));
-                CHECK_NOT_NULL(signatures[i] = ba_join(r, s));
-                break;
-            case SIGN_ECRDSA:
-                DO(ecrdsa_sign(ec_ctx, hashes[i], &r, &s));
-                CHECK_NOT_NULL(signatures[i] = ba_join(r, s));
                 break;
             case SIGN_SM2DSA:
                 DO(sm2dsa_sign(ec_ctx, hashes[i], &r, &s));
@@ -908,6 +1410,26 @@ static int private_key_sign_rsa(const PrivateKeyInfo_t* rsaprivkey, SignAlg sign
         DO(rsa_init_sign_pkcs1_v1_5(rsa_ctx, hash_alg, ba_n, ba_d));
     }
 
+    //  The factors of the modulus, when the key has them: the signing goes by the Chinese remainder theorem.
+    //  A key without them (or with unusual ones) signs with the private exponent
+    {
+        ByteArray* crt[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+        const INTEGER_t* parts[6] = { &privkey->publicExponent, &privkey->prime1, &privkey->prime2,
+            &privkey->exponent1, &privkey->exponent2, &privkey->coefficient };
+        bool has_all = true;
+        for (i = 0; i < 6; i++) {
+            if ((asn_INTEGER2ba(parts[i], &crt[i]) != RET_OK) || (ba_get_len(crt[i]) == 0)) {
+                has_all = false;
+            }
+        }
+        if (has_all) {
+            (void)rsa_set_crt(rsa_ctx, crt[0], crt[1], crt[2], crt[3], crt[4], crt[5]);
+        }
+        for (i = 0; i < 6; i++) {
+            ba_free_private(crt[i]);
+        }
+    }
+
     for (i = 0; i < hashes_count; i++) {
         DEBUG_OUTCON(ba_print(stdout, ba_n));
         DO(rsa_sign(rsa_ctx, hashes[i], &signatures[i]));
@@ -938,15 +1460,17 @@ static bool private_key_check_algo(const char* key_algo, SignAlg sign_alg)
     case SIGN_SM2DSA:
     case SIGN_ECDSA:
         return oid_is_equal(OID_EC_KEY, key_algo);
-    case SIGN_ECKCDSA:
-    case SIGN_ECGDSA:
-        return oid_is_parent(OID_ECGDSA_KEY, key_algo);
-    case SIGN_ECRDSA:
-        return oid_is_equal(OID_GOST_KEY_3410_2012_256, key_algo) ||
-            oid_is_equal(OID_GOST_KEY_3410_2012_512, key_algo);
     case SIGN_RSA_PKCS_1_5:
     case SIGN_RSA_PSS:
         return oid_is_equal(OID_RSA, key_algo);
+    case SIGN_ML_DSA:
+        return mldsa_params_from_oid(key_algo) != 0;
+    case SIGN_DSTU9212:
+        return dstu9212_params_from_oid(key_algo) != 0;
+    case SIGN_EDDSA:
+        return is_eddsa_key(key_algo);
+    case SIGN_SLH_DSA:
+        return slhdsa_params_from_oid(key_algo) != 0;
     default:
         return false;
     }
@@ -999,6 +1523,36 @@ cleanup:
     return ret;
 }
 
+int sm2_za(const ByteArray* baPoint, ByteArray** baZa)
+{
+    static const uint8_t DEFAULT_ID[16] = { '1', '2', '3', '4', '5', '6', '7', '8', '1', '2', '3', '4', '5', '6', '7', '8' };
+    int ret = RET_OK;
+    EcCtx* ec_ctx = NULL;
+    ByteArray* qx = NULL;
+    ByteArray* qy = NULL;
+    ByteArray* id = NULL;
+    const uint8_t* buf = ba_get_buf_const(baPoint);
+
+    CHECK_PARAM(baPoint != NULL);
+    CHECK_PARAM(baZa != NULL);
+    if ((ba_get_len(baPoint) != 65) || (buf[0] != 0x04)) {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+
+    CHECK_NOT_NULL(qx = ba_alloc_from_uint8(&buf[1], 32));
+    CHECK_NOT_NULL(qy = ba_alloc_from_uint8(&buf[33], 32));
+    CHECK_NOT_NULL(id = ba_alloc_from_uint8(DEFAULT_ID, sizeof(DEFAULT_ID)));
+    CHECK_NOT_NULL(ec_ctx = ec_alloc_default(EC_PARAMS_ID_SM2_P256));
+    DO(sm2dsa_za(ec_ctx, HASH_ALG_SM3, id, qx, qy, baZa));
+
+cleanup:
+    ec_free(ec_ctx);
+    ba_free(qx);
+    ba_free(qy);
+    ba_free(id);
+    return ret;
+}
+
 int private_key_sign_check(const ByteArray* key, const char* signAlgo, const ByteArray* signAlgoParams, HashAlg* hashAlgo)
 {
     int ret = RET_OK;
@@ -1014,7 +1568,11 @@ int private_key_sign_check(const ByteArray* key, const char* signAlgo, const Byt
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
     }
 
-    if (SIGN_RSA_PSS != sign_alg) {
+    if (signature_signs_message(signAlgo)) {
+        //  The message is signed, there is no hash; the identifier of the signature is that of the key
+        *hashAlgo = HASH_ALG_UNDEFINED;
+    }
+    else if (SIGN_RSA_PSS != sign_alg) {
         if ((*hashAlgo = hash_from_oid(signAlgo)) == HASH_ALG_UNDEFINED) {
             SET_ERROR(RET_CM_UNSUPPORTED_ALG);
         }
@@ -1029,13 +1587,110 @@ int private_key_sign_check(const ByteArray* key, const char* signAlgo, const Byt
     CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), key));
     DO(asn_oid_to_text(&privkey->privateKeyAlgorithm.algorithm, &key_algo));
 
-    if (!private_key_check_algo(key_algo, sign_alg)) {
+    //  SM2 signs with a key of an elliptic curve, the others that sign a message - with a key of their own
+    if (!private_key_check_algo(key_algo, sign_alg) || (signature_signs_message(signAlgo) && (sign_alg != SIGN_SM2DSA) && !oid_is_equal(signAlgo, key_algo))) {
         SET_ERROR(RET_CM_INVALID_KEY);
     }
 
 cleanup:
     asn_free(get_PrivateKeyInfo_desc(), privkey);
     free(key_algo);
+    return ret;
+}
+
+int private_key_sign_data(const ByteArray* key, const char* signAlgo, const ByteArray* data, ByteArray** signature)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    char* key_algo = NULL;
+    ByteArray* sk = NULL;
+
+    CHECK_PARAM(key != NULL);
+    CHECK_PARAM(signAlgo != NULL);
+    CHECK_PARAM(data != NULL);
+    CHECK_PARAM(signature != NULL);
+
+    if (signature_from_oid(signAlgo) == SIGN_SM2DSA) {
+        //  SM2: the key signs SM3(Z_A || M), Z_A is of its public key
+        ByteArray* spki = NULL;
+        ByteArray* point = NULL;
+        ByteArray* za = NULL;
+        ByteArray* e = NULL;
+        HashCtx* hash_ctx = hash_alloc(HASH_ALG_SM3);
+
+        ret = private_key_get_spki(key, &spki);
+        if (ret == RET_OK) ret = spki_get_pubkey(spki, &point);
+        if (ret == RET_OK) ret = sm2_za(point, &za);
+        if (ret == RET_OK) ret = hash_update(hash_ctx, za);
+        if (ret == RET_OK) ret = hash_update(hash_ctx, data);
+        if (ret == RET_OK) ret = hash_final(hash_ctx, &e);
+        if (ret == RET_OK) ret = private_key_sign_single(key, signAlgo, NULL, e, signature);
+        ba_free(spki);
+        ba_free(point);
+        ba_free(za);
+        ba_free(e);
+        hash_free(hash_ctx);
+        return ret;
+    }
+
+    if (!signature_signs_message(signAlgo)) {
+        SET_ERROR(RET_CM_UNSUPPORTED_ALG);
+    }
+    CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), key));
+    DO(asn_oid_to_text(&privkey->privateKeyAlgorithm.algorithm, &key_algo));
+    if (!oid_is_equal(signAlgo, key_algo)) {
+        SET_ERROR(RET_CM_INVALID_KEY);
+    }
+
+    DO(key_without_params_material(privkey, key_algo, &sk, NULL));
+    if (is_eddsa_key(key_algo)) {
+        DO(eddsa_sign(edwards_curve(key_algo), sk, NULL, false, data, signature));
+    }
+    else if (slhdsa_params_from_oid(key_algo) != 0) {
+        DO(slhdsa_sign((SlhdsaParams)slhdsa_params_from_oid(key_algo), sk, data, NULL, NULL, signature));
+    }
+    else if (mldsa_params_from_oid(key_algo) != 0) {
+        DO(mldsa_sign((MldsaParams)mldsa_params_from_oid(key_algo), sk, data, NULL, NULL, signature));
+    }
+    else {
+        DO(dstu9212_sign((Dstu9212Params)dstu9212_params_from_oid(key_algo), sk, data, NULL, signature));
+    }
+
+cleanup:
+    ba_free_private(sk);
+    free(key_algo);
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
+int private_key_sign_messages(const ByteArray* key, const ByteArray** messages, size_t messages_count,
+        const char* signAlgo, ByteArray*** signatures)
+{
+    int ret = RET_OK;
+    ByteArray** result = NULL;
+    size_t i;
+
+    CHECK_PARAM(key != NULL);
+    CHECK_PARAM(messages != NULL);
+    CHECK_PARAM(messages_count > 0);
+    CHECK_PARAM(signAlgo != NULL);
+    CHECK_PARAM(signatures != NULL);
+
+    CALLOC_CHECKED(result, sizeof(ByteArray*) * messages_count);
+    for (i = 0; i < messages_count; i++) {
+        DO(private_key_sign_data(key, signAlgo, messages[i], &result[i]));
+    }
+
+    *signatures = result;
+    result = NULL;
+
+cleanup:
+    if (result) {
+        for (i = 0; i < messages_count; i++) {
+            ba_free(result[i]);
+        }
+        free(result);
+    }
     return ret;
 }
 
@@ -1078,6 +1733,45 @@ int private_key_sign(const ByteArray* key, const ByteArray** hashes, size_t hash
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
     }
 
+    if ((sign_alg == SIGN_EDDSA) || (sign_alg == SIGN_SLH_DSA)) {
+        //  EdDSA and SLH-DSA have no message representative: in place of the hashes - the messages themselves
+        ret = private_key_sign_messages(key, hashes, hashes_count, signAlgo, signatures);
+        goto cleanup;
+    }
+
+    if ((sign_alg == SIGN_ML_DSA) || (sign_alg == SIGN_DSTU9212)) {
+        //  In place of the hashes - the message representatives mu: 64 bytes for ML-DSA (FIPS 204, external mu),
+        //  the hash length of the mode for DSTU 9212
+        ByteArray* sk = NULL;
+        const size_t mu_size = (sign_alg == SIGN_ML_DSA) ? MLDSA_MU_SIZE
+                                                         : dstu9212_mu_size((Dstu9212Params)dstu9212_params_from_oid(signAlgo));
+
+        for (i = 0; i < hashes_count; i++) {
+            if (ba_get_len(hashes[i]) != mu_size) {
+                SET_ERROR(RET_CM_INVALID_HASH);
+            }
+        }
+        CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), key));
+        DO(asn_oid_to_text(&privkey->privateKeyAlgorithm.algorithm, &key_algo));
+        if (!oid_is_equal(signAlgo, key_algo)) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+        CALLOC_CHECKED((*signatures), sizeof(ByteArray*) * hashes_count);
+        ret = lattice_key_material(privkey, key_algo, &sk, NULL);
+        for (i = 0; (ret == RET_OK) && (i < hashes_count); i++) {
+            ret = (sign_alg == SIGN_ML_DSA)
+                ? mldsa_sign_mu((MldsaParams)mldsa_params_from_oid(key_algo), sk, hashes[i], NULL, &(*signatures)[i])
+                : dstu9212_sign_mu((Dstu9212Params)dstu9212_params_from_oid(key_algo), sk, hashes[i], NULL, &(*signatures)[i]);
+        }
+        ba_free_private(sk);
+        if (ret != RET_OK) {
+            for (i = 0; i < hashes_count; i++) {
+                ba_free((*signatures)[i]);
+            }
+        }
+        goto cleanup;
+    }
+
     if (SIGN_RSA_PSS != sign_alg) {
         if ((hash_alg = hash_from_oid(signAlgo)) == HASH_ALG_UNDEFINED) {
             SET_ERROR(RET_CM_UNSUPPORTED_ALG);
@@ -1110,12 +1804,8 @@ int private_key_sign(const ByteArray* key, const ByteArray** hashes, size_t hash
     if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, key_algo) ||
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, key_algo) ||
         oid_is_equal(OID_EC_KEY, key_algo) ||
-        oid_is_equal(OID_ECKCDSA, key_algo) ||
-        oid_is_parent(OID_ECGDSA_STD, key_algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_256, key_algo) ||
-        oid_is_equal(OID_GOST_KEY_3410_2012_512, key_algo) ||
         oid_is_equal(OID_SM2, key_algo)) {
-        ret = private_key_sign_ec(privkey, sign_alg, hash_alg, hashes, hashes_count, *signatures);
+        ret = private_key_sign_ec(privkey, sign_alg, hashes, hashes_count, *signatures);
     }
     else if (oid_is_equal(OID_RSA, key_algo)) {
         ret = private_key_sign_rsa(privkey, sign_alg, hash_alg, hashes, hashes_count, *signatures);
@@ -1131,6 +1821,47 @@ cleanup:
     }
     free(key_algo);
     asn_free(get_PrivateKeyInfo_desc(), privkey);
+    return ret;
+}
+
+int private_key_decapsulate(const ByteArray* key, const ByteArray* baAlgorithmIdentifier,
+        const ByteArray* baKemCt, ByteArray** baSecret)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ByteArray* ba_params = NULL;
+    ByteArray* ba_sk = NULL;
+    char* key_algo = NULL;
+    char* s_oid = NULL;
+
+    CHECK_PARAM(key != NULL);
+    CHECK_PARAM(baAlgorithmIdentifier != NULL);
+    CHECK_PARAM(baKemCt != NULL);
+    CHECK_PARAM(baSecret != NULL);
+
+    DO(key_trans_decode_algid(baAlgorithmIdentifier, &s_oid, &ba_params));
+
+    CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), key));
+    DO(asn_oid_to_text(&privkey->privateKeyAlgorithm.algorithm, &key_algo));
+    if (!is_kem_key(key_algo) || !oid_is_equal(s_oid, key_algo)) {
+        SET_ERROR(RET_CM_UNSUPPORTED_ALG);
+    }
+
+    DO(lattice_key_material(privkey, key_algo, &ba_sk, NULL));
+    if (mlkem_params_from_oid(key_algo) != 0) {
+        DO(mlkem_decapsulate((MlkemParams)mlkem_params_from_oid(key_algo), ba_sk, baKemCt, baSecret));
+    }
+    else {
+        const Dstu8961Params params = (Dstu8961Params)dstu8961_params_from_oid(key_algo);
+        DO(dstu8961_decapsulate(params, NULL, ba_sk, baKemCt, dstu8961_rnd_size(params), baSecret));
+    }
+
+cleanup:
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    ba_free(ba_params);
+    ba_free_private(ba_sk);
+    free(key_algo);
+    free(s_oid);
     return ret;
 }
 
@@ -1179,6 +1910,31 @@ cleanup:
     return ret;
 }
 
+//  X25519, X448 (RFC 7748; RFC 8418, 2): the cofactor is a part of the function, xdh refuses a shared secret of zeros
+static int private_key_xdh(const bool withCofactor, const ByteArray* baSenderKey, const char* senderAlgo,
+        const ByteArray* baRecipientSpki, const char* recipientAlgo, ByteArray** baCommonSecret)
+{
+    int ret = RET_OK;
+    PrivateKeyInfo_t* privkey = NULL;
+    ByteArray* ba_sk = NULL;
+    ByteArray* ba_pubkey = NULL;
+
+    if (withCofactor || !oid_is_equal(senderAlgo, recipientAlgo)) {
+        SET_ERROR(RET_CM_INVALID_PARAM_DH);
+    }
+
+    CHECK_NOT_NULL(privkey = asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), baSenderKey));
+    DO(edwards_key_material(privkey, senderAlgo, &ba_sk, NULL));
+    DO(spki_get_subject_publickey(baRecipientSpki, &ba_pubkey));
+    DO(xdh(edwards_curve(senderAlgo), ba_sk, ba_pubkey, baCommonSecret));
+
+cleanup:
+    asn_free(get_PrivateKeyInfo_desc(), privkey);
+    ba_free_private(ba_sk);
+    ba_free(ba_pubkey);
+    return ret;
+}
+
 int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
         const ByteArray* baRecipientSpki, ByteArray** baCommonSecret)
 {
@@ -1192,6 +1948,7 @@ int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
     char* s_param2 = NULL;
     EcParamsId ec_paramid;
     bool is_dstu = false;
+    bool same_dstu = false;
     ByteArray* d = NULL;
     ByteArray* pubkey = NULL;
     ByteArray* qx = NULL;
@@ -1211,14 +1968,23 @@ int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
     DO(spki_get_algo_param(baRecipientSpki, &s_algo2, &s_param2));
     DEBUG_OUTCON( printf("\t algo2: '%s',  param2: '%s'\n", s_algo2, s_param2); );
 
-    if (s_algo1 && s_algo2 && s_param1 && !s_param2 && oid_is_equal(OID_EC_KEY, s_algo1) && oid_is_equal(OID_EC_KEY, s_algo2)) {
+    if (key_is_xdh(s_algo1)) {
+        DO(private_key_xdh(withCofactor, baSenderKey, s_algo1, baRecipientSpki, s_algo2, baCommonSecret));
+        goto cleanup;
+    }
+
+    //  DSTU 4145: the public key has either identifier of the basis of the private key (z1273-20, clause 3, subclause 1)
+    same_dstu = s_algo1 && s_algo2 && ((is_dstu4145_key_pb(s_algo1) && is_dstu4145_pb(s_algo2))
+        || (is_dstu4145_key_onb(s_algo1) && is_dstu4145_onb(s_algo2)));
+    if (s_algo1 && s_algo2 && s_param1 && !s_param2
+        && (same_dstu || (oid_is_equal(OID_EC_KEY, s_algo1) && oid_is_equal(OID_EC_KEY, s_algo2)))) {
         //  The public key without parameters is on the curve of the private key
         CHECK_NOT_NULL(s_param2 = strdup(s_param1));
     }
     if (!s_algo1 || !s_algo2 || !s_param1 || !s_param2) {
         SET_ERROR(RET_CM_INVALID_PARAM_DH);
     }
-    if ((strcmp(s_algo1, s_algo2) != 0) || (strcmp(s_param1, s_param2) != 0) || oid_is_equal(OID_RSA, s_algo1)) {
+    if ((!same_dstu && (strcmp(s_algo1, s_algo2) != 0)) || (strcmp(s_param1, s_param2) != 0) || oid_is_equal(OID_RSA, s_algo1)) {
         SET_ERROR(RET_CM_INVALID_PARAM_DH);
     }
 
@@ -1235,7 +2001,7 @@ int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
     }
     else {
         CHECK_NOT_NULL(ec_privkey = asn_decode_ba_with_alloc(get_ECPrivateKey_desc(), d));
-        ba_free(d);
+        ba_free_private(d);
         d = NULL;
         DO(asn_OCTSTRING2ba(&ec_privkey->privateKey, &d));
     }
@@ -1243,6 +2009,9 @@ int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
 
     DO(spki_get_pubkey(baRecipientSpki, &pubkey));
     DEBUG_OUTCON( printf("\t pubkey: ");ba_print(stdout, pubkey) );
+    if (ba_get_len(pubkey) == 0) {
+        SET_ERROR(RET_CM_UNSUPPORTED_FORMAT);
+    }
 
     ec_ctx = ec_alloc_default(ec_paramid);
     if (is_dstu) {
@@ -1253,17 +2022,13 @@ int private_key_ecdh(const bool withCofactor, const ByteArray* baSenderKey,
         DO(ba_swap(qy));
     }
     else {
-        //  ���������, ������ ���� ������ �������
-        //  0x04 - �������� �����,
-        //  0�03 - ������ �����, ��������� ��� 1,
-        //  0�02 - ������ �����, ��������� ��� 0
+        //  The format of the point: 0x04 - both coordinates; 0x02, 0x03 - compressed, the last bit is 0 or 1
         size_t len = 0;
         if (ba_get_buf(pubkey)[0] == 0x04) {
             len = (ba_get_len(pubkey) - 1) / 2;
             CHECK_NOT_NULL(qx = ba_copy_with_alloc(pubkey, 1, len));
             CHECK_NOT_NULL(qy = ba_copy_with_alloc(pubkey, len + 1, 0));
         } else if (ba_get_buf(pubkey)[0] == 0x02) {
-            //��������� � �� ������.
             CHECK_NOT_NULL(qx = ba_copy_with_alloc(pubkey, 1, len));
             DO(ec_point_decompress(ec_ctx, qx, 0, &qy));
 
@@ -1291,12 +2056,43 @@ cleanup:
     free(s_param1);
     free(s_algo2);
     free(s_param2);
-    ba_free(d);
+    ba_free_private(d);
     ba_free(pubkey);
     ba_free(qx);
     ba_free(qy);
-    ba_free(zx);
-    ba_free(zy);
+    ba_free_private(zx);
+    ba_free_private(zy);
+    return ret;
+}
+
+int spki_encapsulate(const ByteArray* baSpki, ByteArray** baKemCt, ByteArray** baSecret)
+{
+    int ret = RET_OK;
+    char* algo = NULL;
+    char* param = NULL;
+    ByteArray* pubkey = NULL;
+
+    CHECK_PARAM(baKemCt != NULL);
+    CHECK_PARAM(baSecret != NULL);
+
+    DO(spki_get_algo_param(baSpki, &algo, &param));
+    DO(spki_get_subject_publickey(baSpki, &pubkey));
+    if (mlkem_params_from_oid(algo) != 0) {
+        DO(mlkem_check_pubkey((MlkemParams)mlkem_params_from_oid(algo), pubkey));
+        DO(mlkem_encapsulate((MlkemParams)mlkem_params_from_oid(algo), pubkey, NULL, baKemCt, baSecret));
+    }
+    else if (dstu8961_params_from_oid(algo) != 0) {
+        const Dstu8961Params params = (Dstu8961Params)dstu8961_params_from_oid(algo);
+        DO(dstu8961_encapsulate(params, NULL, pubkey, NULL, dstu8961_rnd_size(params), baKemCt, baSecret));
+    }
+    else {
+        SET_ERROR(RET_CM_UNSUPPORTED_ALG);
+    }
+
+cleanup:
+    free(algo);
+    free(param);
+    ba_free(pubkey);
     return ret;
 }
 

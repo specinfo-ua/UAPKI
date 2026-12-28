@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -38,7 +38,6 @@ extern "C" {
 
 typedef struct Gf2mCtx_st {
     int *f;
-    WordArray *f_ext;
     size_t len;
     word_t fr_lo;
     word_t fr_hi;
@@ -85,6 +84,20 @@ void gf2m_mod_sqr(const Gf2mCtx *ctx, const WordArray *a, WordArray *out);
 void gf2m_mod_mul(const Gf2mCtx *ctx, const WordArray *a, const WordArray *b, WordArray *out);
 
 /**
+ * Геш режимів GCM і GMAC: для кожного з count блоків data виконує hash = (hash ^ блок) * h.
+ *
+ * @param ctx поле GF(2^m), m - довжина блока в бітах
+ * @param block_len довжина блока: 16, 32 або 64 октети
+ * @param reflected біти октета у зворотному порядку (AES-GCM); false - від молодшого (ДСТУ 7624)
+ * @param h множник, block_len октетів
+ * @param data блоки
+ * @param count кількість блоків
+ * @param hash стан, block_len октетів
+ */
+void gf2m_hash_blocks(const Gf2mCtx *ctx, size_t block_len, bool reflected, const uint8_t *h, const uint8_t *data,
+        size_t count, uint8_t *hash);
+
+/**
  * Обчислює обернений елемент у полі GF(2^m).
  *
  * @param ctx Параметри GF(2^m)
@@ -92,17 +105,6 @@ void gf2m_mod_mul(const Gf2mCtx *ctx, const WordArray *a, const WordArray *b, Wo
  * @param out буфер для оберненого до a елемента
  */
 void gf2m_mod_inv(const Gf2mCtx *ctx, const WordArray *a, WordArray *out);
-
-/**
- * Виконує пошук найбільшого спільного дільника двох многочленів.
- *
- * @param a многочлен
- * @param b многочлен
- * @param gcd буфер для найбільшого спільного дільника або NULL
- * @param ka буфер для множника при a або NULL
- * @param kb буфер для множника при b або NULL
- */
-void gf2m_mod_gcd(const WordArray *a, const WordArray *b, WordArray *gcd, WordArray *ka, WordArray *kb);
 
 /**
  * Обчислює слід елемента в полі GF(2^m).
@@ -134,14 +136,6 @@ bool gf2m_mod_solve_quad(const Gf2mCtx *ctx, const WordArray *a, WordArray *out)
  * @param out буфер для квадратного кореня розміром n
  */
 void gf2m_mod_sqrt(const Gf2mCtx *ctx, const WordArray *a, WordArray *out);
-
-/**
- * Створює копію контексту параметрів GF(2^m).
- *
- * @param ctx параметри GF(2^m)
- * @return копія контексту
- */
-Gf2mCtx *gf2m_copy_with_alloc(const Gf2mCtx *ctx);
 
 /**
  * Звільняє контекст параметрів GF(2^m).

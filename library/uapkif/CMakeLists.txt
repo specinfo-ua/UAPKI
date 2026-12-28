@@ -102,6 +102,36 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE UAPKIF_VERSION_STRING="${PROJ
 
 target_link_libraries(${PROJECT_NAME} PUBLIC uapkic)
 
+#  The same sources for the library uapki, which holds them inside (UAPKI_BUILTIN_LIBS, uapki/CMakeLists.txt)
+add_library(uapkif-objects OBJECT
+    ${UAPKIF_ASN1_SOURCES}
+    ${UAPKIF_STRUCT_SOURCES}
+    ${PATH_PRJ_SOURCES}/uapkif.c
+)
+target_include_directories(uapkif-objects PUBLIC
+    ${PATH_PRJ}
+    ${PATH_PRJ}/asn1
+    ${PATH_PRJ}/include
+    ${PATH_PRJ_SOURCES}/asn1
+    ${CMAKE_CURRENT_BINARY_DIR}
+)
+target_compile_definitions(uapkif-objects PUBLIC UAPKIF_STATIC)
+target_compile_definitions(uapkif-objects PRIVATE UAPKIF_VERSION_STRING="${PROJECT_VERSION}${UAPKI_VERSION_SUFFIX}")
+target_link_libraries(uapkif-objects PUBLIC uapkic-objects)
+set_target_properties(uapkif-objects PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
+)
+if(WIN32)
+    target_compile_definitions(uapkif-objects PRIVATE NOCRYPT _CRT_SECURE_NO_WARNINGS)
+endif()
+
+#  asn1c is third-party code and stays as it is: its length decoder shifts a signed value and then checks the sign
+if(UAPKI_SANITIZE)
+    target_compile_options(${PROJECT_NAME} PRIVATE -fno-sanitize=shift)
+    target_compile_options(uapkif-objects PRIVATE -fno-sanitize=shift)
+endif()
+
 if(NOT UAPKI_DISABLE_COPY)
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:uapkif> ../out/

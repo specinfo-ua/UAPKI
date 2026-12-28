@@ -42,28 +42,47 @@ public partial class Uapki
         public string? StatementInfo { get; init; }
     }
 
+    public class OtherName
+    {
+        public string TypeId { get; init; } = string.Empty;
+        /// <summary>The value (DER)</summary>
+        public byte[]? Value { get; init; }
+    }
+
     public class GeneralNames
     {
         public string? Dns { get; init; }
         public string? Email { get; init; }
+        public string? Uri { get; init; }
+        public OtherName? OtherName { get; init; }
+        /// <summary>A name of another kind (DER)</summary>
+        public byte[]? Bytes { get; init; }
+    }
+
+    public class PolicyQualifier
+    {
+        public string PolicyQualifierId { get; init; } = string.Empty;
+        /// <summary>The value (DER)</summary>
+        public byte[]? Qualifier { get; init; }
+        /// <summary>The address of the certification practice statement</summary>
+        public string? Cps { get; init; }
     }
 
     public class CertificatePolicy
     {
         public string PolicyIdentifier { get; init; } = string.Empty;
-    }
-
-    public class CWaInfoAccessDescriptor
-    {
-        public string? Ocsp { get; init; }
-        public string? CaIssuers { get; init; }
-        public string? TimeStamping { get; init; }
+        public List<PolicyQualifier>? PolicyQualifiers { get; init; }
     }
 
     public class Attribute
     {
         public string Type { get; init; } = string.Empty;
-        public string Value { get; init; } = string.Empty;
+        /// <summary>null - the value is not a string that is known: it is in Bytes</summary>
+        public string? Value { get; init; }
+        /// <summary>The value (DER)</summary>
+        public byte[]? Bytes { get; init; }
+        /// <summary>"DRFO", "EDRPOU", "EDDR"...</summary>
+        public string? FriendlyName { get; init; }
     }
 
     public class AttributeInfo
@@ -77,6 +96,9 @@ public partial class Uapki
         public string? Ocsp { get; init; }
         public string? CaIssuers { get; init; }
         public string? TimeStamping { get; init; }
+        /// <summary>An access of another kind: its method (OID) and location (DER)</summary>
+        public string? AccessMethod { get; init; }
+        public byte[]? AccessLocation { get; init; }
     }
 
     public class DecodedExtensionValue
@@ -93,6 +115,7 @@ public partial class Uapki
         public bool? DecipherOnly { get; init; }
         // subjectKeyIdentifier and authorityKeyIdentifier
         public string? KeyIdentifier { get; init; }
+        public string? AuthorityCertSerialNumber { get; init; }
 
         // constraints
         [JsonPropertyName("cA")]
@@ -118,6 +141,12 @@ public partial class Uapki
 
         // subject directory attributes
         public List<Attribute>? Attributes { get; init; }
+        [JsonPropertyName("DRFO")]
+        public string? DRFO { get; init; }
+        [JsonPropertyName("EDRPOU")]
+        public string? EDRPOU { get; init; }
+        [JsonPropertyName("EDDR")]
+        public string? EDDR { get; init; }
     }
 
     public class DecodedExtension

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -68,15 +68,6 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*startu
     return 0;
 }
 
-void pthread_exit(void *value_ptr)
-{
-    if (value_ptr) {
-        ExitThread(*(DWORD *)value_ptr);
-    } else {
-        ExitThread(0);
-    }
-}
-
 int pthread_join(pthread_t thread, void **value_ptr)
 {
     DWORD ret;
@@ -95,37 +86,6 @@ int pthread_join(pthread_t thread, void **value_ptr)
     }
 
     CloseHandle(thread.handle);
-
-    return 0;
-}
-
-int pthread_detach(pthread_t thread)
-{
-    if (!thread.handle) {
-        return -1;
-    }
-
-    CloseHandle(thread.handle);
-    thread.handle = 0;
-
-    return 0;
-}
-
-int pthread_cancel(pthread_t thread)
-{
-    (void)thread;
-    return 0;
-}
-
-int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr)
-{
-    (void)attr;
-
-    if (!mutex) {
-        return EINVAL;
-    }
-
-    InitializeSRWLock(&mutex->lock);
 
     return 0;
 }
@@ -150,12 +110,6 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
     ReleaseSRWLockExclusive(&mutex->lock);
 
     return 0;
-}
-
-int pthread_mutex_destroy(pthread_mutex_t *mutex)
-{
-    //  SRWLOCK holds no resources
-    return (mutex) ? 0 : EINVAL;
 }
 
 int pthread_attr_init(pthread_attr_t* attr)

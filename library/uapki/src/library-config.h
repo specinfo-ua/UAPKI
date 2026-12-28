@@ -31,6 +31,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <memory>
 #include <string>
 #include <vector>
 #include "http-helper.h"
@@ -38,17 +39,23 @@
 
 namespace UapkiNS {
 
+namespace Doc {
+namespace Verify {
+struct ValidationPolicy;
+}
+}
+
 
 class LibraryConfig {
 public:
     struct OcspParams {
         static const size_t NONCE_LEN_DEFAULT = 20;
-        //  Minutes. A cached response without nextUpdate is used up to thisUpdate + cacheTime; a response
+        //  Seconds. A cached response without nextUpdate is used up to thisUpdate + cacheTime; a response
         //  without nextUpdate is fresh if issued after the validation time - maxFreshness (EN 319 102-1, 5.2.5.4):
         //  by default the time to publish a change of the status. cacheTime < maxFreshness: the responses
         //  embedded by signing pass VERIFY
-        static const uint32_t CACHE_TIME_DEFAULT = 30;
-        static const uint32_t MAX_FRESHNESS_DEFAULT = 120;
+        static const uint32_t CACHE_TIME_DEFAULT = 1800;
+        static const uint32_t MAX_FRESHNESS_DEFAULT = 7200;
         //  Bytes. The CRL of an OCSP responder without id-pkix-ocsp-nocheck is embedded into a CAdES-B-LT/B-LTA
         //  signature only up to this size (the size of the signature: a CRL of a CA may be megabytes); a bigger one
         //  is used for the validation but not embedded - the signature is then not a complete B-LT
@@ -75,7 +82,7 @@ public:
             const uint64_t msThisUpdate,
             const uint64_t msNextUpdate
         ) const {
-            return (msNextUpdate > 0) ? msNextUpdate : (msThisUpdate + (uint64_t)cacheTime * 60000);
+            return (msNextUpdate > 0) ? msNextUpdate : (msThisUpdate + (uint64_t)cacheTime * 1000);
         }
         //  The response is fresh for the validation time: nextUpdate later than it, without nextUpdate
         //  thisUpdate later than validateTime - maxFreshness
@@ -85,7 +92,7 @@ public:
             const uint64_t validateTime
         ) const {
             if (msNextUpdate > 0) return (msNextUpdate > validateTime);
-            return (msThisUpdate + (uint64_t)maxFreshness * 60000 > validateTime);
+            return (msThisUpdate + (uint64_t)maxFreshness * 1000 > validateTime);
         }
     };  //  end struct OcspParams
 
@@ -125,6 +132,9 @@ private:
             m_TimeStampOrderTolerance;
     //  An OCSP responder not certified by the key of the CA is recognized by a trusted list (RFC 6960, 4.2.2.2, 1)
     bool    m_TrustListOcspResponders;
+    //  FULL-ETSI: the policy of a request that does not name one; nullptr - the default one
+    std::shared_ptr<const Doc::Verify::ValidationPolicy>
+            m_ValidationPolicy;
 
 public:
     LibraryConfig (void)
@@ -157,6 +167,9 @@ public:
     }
     bool getTrustListOcspResponders (void) const {
         return m_TrustListOcspResponders;
+    }
+    const std::shared_ptr<const Doc::Verify::ValidationPolicy>& getValidationPolicy (void) const {
+        return m_ValidationPolicy;
     }
     bool isInitialized (void) const {
         return m_IsInitialized;
@@ -198,6 +211,9 @@ public:
     }
     void setTimeStampOrderTolerance (uint32_t seconds) {
         m_TimeStampOrderTolerance = seconds;
+    }
+    void setValidationPolicy (const std::shared_ptr<const Doc::Verify::ValidationPolicy>& validationPolicy) {
+        m_ValidationPolicy = validationPolicy;
     }
     void setTrustListOcspResponders (bool trustListOcspResponders) {
         m_TrustListOcspResponders = trustListOcspResponders;

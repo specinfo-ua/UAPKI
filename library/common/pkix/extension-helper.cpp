@@ -33,6 +33,7 @@
 #include "uapkif.h"
 #include "uapki-errors.h"
 #include "uapki-ns-util.h"
+#include <climits>
 
 
 using namespace std;
@@ -182,16 +183,17 @@ int ExtensionHelper::getBasicConstrains (
 
     CHECK_NOT_NULL(basic_constraints = (BasicConstraints_t*)asn_decode_ba_with_alloc(get_BasicConstraints_desc(), sba_encoded.get()));
 
-    cA = false;
-    if (basic_constraints->cA) {
-        cA = (basic_constraints->cA != 0);
-    }
+    //  cA BOOLEAN DEFAULT FALSE: the value counts, not only the presence
+    cA = basic_constraints->cA && (*basic_constraints->cA != 0);
 
     pathLenConstraint = -1;
     if (basic_constraints->pathLenConstraint) {
-        long path_len;
-        DO(asn_INTEGER2long(basic_constraints->pathLenConstraint, &path_len));
-        pathLenConstraint = path_len;
+        //  pathLenConstraint INTEGER (0..MAX): "MUST be greater than or equal to zero" (RFC 5280, 4.2.1.9)
+        long path_len = 0;
+        if ((asn_INTEGER2long(basic_constraints->pathLenConstraint, &path_len) != 0) || (path_len < 0) || (path_len > INT_MAX)) {
+            SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+        }
+        pathLenConstraint = (int)path_len;
     }
 
 cleanup:

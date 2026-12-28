@@ -31,6 +31,8 @@ import java.util.List;
 
 /**
  * Запит розширень у запиті на сертифікат
+ *
+ * @param pkaBytes атестат особистого ключа (DER)
  */
-public record ExtensionRequest(List<String> extendedKeyUsage, String subjectKeyIdentifier, List<Extension> extensions) {
+public record ExtensionRequest(List<String> extendedKeyUsage, String subjectKeyIdentifier, byte[] pkaBytes, List<Extension> extensions) {
 }

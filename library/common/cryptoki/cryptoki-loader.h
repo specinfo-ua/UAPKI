@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -53,6 +53,10 @@ class Loader
     HANDLE_DLIB m_HandleDLib;
     CK_FUNCTION_LIST_PTR
                 m_FunctionList;
+    CK_FUNCTION_LIST_3_2_PTR
+                m_FunctionList32;
+    CK_SIS_FUNCTION_LIST_PTR
+                m_FunctionListSis;
 
 public:
     Loader (void);
@@ -73,6 +77,14 @@ public:
     Version getApiVersion (void) const;
     CK_FUNCTION_LIST_PTR getApi (void) const {
         return m_FunctionList;
+    }
+    //  The functions of PKCS #11 3.2 (C_DecapsulateKey); nullptr for a library that does not have them
+    CK_FUNCTION_LIST_3_2_PTR getApi32 (void) const {
+        return m_FunctionList32;
+    }
+    //  The functions of the interface of SPECINFOSYSTEMS (SIS_SignMulti); nullptr for a library that does not have them
+    CK_SIS_FUNCTION_LIST_PTR getApiSis (void) const {
+        return m_FunctionListSis;
     }
 
 public:

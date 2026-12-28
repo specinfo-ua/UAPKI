@@ -30,12 +30,14 @@
 #include "cert-validator.h"
 #include <algorithm>
 #include "ba-utils.h"
+#include "cert-path-constraints.h"
 #include "macros-internal.h"
 #include "oid-utils.h"
 #include "parson-ba-utils.h"
 #include "parson-helper.h"
 #include "store-json.h"
 #include "time-util.h"
+#include "trust-list-update.h"
 #include "uapki-errors.h"
 #include "uapki-ns-util.h"
 #include "uapki-ns-verify.h"
@@ -62,10 +64,14 @@ CertChainItem::CertChainItem (
     : m_CertEntity(iCertEntity)
     , m_CerSubject(iCerSubject)
     , m_DataSource(DataSource::UNDEFINED)
+    , m_IsStatusInSignature(false)
     , m_CerIssuer(nullptr)
+    , m_VerifyStatus(Cert::VerifyStatus::UNDEFINED)
     , m_Trusted(iCerSubject ? iCerSubject->isTrusted() : false)
     , m_Expired(true)
     , m_ValidationType(Cert::ValidationType::UNDEFINED)
+    , m_ResultValidationByOcsp(std::make_shared<ResultValidationByOcsp>())
+    , m_KeyCompromiseTime(0)
 {
 }
 
@@ -73,12 +79,27 @@ CertChainItem::~CertChainItem (void)
 {
 }
 
+CertStatus CertChainItem::getCertStatus (void) const
+{
+    switch (m_ValidationType) {
+    case Cert::ValidationType::CRL:
+        return m_ResultValidationByCrl.certStatus;
+    case Cert::ValidationType::OCSP:
+        return (m_ResultValidationByOcsp->statusSignature == SignatureVerifyStatus::VALID)
+            ? m_ResultValidationByOcsp->singleResponseInfo.certStatus : CertStatus::UNDEFINED;
+    default:
+        return CertStatus::UNDEFINED;
+    }
+}
+
 bool CertChainItem::checkValidityTime (
         const uint64_t validateTime
 )
 {
-    const int ret = m_CerSubject->checkValidity(validateTime);
-    m_Expired = (ret != RET_OK);
+    //  Of a trust anchor only the name and the key are used (RFC 5280, 6.1.1 (d); ETSI TS 119 612, 5.5.3): until when it is trusted is told
+    //  by the application or by the trusted list, not by its certificate
+    const bool is_anchor = (m_CertEntity == CertEntity::ROOT) && m_Trusted;
+    m_Expired = !is_anchor && (m_CerSubject->checkValidity(validateTime) != RET_OK);
     return (!m_Expired);
 }
 
@@ -98,6 +119,7 @@ void CertChainItem::setCerItem (
 {
     m_CertEntity = certEntity;
     m_CerSubject = cerItem;
+    m_VerifyStatus = Cert::VerifyStatus::UNDEFINED;
 }
 
 void CertChainItem::setDataSource (
@@ -112,7 +134,7 @@ void CertChainItem::setIssuer (
 )
 {
     m_CerIssuer = cerIssuer;
-    (void)m_CerSubject->verify(m_CerIssuer);
+    (void)m_CerSubject->verify(m_CerIssuer, &m_VerifyStatus);
 }
 
 void CertChainItem::setRoot (void)
@@ -120,24 +142,107 @@ void CertChainItem::setRoot (void)
     m_CertEntity = CertEntity::ROOT;
     m_CerIssuer = m_CerSubject;
     m_ValidationType = Cert::ValidationType::NONE;
-    (void)m_CerSubject->verify(m_CerIssuer);
+    if (m_CerSubject->isSelfSigned()) {
+        (void)m_CerSubject->verify(m_CerIssuer, &m_VerifyStatus);
+    }
+}
+
+//  The CA itself signed the revocation data: its certificate of this path, a CA may have several ones of one key
+static void prefer_issuer (
+        Cert::CerItem* cerIssuer,
+        Cert::CerItem*& cerSigner
+)
+{
+    if (
+        cerIssuer && cerSigner && (ba_cmp(cerIssuer->getSpki(), cerSigner->getSpki()) == 0) &&
+        (ba_cmp(cerIssuer->getSubject(), cerSigner->getSubject()) == 0)
+    ) {
+        cerSigner = cerIssuer;
+    }
+}
+
+void CertChainItem::setResultValidationByOcsp (
+        const shared_ptr<ResultValidationByOcsp>& result
+)
+{
+    m_ResultValidationByOcsp = result;
+    if (result) {
+        prefer_issuer(m_CerIssuer, result->cerResponder);
+    }
+}
+
+void CertChainItem::setResultValidationByCrl (
+        const ResultValidationByCrl& result
+)
+{
+    m_ResultValidationByCrl = result;
+    prefer_issuer(m_CerIssuer, m_ResultValidationByCrl.cerIssuer);
+}
+
+uint64_t CertChainItem::getRevocationTime (void) const
+{
+    if (m_ValidationType == Cert::ValidationType::CRL) {
+        const bool is_revoked = (m_ResultValidationByCrl.certStatus == CertStatus::REVOKED);
+        const Crl::RevokedCertItem& entry = is_revoked ? m_ResultValidationByCrl.revokedCertItem : m_ResultValidationByCrl.revokedLater;
+        return ((is_revoked || m_ResultValidationByCrl.hasRevokedLater) && entry.isFinal()) ? entry.revocationDate : 0;
+    }
+    return ((m_ValidationType == Cert::ValidationType::OCSP) && isRevokedFinally()) ? m_ResultValidationByOcsp->singleResponseInfo.msRevocationTime : 0;
+}
+
+uint64_t CertChainItem::getStatusDataEnd (
+        const uint32_t freshness
+) const
+{
+    if (m_ValidationType == Cert::ValidationType::CRL) {
+        return m_ResultValidationByCrl.crlItem ? m_ResultValidationByCrl.crlItem->getNextUpdate() : 0;
+    }
+    if (m_ValidationType != Cert::ValidationType::OCSP) return 0;
+    const Ocsp::OcspHelper::SingleResponseInfo& single_resp = m_ResultValidationByOcsp->singleResponseInfo;
+    return (single_resp.msNextUpdate > 0) ? single_resp.msNextUpdate : (single_resp.msThisUpdate + (uint64_t)freshness * 1000);
+}
+
+bool CertChainItem::isStatusDataFresh (
+        const uint64_t msTime,
+        const uint32_t freshness
+) const
+{
+    if ((m_ValidationType == Cert::ValidationType::CRL) && m_ResultValidationByCrl.crlItem) {
+        const Crl::CrlItem* crl_item = m_ResultValidationByCrl.crlItem;
+        return UapkiNS::CertValidator::isStatusDataFresh(crl_item->getThisUpdate(), crl_item->getNextUpdate(), msTime, freshness);
+    }
+    if (m_ValidationType == Cert::ValidationType::OCSP) {
+        const Ocsp::OcspHelper::SingleResponseInfo& single_resp = m_ResultValidationByOcsp->singleResponseInfo;
+        return UapkiNS::CertValidator::isStatusDataFresh(single_resp.msThisUpdate, single_resp.msNextUpdate, msTime, freshness);
+    }
+    return true;
 }
 
 TsaKeyTrust tsaKeyTrust (
-        const CertChainItem& tsaItem
+        const CertChainItem& tsaItem,
+        uint64_t* msRevocationTime
 )
 {
+    if (tsaItem.getKeyCompromiseTime() > 0) {
+        if (msRevocationTime) {
+            *msRevocationTime = tsaItem.getKeyCompromiseTime();
+        }
+        return TsaKeyTrust::COMPROMISED;
+    }
+
     bool is_revoked = false;
+    uint64_t ms_revoked = 0;
     CrlReason reason = CrlReason::UNDEFINED;
     switch (tsaItem.getValidationType()) {
     case Cert::ValidationType::CRL: {
         const ResultValidationByCrl& by_crl = tsaItem.getResultValidationByCrl();
         if (by_crl.certStatus == CertStatus::REVOKED) {
             is_revoked = true;
+            ms_revoked = by_crl.revokedCertItem.revocationDate;
             reason = by_crl.revokedCertItem.crlReason;
         }
         else if (by_crl.hasRevokedLater) {
             is_revoked = true;
+            ms_revoked = by_crl.revokedLater.revocationDate;
             reason = by_crl.revokedLater.crlReason;
         }
         break;
@@ -149,12 +254,16 @@ TsaKeyTrust tsaKeyTrust (
             (by_ocsp.singleResponseInfo.certStatus == CertStatus::REVOKED)
         ) {
             is_revoked = true;
+            ms_revoked = by_ocsp.singleResponseInfo.msRevocationTime;
             reason = by_ocsp.singleResponseInfo.revocationReason;
         }
         break;
     }
     default:
         break;
+    }
+    if (msRevocationTime) {
+        *msRevocationTime = ms_revoked;
     }
     if (!is_revoked) return TsaKeyTrust::OK;
 
@@ -164,7 +273,6 @@ TsaKeyTrust tsaKeyTrust (
     case CrlReason::AA_COMPROMISE:
         return TsaKeyTrust::COMPROMISED;
     case CrlReason::UNDEFINED:
-    case CrlReason::UNSPECIFIED:
         return TsaKeyTrust::REASON_NOT_GIVEN;
     default:
         return TsaKeyTrust::OK;
@@ -176,7 +284,15 @@ void CertChainItem::setTrustAnchor (void)
     m_CerIssuer = m_CerSubject;
     m_ValidationType = Cert::ValidationType::NONE;
     m_Trusted = true;
-    (void)m_CerSubject->verify(m_CerIssuer);
+}
+
+Cert::VerifyStatus CertChainItem::getVerifyStatus (void) const
+{
+    if (!m_CerSubject) return Cert::VerifyStatus::UNDEFINED;
+    //  The end of the path that is not self-signed (a trust anchor of a trusted list): no signature is verified with its
+    //  own key (RFC 5280, 6.1); whether it is trusted is told by isTrusted()
+    if ((m_CerIssuer == m_CerSubject) && !m_CerSubject->isSelfSigned()) return Cert::VerifyStatus::VALID;
+    return m_VerifyStatus;
 }
 
 void CertChainItem::setValidationType (
@@ -313,8 +429,11 @@ CertValidator::CertValidator (void)
     , m_ValidationType(Cert::ValidationType::UNDEFINED)
     , m_CheckTrustedRoot(false)
     , m_CaRemovesExpiredCerts(false)
+    , m_DeltaCrlRequired(true)
     , m_RevocationMinThisUpdate(0)
     , m_StrictFreshnessTime(0)
+    , m_IsStatusKnown(false)
+    , m_OnlyKnownData(false)
 {
 }
 
@@ -378,8 +497,11 @@ bool CertValidator::init (
     m_LibConfig = iLibConfig;
     m_CerStore = iCerStore;
     m_CrlStore = iCrlStore;
+    if (!m_LibConfig || !m_CerStore || !m_CrlStore) return false;
 
-    return (m_LibConfig && m_CerStore && m_CrlStore);
+    //  Every method that builds a certification path starts here: a trusted list whose time has come is asked for first
+    updateTrustLists(*m_CerStore, m_LibConfig->getHttp());
+    return true;
 }
 
 void CertValidator::setValidationType (
@@ -422,13 +544,8 @@ int CertValidator::addChainItem (
     CertChainItem* new_item = new CertChainItem(certEntity, cerItem);
     *chainItem = new_item;
     if (!new_item) return RET_UAPKI_GENERAL_ERROR;
-    //  No revocation status is looked for (the chain above it is checked as usual, EN 319 412-1 5.2.1 NOTE 2).
-    //  id-pkix-ocsp-nocheck is for OCSP responders (RFC 6960, 4.2.2.2.1): in a TSA certificate it is forbidden
-    //  (checkChainConstraints) and does not hide a revocation - the status is checked as usual
-    if (
-        cerItem->isNoRevocationCheck() &&
-        !((certEntity == CertEntity::TSP) && cerItem->hasOcspNoCheckExtension())
-    ) {
+    //  No revocation status is looked for (the chain above it is checked as usual, EN 319 412-1 5.2.1 NOTE 2)
+    if (isStatusNotChecked(certEntity, cerItem)) {
         new_item->setValidationType(Cert::ValidationType::NONE);
     }
 
@@ -437,12 +554,75 @@ int CertValidator::addChainItem (
     return new_item->decodeName();
 }
 
+//  The issuers of a certificate: CA, not more intermediate certificates than pathLenConstraint, the name and policy
+//  constraints. certs - the certificate and its issuers one after another; hasAnchor - the last one is the trust anchor (or
+//  a self-signed root)
+static ChainConstraint checkIssuers (
+        const vector<const Cert::CerItem*>& certs,
+        const bool hasAnchor
+)
+{
+    size_t cnt_intermediates = 0;
+    for (size_t i = 1; i < certs.size(); i++) {
+        const Cert::CerItem* cer_issuer = certs[i];
+        //  As OpenSSL check_ca(): an intermediate CA has basicConstraints cA, a root without basicConstraints
+        //  is accepted with keyCertSign (legacy); keyCertSign itself is checked with the signature (CerItem::verify)
+        //  A CA certificate (not a trust anchor) without ocsp-nocheck and noRevAvail
+        if (
+            (cer_issuer->hasOcspNoCheckExtension() || cer_issuer->hasNoRevAvailExtension()) &&
+            !cer_issuer->isTrustAnchorCandidate()
+        ) {
+            return ChainConstraint::FORBIDDEN_EXTENSION;
+        }
+        if (!cer_issuer->getCertExtKeyUsage().isCa()) {
+            const bool legacy_root = cer_issuer->isSelfSigned() &&
+                !cer_issuer->getCertExtKeyUsage().isCaExtnPresent() &&
+                cer_issuer->keyUsageByBit(KeyUsage_keyCertSign);
+            if (!legacy_root) return ChainConstraint::ISSUER_NOT_CA;
+        }
+        const int path_len = cer_issuer->getCertExtKeyUsage().pathLen();
+        if ((path_len >= 0) && (cnt_intermediates > (size_t)path_len)) return ChainConstraint::PATH_LENGTH;
+
+        //  A self-issued certificate (key rollover) does not count, RFC 5280, 6.1.4 (l)
+        if (!sameName(cer_issuer->getSubject(), cer_issuer->getIssuer())) {
+            cnt_intermediates++;
+        }
+    }
+
+    //  The path of RFC 5280, 6.1: from the trust anchor, which is not a part of it, to the certificate
+    vector<const Cert::CerItem*> path(certs.rbegin(), certs.rend());
+    if (hasAnchor && !path.empty()) {
+        path.erase(path.begin());
+    }
+    switch (checkPathConstraints(path)) {
+    case PathConstraint::NAMES:     return ChainConstraint::NAME_CONSTRAINTS;
+    case PathConstraint::POLICIES:  return ChainConstraint::POLICY_CONSTRAINTS;
+    default:                        return ChainConstraint::NONE;
+    }
+}
+
+bool CertValidator::isValidPath (
+        const Cert::CerItem* cerItem,
+        const vector<Cert::CerItem*>& issuers,
+        const uint64_t msTrustTime,
+        const uint64_t msValidTime
+) const
+{
+    vector<const Cert::CerItem*> certs(issuers.begin(), issuers.end());
+    certs.insert(certs.begin(), cerItem);
+    return std::all_of(issuers.begin(), issuers.end(), [this, msTrustTime, msValidTime](const Cert::CerItem* it) {
+        return (it->isTrustedAt(msTrustTime) || (it->checkValidity(msValidTime) == RET_OK)) &&
+            ((it->getKeyUsage() == 0) || it->keyUsageByBit(KeyUsage_keyCertSign)) && !isExcludedIssuer(it);
+    }) && (checkIssuers(certs, true) == ChainConstraint::NONE);
+}
+
 int CertValidator::buildCertChain (
         const CertEntity certEntity,
         Cert::CerItem* cerItem,
         vector<CertChainItem*>& chainItems,
         CertChainItem** subjectItem,
-        const uint64_t msTrustTime
+        const uint64_t msTrustTime,
+        const uint64_t msValidTime
 )
 {
     if (!cerItem) return RET_UAPKI_INVALID_PARAMETER;
@@ -470,13 +650,35 @@ int CertValidator::buildCertChain (
 
     //  Issuers by the authority key id, up to a trusted or a self-signed certificate. Each link verifies the signature
     //  of its issuer; whether the root is trusted is decided by the caller (checkTrustedRoot, VERIFY)
-    const int ret_chain = m_CerStore->getChainCerts(cerItem, chain_certs, &ba_authkeyid_notfound);
+    int ret_chain = m_CerStore->getChainCerts(cerItem, chain_certs, &ba_authkeyid_notfound);
+    {
+        //  A path to a certificate trusted at the time is preferred, all its certificates valid then and its constraints met;
+        //  next - any path to a trusted one; without such a path - the one already found, it tells what is missing
+        const auto is_anchor = [trust_time](const Cert::CerItem& cerIssuer) -> bool { return cerIssuer.isTrustedAt(trust_time); };
+        const uint64_t valid_time = (msValidTime > 0) ? msValidTime : trust_time;
+        const auto is_valid = [this, cerItem, trust_time, valid_time](const vector<Cert::CerItem*>& issuers) -> bool { return isValidPath(cerItem, issuers, trust_time, valid_time); };
+        const auto is_valid_now = [this, cerItem, trust_time](const vector<Cert::CerItem*>& issuers) -> bool { return isValidPath(cerItem, issuers, trust_time, trust_time); };
+        const auto anchor = std::find_if(chain_certs.begin(), chain_certs.end(), [&is_anchor](const Cert::CerItem* it) { return is_anchor(*it); });
+        const bool is_trusted = (anchor != chain_certs.end());
+        if (
+            !(is_trusted && is_valid(vector<Cert::CerItem*>(chain_certs.begin(), anchor + 1))) && (
+                m_CerStore->findChainCerts(cerItem, is_anchor, is_valid, chain_certs) ||
+                ((valid_time != trust_time) && m_CerStore->findChainCerts(cerItem, is_anchor, is_valid_now, chain_certs)) ||
+                (!is_trusted && m_CerStore->findChainCerts(cerItem, is_anchor, nullptr, chain_certs))
+            )
+        ) {
+            ret_chain = RET_OK;
+        }
+    }
     if ((ret_chain != RET_OK) && (ret_chain != RET_UAPKI_CERT_ISSUER_NOT_FOUND)) return ret_chain;
 
     for (const auto& it : chain_certs) {
         added_cci->setIssuer(it);
         ret = addChainItem(chainItems, CertEntity::INTERMEDIATE, it, &added_cci, is_newitem);
         if (ret != RET_OK) return ret;
+        //  The path of a signer of revocation data has come to a certificate of the path already built: the rest of it is
+        //  there, and another certificate of the same issuer does not take its place
+        if (!is_newitem && added_cci->getIssuer()) return RET_OK;
         //  The chain ends at the first certificate trusted at the time: the trust anchor (RFC 5280, 6.1), whether
         //  it is self-signed or not. What is above it is not a part of the path
         const bool is_trusted = it->isTrustedAt(trust_time);
@@ -550,7 +752,7 @@ int CertValidator::getStatus (
 
     int ret = RET_OK;
     vector<CertChainItem*> chain;
-    vector<Cert::CerItem*> obtained_certs;
+    vector<Cert::CerItem*> ocsp_signers, crl_signers;
     CertChainItem* root = nullptr;
     bool is_tsa_anchor = false;
 
@@ -589,26 +791,16 @@ int CertValidator::getStatus (
     //  the certificate is used only with the status "good" (validateByOcsp() and validateByCrl() report
     //  a status, the error is only that it is not obtained)
     for (const auto it : chain) {
-        if ((it == root) || it->getSubject()->isNoRevocationCheck()) continue;
-        if (m_ValidationType == Cert::ValidationType::OCSP) {
-            //  The responder is checked in validateByOcsp(): authorized for the issuer (RFC 6960)
-            DO(validateByOcsp(
-                it->getSubject(),
-                it->getIssuer(),
-                it->getResultValidationByOcsp()
-            ));
-            DO(certStatusToError(it->getResultValidationByOcsp().singleResponseInfo.certStatus));
-            DO(addUniqueItem(obtained_certs, it->getResultValidationByOcsp().cerResponder));
+        if ((it == root) || isStatusNotChecked(it->getCertEntity(), it->getSubject())) continue;
+        //  The CA of a certificate may give its status only by CRL (usual for the certificates of CAs), as VERIFY
+        const Cert::CerItem::Uris& uris = it->getSubject()->getUris();
+        const bool is_only_crl = uris.ocsp.empty() && !uris.fullCrl.empty();
+        DO(validateStatus(*it, validateTime, (m_ValidationType == Cert::ValidationType::OCSP) && !is_only_crl));
+        if (it->getValidationType() == Cert::ValidationType::OCSP) {
+            DO(addUniqueItem(ocsp_signers, it->getResultValidationByOcsp().cerResponder));
         }
-        else if (m_ValidationType == Cert::ValidationType::CRL) {
-            DO(validateByCrl(
-                it->getSubject(),
-                validateTime,
-                true,
-                it->getResultValidationByCrl()
-            ));
-            DO(certStatusToError(it->getResultValidationByCrl().certStatus));
-            DO(addUniqueItem(obtained_certs, it->getResultValidationByCrl().cerIssuer));
+        else {
+            DO(addUniqueItem(crl_signers, it->getResultValidationByCrl().cerIssuer));
         }
     }
 
@@ -626,16 +818,120 @@ int CertValidator::getStatus (
     }
 
     //  check obtained certs: the status of a delegated OCSP responder (unless id-pkix-ocsp-nocheck)
-    for (auto it_obtcert : obtained_certs) {
-        if (findItemByCertId(chain, it_obtcert)) continue;
-        if (m_ValidationType == Cert::ValidationType::OCSP) {
-            DO(checkResponderStatus(it_obtcert));
-        }
-        DO(addUniqueItem(
-            m_ObtainedCerts,
-            (m_ValidationType == Cert::ValidationType::OCSP) ? CertEntity::OCSP : CertEntity::CRL,
-            it_obtcert
+    for (const auto it : ocsp_signers) {
+        if (findItemByCertId(chain, it)) continue;
+        DO(checkResponderStatus(it));
+        DO(addUniqueItem(m_ObtainedCerts, CertEntity::OCSP, it));
+    }
+    for (const auto it : crl_signers) {
+        if (findItemByCertId(chain, it)) continue;
+        DO(addUniqueItem(m_ObtainedCerts, CertEntity::CRL, it));
+    }
+
+cleanup:
+    return ret;
+}
+
+int CertValidator::validateStatus (
+        CertChainItem& chainItem,
+        const uint64_t validateTime,
+        const bool byOcsp
+)
+{
+    int ret = RET_OK;
+
+    if (byOcsp) {
+        //  The responder is checked in validateByOcsp(): authorized for the issuer (RFC 6960)
+        DO(validateByOcsp(
+            chainItem.getSubject(),
+            chainItem.getIssuer(),
+            chainItem.getResultValidationByOcsp()
         ));
+        if (!chainItem.getResultValidationByOcsp().signedBySubject) {
+            chainItem.setValidationType(Cert::ValidationType::OCSP);
+            DO(certStatusToError(chainItem.getResultValidationByOcsp().singleResponseInfo.certStatus));
+            return isRevokedByKnownCrl(chainItem.getSubject()) ? RET_UAPKI_CERT_STATUS_REVOKED : RET_OK;
+        }
+    }
+    DO(validateByCrl(
+        chainItem.getSubject(),
+        validateTime,
+        true,
+        chainItem.getResultValidationByCrl()
+    ));
+    chainItem.setValidationType(Cert::ValidationType::CRL);
+    DO(certStatusToError(chainItem.getResultValidationByCrl().certStatus));
+
+cleanup:
+    return ret;
+}
+
+int CertValidator::obtainFreshData (
+        CertChainItem& chainItem,
+        const bool byOcsp,
+        const uint64_t msTime,
+        const uint32_t freshness
+)
+{
+    if ((freshness > 0) && chainItem.isStatusDataFresh(msTime, freshness)) return RET_OK;
+
+    for (int repeated = 0; ; repeated++) {
+        //  An OCSP response is asked for; a CRL is downloaded unless the store has one issued after the time
+        chainItem.setResultValidationByOcsp(std::make_shared<ResultValidationByOcsp>());
+        chainItem.setResultValidationByCrl(ResultValidationByCrl());
+        setRevocationMinThisUpdate(byOcsp ? REVOCATION_FROM_NETWORK : msTime);
+        const int ret = validateStatus(chainItem, TimeUtil::mtimeNow(), byOcsp);
+        setRevocationMinThisUpdate(0);
+        if (ret != RET_OK) return ret;
+        if (chainItem.isStatusDataFresh(msTime, freshness)) return RET_OK;
+
+        //  The clocks of a time-stamping service and of an OCSP responder may differ: with 0 a response issued no more
+        //  than CLOCKS_DIFFERENCE_MS before the time is asked for again a second later, twice at most
+        if (!byOcsp || (freshness > 0) || (repeated == 2) || !chainItem.isStatusDataFresh(msTime - CLOCKS_DIFFERENCE_MS, 0)) {
+            return RET_UAPKI_CERT_STATUS_UNKNOWN;
+        }
+        TimeUtil::msSleep(1000);
+    }
+}
+
+int CertValidator::obtainFreshStatus (
+        const uint64_t msTime,
+        const uint32_t freshness
+)
+{
+    int ret = RET_OK;
+    vector<Cert::CerItem*> responders;
+
+    //  The certificates getStatus() determined the status of, the same way: by OCSP or by CRL
+    for (const auto it : m_CertChain) {
+        const bool by_ocsp = (it->getValidationType() == Cert::ValidationType::OCSP);
+        if (!by_ocsp && (it->getValidationType() != Cert::ValidationType::CRL)) continue;
+        DO(obtainFreshData(*it, by_ocsp, msTime, freshness));
+        if (it->getValidationType() == Cert::ValidationType::OCSP) {
+            DO(addUniqueItem(responders, it->getResultValidationByOcsp().cerResponder));
+        }
+        else if (!findItemByCertId(m_CertChain, it->getResultValidationByCrl().cerIssuer)) {
+            DO(addUniqueItem(m_ObtainedCerts, CertEntity::CRL, it->getResultValidationByCrl().cerIssuer));
+        }
+    }
+
+    //  The certificates of the OCSP responders without id-pkix-ocsp-nocheck, as VERIFY: by OCSP if the certificate names
+    //  its responder, else by CRL
+    for (const auto it : responders) {
+        if (findItemByCertId(m_CertChain, it) || isStatusNotChecked(CertEntity::OCSP, it)) continue;
+        DO(addUniqueItem(m_ObtainedCerts, CertEntity::OCSP, it));
+
+        const bool by_ocsp = !it->getUris().ocsp.empty();
+        CertChainItem responder(CertEntity::OCSP, it);
+        Cert::CerItem* cer_issuer = nullptr;
+        bool is_selfsigned = false;
+        DO(m_CerStore->getIssuerCert(it, &cer_issuer, is_selfsigned));
+        responder.setIssuer(cer_issuer);
+        if (freshness > 0) {
+            //  What the caches have is used if it meets the freshness
+            DO(validateStatus(responder, TimeUtil::mtimeNow(), by_ocsp));
+        }
+        DO(obtainFreshData(responder, by_ocsp, msTime, freshness));
     }
 
 cleanup:
@@ -646,7 +942,7 @@ int CertValidator::checkResponderStatus (
         Cert::CerItem* cerResponder
 )
 {
-    if (cerResponder->isNoRevocationCheck() || cerResponder->getUris().ocsp.empty()) return RET_OK;
+    if (isStatusNotChecked(CertEntity::OCSP, cerResponder) || cerResponder->getUris().ocsp.empty()) return RET_OK;
 
     int ret = RET_OK;
     Cert::CerItem* cer_issuer = nullptr;
@@ -655,8 +951,9 @@ int CertValidator::checkResponderStatus (
 
     DO(m_CerStore->getIssuerCert(cerResponder, &cer_issuer, is_selfsigned));
     DO(validateByOcsp(cerResponder, cer_issuer, result_validation));
-    //  A response of a responder that is not proven good proves nothing
-    if (result_validation.singleResponseInfo.certStatus != CertStatus::GOOD) {
+    //  A response of a responder that is not proven good proves nothing. The responder of its own certificate tells nothing
+    //  about it: there is nobody else to ask, as for a responder without an OCSP address
+    if ((result_validation.singleResponseInfo.certStatus != CertStatus::GOOD) && !result_validation.signedBySubject) {
         SET_ERROR(RET_UAPKI_OCSP_RESPONSE_VERIFY_FAILED);
     }
 
@@ -689,7 +986,7 @@ int CertValidator::obtainTsaAnchorStatus (
     if (
         (m_CerStore->getIssuerCert(cerTsa, &cer_issuer, is_selfsigned) != RET_OK) ||
         !cer_issuer ||
-        (cerTsa->verifySignatureBy(cer_issuer->getSpki()) != RET_OK)
+        !m_CerStore->isSignedBy(*cerTsa, *cer_issuer)
     ) return RET_OK;
 
     int ret = addUniqueItem(m_ObtainedCerts, CertEntity::INTERMEDIATE, cer_issuer);
@@ -771,7 +1068,8 @@ int CertValidator::validateByCrl (
         const uint64_t validateTime,
         const bool needUpdateCert,
         ResultValidationByCrl& resultValidation,
-        JSON_Object* joResult
+        JSON_Object* joResult,
+        const bool onlyKnown
 )
 {
     if (!cerSubject) return RET_UAPKI_INVALID_PARAMETER;
@@ -783,54 +1081,32 @@ int CertValidator::validateByCrl (
     Crl::CrlItem* crl_full = nullptr;
     CertStatus cert_status = CertStatus::UNDEFINED;
     vector<const Crl::RevokedCertItem*> revoked_items;
-    JSON_Object* joDelta = nullptr;
-    JSON_Object* joFull = nullptr;
-    const ByteArray* ba_crlnumber = nullptr;
 
     if (joResult) {
         DO_JSON(json_object_set_string(joResult, "status", Crl::certStatusToStr(resultValidation.certStatus)));
         DO_JSON(json_object_set_value(joResult, "full", json_value_init_object()));
-        joFull = json_object_get_object(joResult, "full");
     }
-    DO(getCrl(
-        *m_CrlStore,
-        *m_CerStore,
-        cerSubject,
-        validateTime,
-        &ba_crlnumber,
-        &crl_item,
-        &resultValidation.cerIssuer,
-        joFull
-    ));
-    DEBUG_OUTCON(printf("validateByCrl(), ba_crlnumber: "); ba_print(stdout, ba_crlnumber));
-    DO(crl_item->revokedCerts(cerSubject, revoked_items));
-    resultValidation.crlItem = crl_item;
-    resultValidation.issuedAfterExpiration = false;
-    crl_full = crl_item;
-    resultValidation.crlFull = crl_full;
-
-    if (
-        m_CrlStore->useDeltaCrl() &&
-        !cerSubject->getUris().deltaCrl.empty()
-    ) {
-        Cert::CerItem* cer_crlsigner = nullptr;
-        if (joResult) {
-            DO_JSON(json_object_set_value(joResult, "delta", json_value_init_object()));
-            joDelta = json_object_get_object(joResult, "delta");
+    ret = getCrls(cerSubject, validateTime, onlyKnown, resultValidation, joResult);
+    if (ret == RET_OK) {
+        DO(resultValidation.crlFull->revokedCerts(cerSubject, revoked_items));
+        //  The entries of a delta CRL that is not newer than the full one are in the full one
+        if (ba_cmp(resultValidation.crlItem->getCrlNumber(), resultValidation.crlFull->getCrlNumber()) > 0) {
+            DO(resultValidation.crlItem->revokedCerts(cerSubject, revoked_items));
         }
-        DO(getCrl(
-            *m_CrlStore,
-            *m_CerStore,
-            cerSubject,
-            validateTime,
-            &ba_crlnumber,
-            &crl_item,
-            &cer_crlsigner,
-            joDelta
-        ));
-        DO(crl_item->revokedCerts(cerSubject, revoked_items));
-        resultValidation.crlItem = crl_item;
     }
+    if (
+        std::none_of(revoked_items.begin(), revoked_items.end(), [](const Crl::RevokedCertItem* it) { return it->isFinal(); }) &&
+        findRevocation(cerSubject, resultValidation, revoked_items)
+    ) {
+        ret = RET_OK;
+        if (joResult) {
+            DO(json_object_set_base64(json_object_get_object(joResult, "full"), "crlId", resultValidation.crlFull->getCrlId()));
+        }
+    }
+    crl_full = resultValidation.crlFull;
+    crl_item = resultValidation.crlItem;
+    resultValidation.issuedAfterExpiration = false;
+    DO(ret);
 
     DEBUG_OUTCON(for (auto& it : revoked_items) {
         printf("revocationDate: %lld  crlReason: %i  invalidityDate: %lld\n", it->revocationDate, it->crlReason, it->invalidityDate);
@@ -845,7 +1121,7 @@ int CertValidator::validateByCrl (
     //  Good at the time, revoked later: the entry is kept (the time-stamps of a TSA, see tsaKeyTrust())
     resultValidation.hasRevokedLater = false;
     if (resultValidation.certStatus == CertStatus::GOOD) {
-        for (const auto& it : revoked_items) {
+        for (const auto& it : Crl::entriesInForce(revoked_items)) {
             if ((it->crlReason == CrlReason::REMOVE_FROM_CRL) || (it->revocationDate <= validateTime)) continue;
             //  the entry of a compromise, or without a reason, is the one that matters
             const bool is_bad = (it->crlReason == CrlReason::UNDEFINED) || (it->crlReason == CrlReason::UNSPECIFIED) ||
@@ -860,9 +1136,11 @@ int CertValidator::validateByCrl (
     }
     //  Not in a CRL (full or delta) issued after the certificate expired: not proven not revoked
     if (
-        (resultValidation.certStatus == CertStatus::GOOD) && (
-            !revocationCoversCert(cerSubject, crl_full->getThisUpdate(), crl_full->getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts) ||
-            !revocationCoversCert(cerSubject, crl_item->getThisUpdate(), crl_item->getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts)
+        (resultValidation.certStatus == CertStatus::GOOD) && !resultValidation.hasRevokedLater && (
+            !revocationCoversCert(cerSubject, crl_full->getThisUpdate(), crl_full->getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts,
+                resultValidation.cerIssuer->expiredCertsSince(crl_full->getThisUpdate())) ||
+            !revocationCoversCert(cerSubject, crl_item->getThisUpdate(), crl_item->getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts,
+                resultValidation.cerIssuer->expiredCertsSince(crl_item->getThisUpdate()))
         )
     ) {
         resultValidation.certStatus = CertStatus::UNDEFINED;
@@ -898,7 +1176,7 @@ cleanup:
     case RET_UAPKI_OFFLINE_MODE:
     case RET_UAPKI_CRL_NOT_DOWNLOADED:
     case RET_UAPKI_CRL_NOT_FOUND:
-        (void)addExpectedCrl(cerSubject, crl_item);
+        (void)addExpectedCrl(cerSubject, crl_full);
         break;
     default: break;
     }
@@ -941,9 +1219,15 @@ int CertValidator::validateByOcsp (
     ) {
         certstatusinfo_by_ocsp.needUpdate = true;
     }
+    if (!m_ExcludedSigners.empty()) {
+        certstatusinfo_by_ocsp.needUpdate = true;
+    }
     if (certstatusinfo_by_ocsp.needUpdate) {
         vector<string> shuffled_uris;
 
+        if (m_OnlyKnownData) {
+            SET_ERROR(RET_UAPKI_OFFLINE_MODE);
+        }
         if (cerSubject->getUris().ocsp.empty()) {
             SET_ERROR(RET_UAPKI_OCSP_URL_NOT_PRESENT);
         }
@@ -957,7 +1241,8 @@ int CertValidator::validateByOcsp (
             cerSubject->getOcspHashAlgo(),
             cerIssuer->getSubject(),
             sba_issuerpublickey.get(),
-            cerSubject->getSerialNumber()
+            cerSubject->getSerialNumber(),
+            cerSubject->isSerialNumberNegative()
         ));
         if (ocsp_params.nonceLen > 0) {
             DO(ocsp_helper.genNonce(ocsp_params.nonceLen));
@@ -971,6 +1256,10 @@ int CertValidator::validateByOcsp (
         int err_last = RET_UAPKI_OCSP_NOT_RESPONDING;
         for (auto& it : shuffled_uris) {
             sba_ocspresponse.clear();
+            if (isFailedRequest(it) || (m_IsStatusKnown && m_CrlStore->isUnreachable(it))) {
+                ret = err_last;
+                continue;
+            }
             ret = HttpHelper::post(
                 m_LibConfig->getHttp(),
                 it,
@@ -979,6 +1268,8 @@ int CertValidator::validateByOcsp (
                 &sba_ocspresponse
             );
             if (ret != RET_OK) {
+                setFailedRequest(it);
+                m_CrlStore->setUnreachable(it);
                 err_last = ret;
                 continue;
             }
@@ -1018,6 +1309,7 @@ int CertValidator::validateByOcsp (
             DO(processResponseData(
                 ocsp_helper,
                 cerSubject->getSerialNumber(),
+                cerSubject->isSerialNumberNegative(),
                 cerIssuer,
                 resultValidation,
                 nullptr,
@@ -1028,6 +1320,14 @@ int CertValidator::validateByOcsp (
             DO(ocsp_helper.getOcspIdentifier(&resultValidation.ocspIdentifier));
             if (!resultValidation.ocspResponse.set(ba_copy_with_alloc(pba_ocspresponse, 0, 0))) {
                 SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+            }
+
+            resultValidation.signedBySubject = isSignedBySubject(resultValidation, cerSubject, cerIssuer);
+            if (resultValidation.signedBySubject || isExcludedSigner(resultValidation.cerResponder)) {
+                resultValidation.singleResponseInfo.certStatus = CertStatus::UNDEFINED;
+                if (joResult) {
+                    DO_JSON(json_object_set_string(joResult, "status", Crl::certStatusToStr(CertStatus::UNDEFINED)));
+                }
             }
 
             const uint64_t time_now = TimeUtil::mtimeNow();
@@ -1055,7 +1355,8 @@ int CertValidator::validateByOcsp (
             //  "Good" by a response issued after the certificate expired: not proven (the cache keeps the response)
             resultValidation.issuedAfterExpiration = (
                 (single_resp.certStatus == CertStatus::GOOD) &&
-                !revocationCoversCert(cerSubject, single_resp.msThisUpdate, single_resp.msArchiveCutoff, m_CaRemovesExpiredCerts)
+                !revocationCoversCert(cerSubject, single_resp.msThisUpdate, single_resp.msArchiveCutoff, m_CaRemovesExpiredCerts,
+                    expiredCertsSinceByList(resultValidation.cerResponder, cerIssuer, single_resp.msThisUpdate))
             );
             if (resultValidation.issuedAfterExpiration) {
                 resultValidation.singleResponseInfo.certStatus = CertStatus::UNDEFINED;
@@ -1071,6 +1372,45 @@ int CertValidator::validateByOcsp (
 
 cleanup:
     return ret;
+}
+
+bool isSignedBySubject (
+        const ResultValidationByOcsp& resultValidation,
+        const Cert::CerItem* cerSubject,
+        const Cert::CerItem* cerIssuer
+)
+{
+    return resultValidation.cerResponder && cerSubject && cerIssuer &&
+        (resultValidation.singleResponseInfo.certStatus == CertStatus::GOOD) &&
+        (ba_cmp(resultValidation.cerResponder->getSpki(), cerSubject->getSpki()) == 0) &&
+        (ba_cmp(resultValidation.cerResponder->getSpki(), cerIssuer->getSpki()) != 0);
+}
+
+bool isStatusDataFresh (
+        const uint64_t msThisUpdate,
+        const uint64_t msNextUpdate,
+        const uint64_t msTime,
+        const uint32_t freshness
+)
+{
+    if (freshness == 0) return (msThisUpdate >= msTime);
+    if (msNextUpdate > 0) return (msNextUpdate > msTime);
+    return (msThisUpdate + (uint64_t)freshness * 1000 > msTime);
+}
+
+uint64_t freshnessTime (
+        const uint64_t msSignatureTimeStamp,
+        const uint32_t freshness
+)
+{
+    //  A time of whole seconds is not waited for: what is issued in that second is issued not earlier
+    if ((freshness > 0) || (msSignatureTimeStamp % 1000 == 0)) return msSignatureTimeStamp;
+
+    const uint64_t ms_next = (msSignatureTimeStamp / 1000 + 1) * 1000;
+    for (uint32_t ms_waited = 0; (ms_waited < 1000) && (TimeUtil::mtimeNow() < ms_next); ms_waited += 20) {
+        TimeUtil::msSleep(20);
+    }
+    return ms_next;
 }
 
 int CertValidator::addExpectedCert (
@@ -1186,6 +1526,18 @@ int CertValidator::addExpectedCrl (
     return expcrl_item->set(cerSubject, crlFull);
 }
 
+void CertValidator::removeExpectedCrls (
+        const std::function<bool(const ExpectedCrlItem&)>& isNotNeeded
+)
+{
+    vector<ExpectedCrlItem*> items;
+    for (const auto& it : m_ExpectedCrls) {
+        if (isNotNeeded(*it)) delete it;
+        else items.push_back(it);
+    }
+    m_ExpectedCrls = items;
+}
+
 int CertValidator::addExpectedCrls (
         const vector<ExpectedCrlItem*>& expectedCrls
 )
@@ -1263,166 +1615,352 @@ cleanup:
     return ret;
 }
 
+static bool tells_of_hold (
+        Crl::CrlItem& crlItem,
+        const Cert::CerItem* cerSubject
+)
+{
+    vector<const Crl::RevokedCertItem*> entries;
+    const bool rv = (crlItem.revokedCerts(cerSubject, entries) == RET_OK) && !entries.empty() &&
+        (entries.back()->crlReason == CrlReason::CERTIFICATE_HOLD);
+    for (const auto& it : entries) {
+        delete it;
+    }
+    return rv;
+}
+
+int CertValidator::findKnownCrl (
+        const CrlQuery& query,
+        const bool isOwn,
+        Crl::CrlItem** crlItem,
+        Cert::CerItem** cerCrlSigner
+)
+{
+    int rv_error = RET_UAPKI_CRL_NOT_FOUND;
+    Crl::CrlItem* crl_notverified = nullptr;
+    const uint64_t time_now = TimeUtil::mtimeNow();
+
+    *crlItem = nullptr;
+    for (const auto& it : m_CrlStore->getCrls(query.cerSubject, query.crlFull ? Crl::Type::DELTA : Crl::Type::FULL, isOwn)) {
+        //  RFC 5280, 5.2.4 and 6.3.3 (c): a delta CRL is signed with the key of the full one
+        if (query.crlFull && (ba_cmp(it->getAuthorityKeyId(), query.crlFull->getAuthorityKeyId()) != 0)) continue;
+        if (query.baMinNumber && (ba_cmp(it->getCrlNumber(), query.baMinNumber) < 0)) continue;
+        if (
+            (it->getNextUpdate() < query.validateTime) ||
+            //  Issued before the required time: downloaded again (AUGMENT_CMS: revocationFreshness)
+            ((m_RevocationMinThisUpdate > 0) && (it->getThisUpdate() < m_RevocationMinThisUpdate)) ||
+            //  The strict freshness: issued before the required time and its nextUpdate is reached - a newer one
+            //  is issued by now (a CRL of the signature is not expired at the time the signature is validated for)
+            ((m_StrictFreshnessTime > 0) && (it->getThisUpdate() < m_StrictFreshnessTime) && (it->getNextUpdate() <= time_now))
+        ) {
+            if (rv_error == RET_UAPKI_CRL_NOT_FOUND) rv_error = RET_UAPKI_CRL_EXPIRED;
+            //  The latest issued data is used (ETSI EN 319 102-1, 5.2.6.4, step 4): an older CRL that is still in force does not know what this one tells -
+            //  a newer one is to be downloaded; without the network it does not prove that a hold is over
+            Cert::CerItem* cer_newest = nullptr;
+            if (
+                !*crlItem && (query.onlyNewest || tells_of_hold(*it, query.cerSubject)) &&
+                (verifyCrlSigner(*it, query.cerSubject, *m_CerStore, &cer_newest) == RET_OK) && !isExcludedSigner(cer_newest)
+            ) return RET_UAPKI_CRL_EXPIRED;
+            continue;
+        }
+
+        //  The signer and the signature (also of a cached CRL: it may come from ADD_CRL)
+        Cert::CerItem* cer_signer = nullptr;
+        const int ret = verifyCrlSigner(*it, query.cerSubject, *m_CerStore, &cer_signer);
+        if (ret != RET_OK) {
+            if (!crl_notverified) {
+                crl_notverified = it;
+                rv_error = ret;
+            }
+            continue;
+        }
+        if (isExcludedSigner(cer_signer)) continue;
+
+        //  The newest one is taken, but better one that tells about the certificate: a CRL issued after the certificate expired
+        //  may not have it any more, a delta CRL may be for a newer full one
+        const bool is_better = query.crlFull
+            ? (ba_cmp(it->getDeltaCrl(), query.crlFull->getCrlNumber()) <= 0)
+            : revocationCoversCert(query.cerSubject, it->getThisUpdate(), it->getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts,
+                cer_signer->expiredCertsSince(it->getThisUpdate()));
+        if (!*crlItem || is_better) {
+            *crlItem = it;
+            *cerCrlSigner = cer_signer;
+        }
+        if (is_better) break;
+    }
+    if (*crlItem) return RET_OK;
+
+    *crlItem = crl_notverified;
+    return rv_error;
+}
+
+int CertValidator::downloadCrl (
+        const CrlQuery& query,
+        const vector<string>& uris,
+        Crl::CrlItem** crlItem,
+        Cert::CerItem** cerCrlSigner
+)
+{
+    //  All the distribution points of the certificate: the next one if a point does not respond, gives
+    //  not a CRL of the issuer of this certificate or an expired one
+    int rv_error = RET_UAPKI_CRL_NOT_DOWNLOADED;
+    for (const auto& it : HttpHelper::randomURIs(uris)) {
+        SmartBA sba_crl;
+        Crl::CrlItem* crl_item = nullptr;
+        bool is_unique = false;
+
+        if (isFailedRequest(it) || (query.hasFallback && m_CrlStore->isUnreachable(it))) continue;
+        //  The address did not respond to the request that was served while this one waited for its turn
+        if (m_CrlStore->getUnreachableTime(it) > query.msQueued) {
+            setFailedRequest(it);
+            continue;
+        }
+        //  Of this key of the CA: a new key may have the same address
+        const string s_keyid = Util::baToHex(query.cerSubject->getAuthorityKeyId());
+        const bool is_known = m_CrlStore->findDownloaded(it, [this, &query, &s_keyid](const Crl::CrlItem& crl) {
+            return crl.isObtainedFor(s_keyid) && (crl.getNextUpdate() > std::max(query.validateTime, TimeUtil::mtimeNow())) &&
+                (crl.getThisUpdate() >= std::max(m_RevocationMinThisUpdate, m_StrictFreshnessTime)) &&
+                (!query.baMinNumber || (ba_cmp(crl.getCrlNumber(), query.baMinNumber) >= 0));
+        }, &sba_crl);
+        if (!is_known && (HttpHelper::get(m_LibConfig->getHttp(), it, &sba_crl) != RET_OK)) {
+            setFailedRequest(it);
+            m_CrlStore->setUnreachable(it);
+            rv_error = RET_UAPKI_CRL_NOT_DOWNLOADED;
+            continue;
+        }
+        DEBUG_OUTCON(printf("CertValidator::downloadCrl(), url: '%s', size: %zu\n", it.c_str(), sba_crl.size()));
+
+        //  The same way into the cache as ADD_CRL, plus: signed by the issuer of this certificate
+        int ret = addCrlToStore(*m_CrlStore, *m_CerStore, sba_crl.get(), true, query.cerSubject, is_unique, &crl_item);
+        if (ret == RET_OK) {
+            m_CrlStore->setObtainedFor(crl_item, query.cerSubject, it);
+            ret = verifyCrlSigner(*crl_item, query.cerSubject, *m_CerStore, cerCrlSigner);
+        }
+        if ((ret == RET_OK) && isExcludedSigner(*cerCrlSigner)) {
+            ret = RET_UAPKI_CRL_NOT_FOUND;
+        }
+        if ((ret == RET_OK) && (crl_item->getNextUpdate() < query.validateTime)) {
+            ret = RET_UAPKI_CRL_EXPIRED;
+        }
+        if ((ret == RET_OK) && query.baMinNumber && (ba_cmp(crl_item->getCrlNumber(), query.baMinNumber) < 0)) {
+            ret = RET_UAPKI_CRL_NOT_FOUND;
+        }
+        if (ret == RET_OK) {
+            *crlItem = crl_item;
+            return RET_OK;
+        }
+        rv_error = ret;
+    }
+    return rv_error;
+}
+
 int CertValidator::getCrl (
-        Crl::CrlStore& crlStore,
-        Cert::CerStore& cerStore,
-        const Cert::CerItem* cerSubject,
-        const uint64_t validateTime,
-        const ByteArray** baCrlNumber,
+        const CrlQuery& query,
         Crl::CrlItem** crlItem,
         Cert::CerItem** cerCrlSigner,
+        bool& isOtherKey,
         JSON_Object* joResult
 )
 {
-    int ret = RET_OK, err_crl = RET_OK;
-    const bool is_full = (*baCrlNumber == nullptr);
+    const Cert::CerItem::Uris& uris = query.cerSubject->getUris();
+    //  RFC 5280, 6.3.3 (a)(2): "either the certificate or the CRL contains the freshest CRL extension"
+    const vector<string>& uris_crl = !query.crlFull ? uris.fullCrl : (uris.deltaCrl.empty() ? query.crlFull->getUris().deltaCrl : uris.deltaCrl);
+    const bool is_offline = query.onlyKnown || m_OnlyKnownData || m_LibConfig->getOffline();
     Crl::CrlItem* crl_item = nullptr;
-    const Cert::CerItem::Uris& uris = cerSubject->getUris();
-    vector<string> uris_crl;
-    SmartBA sba_crl;
 
-    uris_crl = (is_full) ? uris.fullCrl : uris.deltaCrl;
+    isOtherKey = false;
     if (joResult) {
-        const string s_url = Util::joinStrings(uris_crl);
-        DO_JSON(json_object_set_string(joResult, "url", s_url.c_str()));
-    }
-    if (uris_crl.empty()) {
-        SET_ERROR(RET_UAPKI_CRL_URL_NOT_PRESENT);
+        (void)json_object_set_string(joResult, "url", Util::joinStrings(uris_crl).c_str());
     }
 
-    crl_item = crlStore.getCrl(
-        cerSubject->getAuthorityKeyId(),
-        is_full ? Crl::Type::FULL : Crl::Type::DELTA,
-        uris.deltaCrl,
-        cerSubject
-    );
-
-    {   // Download coordination is separate from the item and store locks.
-        // Recheck after acquiring it: another request may have refreshed the CRL.
-        const auto download_gate = crlStore.getDownloadMutex(cerSubject->getAuthorityKeyId());
-        lock_guard<mutex> lock(*download_gate);
-        crl_item = crlStore.getCrl(cerSubject->getAuthorityKeyId(),
-            is_full ? Crl::Type::FULL : Crl::Type::DELTA, uris.deltaCrl, cerSubject);
-
-        if (crl_item) {
-            if (crl_item->getNextUpdate() < validateTime) {
-                DEBUG_OUTCON(puts("CertValidator::getCrl(), need get newest CRL"));
-                err_crl = RET_UAPKI_CRL_EXPIRED;
-                crl_item = nullptr;
-            }
-            //  Issued before the required time: downloaded again (AUGMENT_CMS: revocationFreshness)
-            else if ((m_RevocationMinThisUpdate > 0) && (crl_item->getThisUpdate() < m_RevocationMinThisUpdate)) {
-                err_crl = RET_UAPKI_CRL_EXPIRED;
-                crl_item = nullptr;
-            }
-            //  The strict freshness: issued before the required time and its nextUpdate is reached - a newer one
-            //  is issued by now (a CRL of the signature is not expired at the time the signature is validated for)
-            else if (
-                (m_StrictFreshnessTime > 0) && (crl_item->getThisUpdate() < m_StrictFreshnessTime) &&
-                (crl_item->getNextUpdate() <= TimeUtil::mtimeNow())
-            ) {
-                err_crl = RET_UAPKI_CRL_EXPIRED;
-                crl_item = nullptr;
+    CrlQuery query_newest = query;
+    query_newest.onlyNewest = !is_offline && !uris_crl.empty();
+    int ret = findKnownCrl(query_newest, true, &crl_item, cerCrlSigner);
+    if ((ret != RET_OK) && query_newest.onlyNewest) {
+        //  Download coordination is separate from the item and store locks.
+        //  Recheck after acquiring it: another request may have refreshed the CRL.
+        query_newest.msQueued = TimeUtil::mtimeNow();
+        lock_guard<mutex> lock(m_CrlStore->getDownloadMutex(query.cerSubject->getAuthorityKeyId()));
+        ret = findKnownCrl(query_newest, true, &crl_item, cerCrlSigner);
+        if (ret != RET_OK) {
+            Crl::CrlItem* crl_known = nullptr;
+            query_newest.hasFallback = m_IsStatusKnown || (findKnownCrl(query, true, &crl_known, cerCrlSigner) == RET_OK) ||
+                (findKnownCrl(query, false, &crl_known, cerCrlSigner) == RET_OK);
+            ret = downloadCrl(query_newest, uris_crl, &crl_item, cerCrlSigner);
+        }
+        if (ret != RET_OK) {
+            Crl::CrlItem* crl_older = nullptr;
+            if (findKnownCrl(query, true, &crl_older, cerCrlSigner) == RET_OK) {
+                crl_item = crl_older;
+                ret = RET_OK;
             }
         }
-        else {
-            err_crl = RET_UAPKI_CRL_NOT_FOUND;
-        }
-
-#ifdef TEST_SIM_BREAKDOWN_CRL
-        crl_item = nullptr;
-#endif
-        if (!crl_item) {
-            if (m_LibConfig->getOffline()) {
-                SET_ERROR(err_crl);
-            }
-            if (uris_crl.empty()) {
-                SET_ERROR(RET_UAPKI_CRL_URL_NOT_PRESENT);
-            }
-
-            //  All the distribution points of the certificate: the next one if a point does not respond, gives
-            //  not a CRL of the issuer of this certificate or an expired one
-            const vector<string> shuffled_uris = HttpHelper::randomURIs(uris_crl);
-            int err_last = RET_UAPKI_CRL_NOT_DOWNLOADED;
-            DEBUG_OUTCON(printf("CertValidator::getCrl(is full=%d), download CRL", is_full));
-            for (auto& it : shuffled_uris) {
-                sba_crl.clear();
-                crl_item = nullptr;
-                DEBUG_OUTCON(printf("CertValidator::getCrl(), HttpHelper::get('%s')\n", it.c_str()));
-                ret = HttpHelper::get(m_LibConfig->getHttp(), it, &sba_crl);
-                if (ret != RET_OK) {
-                    err_last = RET_UAPKI_CRL_NOT_DOWNLOADED;
-                    continue;
-                }
-                DEBUG_OUTCON(printf("CertValidator::getCrl(), url: '%s', size: %zu\n", it.c_str(), sba_crl.size()));
-
-                //  The same way into the cache as ADD_CRL, plus: signed by the issuer of this certificate
-                bool is_unique;
-                ret = addCrlToStore(
-                    crlStore,
-                    cerStore,
-                    sba_crl.get(),
-                    true,
-                    cerSubject,
-                    is_unique,
-                    &crl_item
-                );
-                if (ret != RET_OK) {
-                    err_last = ret;
-                }
-                else if (!crl_item) {
-                    err_last = RET_UAPKI_CRL_NOT_FOUND;
-                }
-                else if (crl_item->getNextUpdate() < validateTime) {
-                    DEBUG_OUTCON(puts("CertValidator::getCrl(), the CRL is expired: the next distribution point"));
-                    err_last = RET_UAPKI_CRL_EXPIRED;
-                }
-                else {
-                    ret = RET_OK;
-                    break;
-                }
-                crl_item = nullptr;
-                ret = err_last;
-            }
-            if (ret != RET_OK) {
-                SET_ERROR(err_last);
-            }
-        }
-    }   //  end lock_guard
-
-    //  Check CrlNumber and DeltaCrl
-    if (!crl_item->getCrlNumber()) {
-        SET_ERROR(RET_UAPKI_CRL_NOT_FOUND);
     }
-    if (is_full) {
-        *baCrlNumber = crl_item->getCrlNumber();
-        DEBUG_OUTCON(printf("CertValidator::getCrl(), is full, *baCrlNumber: "); ba_print(stdout, *baCrlNumber));
-    }
-    else {
-        DEBUG_OUTCON(printf("CertValidator::getCrl(), is delta, *baCrlNumber: "); ba_print(stdout, *baCrlNumber));
-        DEBUG_OUTCON(printf("CertValidator::getCrl(), is delta, crl_item->getDeltaCrl(): "); ba_print(stdout, crl_item->getDeltaCrl()));
-        if (ba_cmp(*baCrlNumber, crl_item->getDeltaCrl()) != RET_OK) {
-            SET_ERROR(RET_UAPKI_CRL_NOT_FOUND);
+    if (ret != RET_OK) {
+        //  The last resort: a CRL signed with another key of the issuer
+        Crl::CrlItem* crl_other = nullptr;
+        const int ret_other = findKnownCrl(query, false, &crl_other, cerCrlSigner);
+        isOtherKey = (ret_other == RET_OK);
+        if (isOtherKey || ((ret == RET_UAPKI_CRL_NOT_FOUND) && crl_other)) {
+            ret = ret_other;
+            crl_item = crl_other;
         }
     }
+    //  Without an address a CRL is not obtained, but one that is known (of the signature, of the cache) tells the status
+    if (uris_crl.empty() && ((ret == RET_UAPKI_CRL_NOT_FOUND) || ((ret == RET_UAPKI_CRL_EXPIRED) && !is_offline))) {
+        ret = RET_UAPKI_CRL_URL_NOT_PRESENT;
+    }
 
-    //  The signer and the signature (also of a cached CRL: it may come from ADD_CRL)
-    ret = verifyCrlSigner(*crl_item, cerSubject, cerStore, cerCrlSigner);
-    if (joResult) {
+    if (joResult && crl_item) {
         (void)json_object_set_base64(joResult, "crlId", crl_item->getCrlId());
         (void)json_object_set_string(joResult, "statusSignature", Cert::verifyStatusToStr(crl_item->getStatusSign()));
     }
-
     if (ret == RET_OK) {
         *crlItem = crl_item;
     }
-
-cleanup:
-    if ((ret == RET_UAPKI_CERT_NOT_FOUND) && crl_item) {
+    else if ((ret == RET_UAPKI_CERT_NOT_FOUND) && crl_item) {
         (void)addExpectedCertByKeyId(CertEntity::CRL, crl_item->getAuthorityKeyId());
     }
-
     return ret;
+}
+
+int CertValidator::getCrls (
+        const Cert::CerItem* cerSubject,
+        const uint64_t validateTime,
+        const bool onlyKnown,
+        ResultValidationByCrl& resultValidation,
+        JSON_Object* joResult
+)
+{
+    CrlQuery query = { cerSubject, validateTime, nullptr, nullptr, onlyKnown, false, false, 0 };
+    Cert::CerItem* cer_deltasigner = nullptr;
+    Crl::CrlItem* crl_delta = nullptr;
+    JSON_Object* jo_full = joResult ? json_object_get_object(joResult, "full") : nullptr;
+    JSON_Object* jo_delta = nullptr;
+    bool is_otherkey = false;
+
+    resultValidation.crlFull = nullptr;
+    resultValidation.crlItem = nullptr;
+    int ret = getCrl(query, &resultValidation.crlFull, &resultValidation.cerIssuer, resultValidation.isOtherKey, jo_full);
+    resultValidation.crlItem = resultValidation.crlFull;
+    if (
+        (ret != RET_OK) || !m_CrlStore->useDeltaCrl() ||
+        (cerSubject->getUris().deltaCrl.empty() && resultValidation.crlFull->getUris().deltaCrl.empty())
+    ) return ret;
+
+    if (joResult) {
+        if (json_object_set_value(joResult, "delta", json_value_init_object()) != JSONSuccess) return RET_UAPKI_JSON_FAILURE;
+        jo_delta = json_object_get_object(joResult, "delta");
+    }
+    query.crlFull = resultValidation.crlFull;
+    ret = getCrl(query, &crl_delta, &cer_deltasigner, is_otherkey, jo_delta);
+    if (ret != RET_OK) {
+        //  A full CRL issued after the validation time tells everything about it. An older one that is in force tells the status
+        //  to the one who verifies, with a remark (setDeltaCrlRequired)
+        if (resultValidation.crlFull->getThisUpdate() >= validateTime) return RET_OK;
+        const bool is_required = m_DeltaCrlRequired && !cerSubject->getUris().deltaCrl.empty();
+        resultValidation.isDeltaMissing = !is_required;
+        return is_required ? ret : RET_OK;
+    }
+
+    //  RFC 5280, 5.2.4 (c): the number of the full CRL is not less than the base number of the delta CRL. It is less - a newer
+    //  full CRL is issued already
+    if (ba_cmp(crl_delta->getDeltaCrl(), resultValidation.crlFull->getCrlNumber()) > 0) {
+        query.crlFull = nullptr;
+        query.baMinNumber = crl_delta->getDeltaCrl();
+        ret = getCrl(query, &resultValidation.crlFull, &resultValidation.cerIssuer, resultValidation.isOtherKey, jo_full);
+        if (ret != RET_OK) return ret;
+    }
+    resultValidation.crlItem = crl_delta;
+    return RET_OK;
+}
+
+bool CertValidator::statusByCrl (
+        const Cert::CerItem* cerSubject,
+        Crl::CrlItem& crlItem,
+        ResultValidationByCrl& resultValidation
+)
+{
+    vector<const Crl::RevokedCertItem*> revoked_items;
+    resultValidation.crlFull = &crlItem;
+    resultValidation.crlItem = &crlItem;
+    const bool is_verified = (verifyCrlSigner(crlItem, cerSubject, *m_CerStore, &resultValidation.cerIssuer) == RET_OK) &&
+        !isExcludedSigner(resultValidation.cerIssuer) && (crlItem.revokedCerts(cerSubject, revoked_items) == RET_OK);
+    (void)Crl::findRevokedCert(revoked_items, TimeUtil::mtimeNow(), resultValidation.certStatus, resultValidation.revokedCertItem);
+    for (const auto& it : revoked_items) {
+        delete it;
+    }
+    return is_verified && (
+        (resultValidation.certStatus == CertStatus::REVOKED) ||
+        revocationCoversCert(cerSubject, crlItem.getThisUpdate(), crlItem.getExpiredCertsOnCrl(), m_CaRemovesExpiredCerts,
+            resultValidation.cerIssuer->expiredCertsSince(crlItem.getThisUpdate()))
+    );
+}
+
+bool CertValidator::isRevokedByKnownCrl (
+        const Cert::CerItem* cerSubject
+)
+{
+    ResultValidationByCrl result_valbycrl;
+    vector<const Crl::RevokedCertItem*> revoked_items;
+    const bool is_revoked = findRevocation(cerSubject, result_valbycrl, revoked_items);
+    for (const auto& it : revoked_items) {
+        delete it;
+    }
+    return is_revoked;
+}
+
+bool CertValidator::findRevocation (
+        const Cert::CerItem* cerSubject,
+        ResultValidationByCrl& resultValidation,
+        vector<const Crl::RevokedCertItem*>& revokedItems
+)
+{
+    //  The CRL the status is taken from: a hold counts when it is told by newer data (EN 319 102-1, 5.2.6.4, step 4)
+    const uint64_t ms_used = resultValidation.crlItem ? resultValidation.crlItem->getThisUpdate() : 0;
+    vector<Crl::CrlItem*> crl_items;
+    for (const auto& type : { Crl::Type::FULL, Crl::Type::DELTA }) {
+        if ((type == Crl::Type::DELTA) && !m_CrlStore->useDeltaCrl()) continue;
+        for (const bool is_own : { true, false }) {
+            const vector<Crl::CrlItem*> items = m_CrlStore->getCrls(cerSubject, type, is_own);
+            crl_items.insert(crl_items.end(), items.begin(), items.end());
+        }
+    }
+    std::stable_sort(crl_items.begin(), crl_items.end(), [](const Crl::CrlItem* a, const Crl::CrlItem* b) {
+        return (a->getThisUpdate() > b->getThisUpdate());
+    });
+
+    const bool is_expired = (cerSubject->getNotAfter() < TimeUtil::mtimeNow());
+    for (auto it = crl_items.begin(); it != crl_items.end(); it++) {
+        vector<const Crl::RevokedCertItem*> entries;
+        Cert::CerItem* cer_signer = nullptr;
+        const bool is_read = ((*it)->revokedCerts(cerSubject, entries) == RET_OK) && !entries.empty();
+        const bool is_final = is_read && std::any_of(entries.begin(), entries.end(), [](const Crl::RevokedCertItem* entry) { return entry->isFinal(); });
+        const bool is_hold = is_read && !is_final && (ms_used > 0) && ((*it)->getThisUpdate() > ms_used) &&
+            (entries.back()->crlReason == CrlReason::CERTIFICATE_HOLD);
+        bool is_revoked = (is_final || is_hold) &&
+            (verifyCrlSigner(**it, cerSubject, *m_CerStore, &cer_signer) == RET_OK) && !isExcludedSigner(cer_signer);
+        //  A newer CRL of the series is there and tells about a certificate that is not expired
+        if (is_revoked && (is_hold || !is_expired)) {
+            is_revoked = std::none_of(crl_items.begin(), it, [&](Crl::CrlItem* newer) {
+                Cert::CerItem* cer_newer = nullptr;
+                return (newer->getThisUpdate() > (*it)->getThisUpdate()) && newer->sameSeries(**it) &&
+                    (verifyCrlSigner(*newer, cerSubject, *m_CerStore, &cer_newer) == RET_OK) && !isExcludedSigner(cer_newer);
+            });
+        }
+        if (is_revoked) {
+            revokedItems.swap(entries);
+            resultValidation.crlFull = *it;
+            resultValidation.crlItem = *it;
+            resultValidation.cerIssuer = cer_signer;
+            resultValidation.isOtherKey = false;
+        }
+        for (const auto& entry : entries) {
+            delete entry;
+        }
+        if (is_revoked) return true;
+    }
+    return false;
 }
 
 int CertValidator::publicKeyFromSpki (
@@ -1449,45 +1987,86 @@ int CertValidator::publicKeyFromSpki (
     return (*baPublicKey) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }
 
-int CertValidator::verifyCrlIssuer (
+int CertValidator::crlSigners (
         Crl::CrlItem& crlItem,
         Cert::CerStore& cerStore,
-        Cert::CerItem** cerCrlSigner
+        vector<Cert::CerItem*>& cerSigners,
+        const uint64_t documentId
 )
 {
-    //  Signed by its issuer: the certificate with the key id and the name of the CRL issuer, having cRLSign
-    const int ret = cerStore.getCertByKeyId(crlItem.getAuthorityKeyId(), cerCrlSigner);
-    if (ret != RET_OK) return ret;
+    //  There may be several certificates with the key id and the name of the CRL issuer, also ones that only pretend to be it
+    vector<Cert::CerItem*> cer_items;
+    cerStore.getCertsByKeyId(crlItem.getAuthorityKeyId(), cer_items, documentId);
+    Cert::sortIssuers(cer_items);
 
-    if (ba_cmp(crlItem.getIssuer(), (*cerCrlSigner)->getSubject()) != 0) return RET_UAPKI_CRL_NOT_FOUND;
-    if (!checkCertUsage(CertEntity::CRL, *cerCrlSigner)) return RET_UAPKI_INVALID_KEY_USAGE;
-
-    return crlItem.verify(*cerCrlSigner);
+    int ret = cer_items.empty() ? RET_UAPKI_CERT_NOT_FOUND : RET_UAPKI_CRL_NOT_FOUND;
+    for (const auto& it : cer_items) {
+        if (!sameName(crlItem.getIssuer(), it->getSubject())) continue;
+        if (!checkCertUsage(CertEntity::CRL, it)) {
+            if (ret == RET_UAPKI_CRL_NOT_FOUND) ret = RET_UAPKI_INVALID_KEY_USAGE;
+            continue;
+        }
+        const int ret_verify = cerStore.verifyOnce(crlItem.getFingerprint(), *it, [&crlItem, it]() { return crlItem.verify(it); });
+        if (ret_verify == RET_OK) {
+            //  The result may be the one of another object of this CRL: the status of the signature is of this object too
+            crlItem.setSignVerified();
+            cerSigners.push_back(it);
+        }
+        else ret = ret_verify;
+    }
+    return cerSigners.empty() ? ret : RET_OK;
 }
 
-//  The root a certificate chains to in the store, every link verified; nullptr if there is no such path
-static const Cert::CerItem* path_root (
+//  RFC 5280, 6.1.4 (k): the certificates of a path are of CAs; a trust anchor is one by the decision to trust it
+static bool is_ca_path (
+        const vector<Cert::CerItem*>& issuers
+)
+{
+    return std::all_of(issuers.begin(), issuers.end(), [](const Cert::CerItem* it) {
+        return it->getCertExtKeyUsage().isCa() || it->isTrustAnchorCandidate();
+    });
+}
+
+//  The root of the path of a certificate in the store, every link verified; nullptr if there is no such path or the
+//  search of the path to a trust anchor was stopped by its limit
+static const Cert::CerItem* find_path_root (
         Cert::CerStore& cerStore,
         const Cert::CerItem* cerItem
 )
 {
-    vector<Cert::CerItem*> chain;
-    if (cerStore.getChainCerts(cerItem, chain) != RET_OK) return nullptr;
-
-    //  The path ends at the first trusted certificate, as in buildCertChain(). The certificate itself is the
+    //  The path ends at a trusted certificate, as in buildCertChain(). The certificate itself is the
     //  anchor of its path only when it is a trusted CA (a signer of CRLs of its own certificates); a trusted
     //  end-entity certificate (a TSA or an OCSP responder of a trusted list) has the path of its issuer
     //  Whether a CRL signer has the path of the certificate does not depend on the time: a certificate that may be
     //  a trust anchor (of INIT or of a trusted list, whatever its service is now) ends the path
     if (cerItem->isTrustAnchorCandidate() && cerItem->getCertExtKeyUsage().isCa()) return cerItem;
-    const Cert::CerItem* cer_subject = cerItem;
-    for (const auto it : chain) {
-        if (cer_subject->verifySignatureBy(it->getSpki()) != RET_OK) return nullptr;
-        cer_subject = it;
-        if (cer_subject->isTrustAnchorCandidate()) return cer_subject;
-    }
-    if (!cer_subject->isSelfSigned() || (cer_subject->verifySignatureBy(cer_subject->getSpki()) != RET_OK)) return nullptr;
-    return cer_subject;
+
+    vector<Cert::CerItem*> path;
+    bool is_stopped = false;
+    const auto is_selfsigned = [&cerStore](const Cert::CerItem& it) { return it.isSelfSigned() && cerStore.isSignedBy(it, it); };
+    if (cerStore.findChainCerts(cerItem, [](const Cert::CerItem& it) { return it.isTrustAnchorCandidate(); }, is_ca_path, path, &is_stopped)) return path.back();
+    //  Whether the certificate has a trust anchor is not known: another root is not taken for it
+    if (is_stopped) return nullptr;
+    if (cerStore.findChainCerts(cerItem, is_selfsigned, is_ca_path, path)) return path.back();
+    return is_selfsigned(*cerItem) ? cerItem : nullptr;
+}
+
+//  The same root: in the store of a document it is looked for once
+static const Cert::CerItem* path_root (
+        Cert::CerStore& cerStore,
+        const Cert::CerItem* cerItem
+)
+{
+    return cerStore.pathOnce(cerItem, nullptr, [&cerStore, cerItem]() { return find_path_root(cerStore, cerItem); });
+}
+
+bool hasTrustAnchor (
+        Cert::CerStore& cerStore,
+        const Cert::CerItem* cerItem
+)
+{
+    const Cert::CerItem* root = path_root(cerStore, cerItem);
+    return root && root->isTrustAnchorCandidate();
 }
 
 int CertValidator::verifyCrlSigner (
@@ -1498,23 +2077,45 @@ int CertValidator::verifyCrlSigner (
 )
 {
     //  RFC 5280 without indirect CRLs: the CRL issuer is the issuer of the certificate (its name)
-    if (ba_cmp(crlItem.getIssuer(), cerSubject->getIssuer()) != 0) return RET_UAPKI_CRL_NOT_FOUND;
+    if (!sameName(crlItem.getIssuer(), cerSubject->getIssuer())) return RET_UAPKI_CRL_NOT_FOUND;
 
     //  The signer: the certificate with the key id and the name of the CRL issuer, cRLSign, the signature
-    const int ret = verifyCrlIssuer(crlItem, cerStore, cerCrlSigner);
+    vector<Cert::CerItem*> cer_signers;
+    const int ret = crlSigners(crlItem, cerStore, cer_signers, cerSubject->getDocumentId());
     if (ret != RET_OK) return ret;
+    *cerCrlSigner = cer_signers[0];
 
     //  The very key that signed the certificate - not just a certificate with the same key id
-    if (cerSubject->verifySignatureBy((*cerCrlSigner)->getSpki()) == RET_OK) return RET_OK;
+    for (const auto& it : cer_signers) {
+        if (!isExcludedSigner(it) && cerStore.isSignedBy(*cerSubject, *it)) {
+            *cerCrlSigner = it;
+            return RET_OK;
+        }
+    }
 
     //  A delegated CRL signer (RFC 5280, 6.3.3 f): another key of the same issuer - the same name and
     //  cRLSign (checked above), valid when the CRL was issued, its path leading to the same root
-    const Cert::CerItem* cer_signer = *cerCrlSigner;
-    if (cer_signer->checkValidity(crlItem.getThisUpdate()) != RET_OK) return RET_UAPKI_CRL_NOT_FOUND;
     const Cert::CerItem* root_subject = path_root(cerStore, cerSubject);
-    const Cert::CerItem* root_signer = path_root(cerStore, cer_signer);
-    if (!root_subject || (root_subject != root_signer)) return RET_UAPKI_CRL_NOT_FOUND;
-    return RET_OK;
+    if (!root_subject) return RET_UAPKI_CRL_NOT_FOUND;
+    //  A CA may have certificates of several roots
+    const auto has_path = [&cerStore](const Cert::CerItem* cerItem, const Cert::CerItem* cerRoot) {
+        return cerRoot && (cerStore.pathOnce(cerItem, cerRoot, [&cerStore, cerItem, cerRoot]() -> const Cert::CerItem* {
+            vector<Cert::CerItem*> path;
+            return cerStore.findChainCerts(cerItem, [cerRoot](const Cert::CerItem& it) { return &it == cerRoot; }, is_ca_path, path) ? cerRoot : nullptr;
+        }) != nullptr);
+    };
+    for (const auto& it : cer_signers) {
+        if (isExcludedSigner(it) || (it->checkValidity(crlItem.getThisUpdate()) != RET_OK)) continue;
+        const Cert::CerItem* root_signer = path_root(cerStore, it);
+        //  The trust anchor of the CRL issuer is the one of the certificate (RFC 5280, 6.3.3 f): when the certificate has
+        //  a trust anchor, a root that is not one does not make another key a key of its issuer
+        const bool is_same_trust = !root_subject->isTrustAnchorCandidate() || (root_signer && root_signer->isTrustAnchorCandidate());
+        if ((root_subject == root_signer) || has_path(it, root_subject) || (is_same_trust && has_path(cerSubject, root_signer))) {
+            *cerCrlSigner = it;
+            return RET_OK;
+        }
+    }
+    return RET_UAPKI_CRL_NOT_FOUND;
 }
 
 int CertValidator::addCrlToStore (
@@ -1532,7 +2133,7 @@ int CertValidator::addCrlToStore (
     Cert::CerItem* cer_signer = nullptr;
     SmartBA sba_parsed;
 
-    //  Checked before it is stored: a stored CRL with a greater number makes the older ones obsolete
+    //  Checked before it is stored: a stored CRL makes the older ones obsolete
     if (!sba_parsed.set(ba_copy_with_alloc(baEncoded, 0, 0))) return RET_UAPKI_GENERAL_ERROR;
     ret = Crl::parseCrl(sba_parsed.get(), &parsed_crl);
     if (ret != RET_OK) return ret;
@@ -1545,17 +2146,22 @@ int CertValidator::addCrlToStore (
             : RET_UAPKI_CRL_NOT_FOUND;
     }
     else {
-        ret = verifyCrlIssuer(*parsed_crl, cerStore, &cer_signer);
+        //  The application may give a CRL (ADD_CRL) of a CA that is only in the documents verified before
+        vector<Cert::CerItem*> cer_signers;
+        ret = crlSigners(*parsed_crl, cerStore, cer_signers, Cert::CerStore::ANY_DOCUMENT);
+        cer_signer = cer_signers.empty() ? nullptr : cer_signers[0];
     }
     delete parsed_crl;
     if (ret != RET_OK) return ret;
 
-    return crlStore.addCrl(baEncoded, permanent, isUnique, crlItem);
+    const bool is_known = (cer_signer->getDocumentId() == 0) || hasTrustAnchor(cerStore, cer_signer);
+    return crlStore.addCrl(baEncoded, permanent, is_known, isUnique, crlItem);
 }
 
 int CertValidator::processResponseData (
         Ocsp::OcspHelper& ocspHelper,
         const ByteArray* baSerialNumber,
+        const bool isNegative,
         Cert::CerItem* cerIssuer,
         ResultValidationByOcsp& resultValidation,
         std::vector<Cert::CerItem*>* addedCerts,
@@ -1600,7 +2206,9 @@ int CertValidator::processResponseData (
         DO_JSON(json_object_set_value(joResult, "certIds", json_value_init_array()));
         JSON_Array* ja_certids = json_object_get_array(joResult, "certIds");
         for (auto& it : added_ceritems) {
-            DO(json_array_append_base64(ja_certids, it.cerItem->getCertId()));
+            if (it.cerItem) {
+                DO(json_array_append_base64(ja_certids, it.cerItem->getCertId()));
+            }
         }
 
         if (ba_certid) {
@@ -1611,6 +2219,7 @@ int CertValidator::processResponseData (
         DO_JSON(json_object_set_string(joResult, "producedAt", s_time.c_str()));
     }
 
+    DO(ocspHelper.scanSingleResponses());
     //  The response may hold several certificates: only the one about this certificate of this issuer
     //  counts. Without the issuer certificate (CERT_STATUS_BY_OCSP by hashes) - by the serial number
     if (cerIssuer) {
@@ -1620,6 +2229,7 @@ int CertValidator::processResponseData (
             cerIssuer->getKeyId(),
             sba_publickey.get(),
             baSerialNumber,
+            isNegative,
             idx_certid
         ));
     }
@@ -1630,10 +2240,9 @@ int CertValidator::processResponseData (
             SET_ERROR(RET_UAPKI_OCSP_RESPONSE_INVALID);
         }
     }
-    DO(ocspHelper.scanSingleResponses());
     resultValidation.singleResponseInfo = ocspHelper.getSingleResponseInfo(idx_certid);
     resultValidation.msProducedAt = ocspHelper.getProducedAt();
-    (void)ocspHelper.getSignatureAlgorithm(resultValidation.signAlgo);
+    resultValidation.signHashAlgo = ocspHelper.getSignatureHashAlgo();
 
     if (joResult) {
         auto& res_singlerespinfo = resultValidation.singleResponseInfo;
@@ -1679,43 +2288,71 @@ int CertValidator::verifyResponseData (
     if (joResult) {
         DO(responderIdToJson(joResult, resultValidation.responderIdType, resultValidation.baResponderId.get()));
     }
-    if (resultValidation.responderIdType == Ocsp::ResponderIdType::BY_NAME) {
-        //  The name may belong to several certificates: a responder certificate is issued again with the same subject
-        //  and a new key. The responder is the one whose key verifies the response - first those valid when it was
-        //  produced, the latest of them first; none verifies it - the first of them (the signature is INVALID)
+    {
+        //  The name, or the key, may belong to several certificates: a responder certificate is issued again with the same
+        //  subject and a new key, or for the same key. The responder is the one whose key verifies the response - first those
+        //  valid when it was produced, the latest of them first; none verifies it - the first of them (the signature is INVALID)
+        const ByteArray* ba_responderid = resultValidation.baResponderId.get();
         vector<Cert::CerItem*> cer_responders;
-        m_CerStore->getCertsBySubject(resultValidation.baResponderId.get(), cer_responders);
+        if (resultValidation.responderIdType == Ocsp::ResponderIdType::BY_NAME) {
+            m_CerStore->getCertsBySubject(ba_responderid, cer_responders);
+        }
+        else {
+            m_CerStore->getCertsByKeyId(ba_responderid, cer_responders);
+            //  RFC 6960, 4.2.1: KeyHash is SHA-1 of the public key; the key identifier of the certificate may be made another way
+            if (cer_responders.empty()) {
+                m_CerStore->getCertsIf([this, ba_responderid](const Cert::CerItem& it) -> bool {
+                    SmartBA sba_publickey, sba_hash;
+                    return (publicKeyFromSpki(it.getSpki(), &sba_publickey) == RET_OK) &&
+                        (::hash(HASH_ALG_SHA1, sba_publickey.get(), &sba_hash) == RET_OK) &&
+                        (ba_cmp(sba_hash.get(), ba_responderid) == 0);
+                }, cer_responders);
+            }
+        }
         ret = cer_responders.empty() ? RET_UAPKI_CERT_NOT_FOUND : RET_OK;
         if (ret == RET_OK) {
+            //  Anybody can make certificates with this name or key identifier: those of the response are tried first
+            VectorBA vba_embedded;
+            (void)ocspHelper.getCerts(vba_embedded);
+            set<const Cert::CerItem*> embedded;
+            for (const auto& it : cer_responders) {
+                if (std::any_of(vba_embedded.begin(), vba_embedded.end(), [it](const ByteArray* baEncoded) { return (ba_cmp(baEncoded, it->getEncoded()) == 0); })) {
+                    embedded.insert(it);
+                }
+            }
             const uint64_t ms_produced = resultValidation.msProducedAt;
             const auto valid_when_produced = [ms_produced](const Cert::CerItem* cerItem) {
                 return (cerItem->getNotBefore() <= ms_produced) && (ms_produced <= cerItem->getNotAfter());
             };
             std::stable_sort(cer_responders.begin(), cer_responders.end(),
-                [&valid_when_produced](const Cert::CerItem* a, const Cert::CerItem* b) {
+                [&valid_when_produced, &embedded](const Cert::CerItem* a, const Cert::CerItem* b) {
                     const bool a_valid = valid_when_produced(a), b_valid = valid_when_produced(b);
                     if (a_valid != b_valid) return a_valid;
+                    const bool a_embedded = (embedded.count(a) > 0), b_embedded = (embedded.count(b) > 0);
+                    if (a_embedded != b_embedded) return a_embedded;
+                    if ((a->getDocumentId() == 0) != (b->getDocumentId() == 0)) return (a->getDocumentId() == 0);
                     return a->getNotBefore() > b->getNotBefore();
                 }
             );
-            resultValidation.cerResponder = cer_responders[0];
-            if (cer_responders.size() > 1) {
-                for (const auto& it : cer_responders) {
+            //  Of the ones whose key verifies the response - the one that is authorized
+            SmartBA sba_responseid;
+            DO(ocspHelper.getSignedDataId(&sba_responseid));
+            resultValidation.cerResponder = nullptr;
+            for (const auto& it : cer_responders) {
+                const int ret_verify = m_CerStore->verifyOnce(sba_responseid.get(), *it, [&ocspHelper, it]() {
                     SignatureVerifyStatus status_candidate = SignatureVerifyStatus::UNDEFINED;
-                    if (
-                        (ocspHelper.verifyTbsResponseData(it->getSpki(), status_candidate) == RET_OK) &&
-                        (status_candidate == SignatureVerifyStatus::VALID)
-                    ) {
-                        resultValidation.cerResponder = it;
-                        break;
-                    }
+                    return ocspHelper.verifyTbsResponseData(it->getSpki(), status_candidate);
+                });
+                if (ret_verify != RET_OK) continue;
+                if (!resultValidation.cerResponder) resultValidation.cerResponder = it;
+                bool by_trustlist = false;
+                if (!cerIssuer || (authorizeOcspResponder(it, cerIssuer, resultValidation.msProducedAt, by_trustlist) == RET_OK)) {
+                    resultValidation.cerResponder = it;
+                    break;
                 }
             }
+            if (!resultValidation.cerResponder) resultValidation.cerResponder = cer_responders[0];
         }
-    }
-    else {
-        //  responder_idtype == OcspHelper::ResponderIdType::BY_KEY
-        ret = m_CerStore->getCertByKeyId(resultValidation.baResponderId.get(), &resultValidation.cerResponder);
     }
     if (ret == RET_UAPKI_CERT_NOT_FOUND) {
         resultValidation.statusSignature = SignatureVerifyStatus::INDETERMINATE;
@@ -1784,8 +2421,8 @@ int CertValidator::authorizeOcspResponder (
         ret_delegate = RET_UAPKI_INVALID_KEY_USAGE;
     }
     else if (
-        !cerIssuer->equalKeyId(cerResponder->getAuthorityKeyId()) ||
-        (cerResponder->verifySignatureBy(cerIssuer->getSpki()) != RET_OK)
+        !sameName(cerResponder->getIssuer(), cerIssuer->getSubject()) ||
+        !m_CerStore->isSignedBy(*cerResponder, *cerIssuer)
     ) {
         ret_delegate = RET_UAPKI_CERT_CHAIN_NOT_FOUND;
     }
@@ -1975,6 +2612,17 @@ int addUniqueItem (
     return RET_OK;
 }
 
+bool isStatusNotChecked (
+        const CertEntity certEntity,
+        const Cert::CerItem* cerItem
+)
+{
+    if (!cerItem) return false;
+    if (cerItem->isNoRevocationCheck()) return true;
+    return cerItem->getCertExtKeyUsage().isOcspNoCheck() &&
+        ((certEntity == CertEntity::OCSP) || (certEntity == CertEntity::UNDEFINED));
+}
+
 ChainConstraint checkChainConstraints (
         const CertChainItem& chainItem,
         const vector<CertChainItem*>& chain,
@@ -1991,6 +2639,13 @@ ChainConstraint checkChainConstraints (
         !((chainItem.getCertEntity() == CertEntity::ROOT) && chainItem.isTrusted())
     ) {
         return ChainConstraint::UNKNOWN_CRITICAL_EXTENSION;
+    }
+
+    if (
+        cer_subject->isNoRevAvailMisused() &&
+        !((chainItem.getCertEntity() == CertEntity::ROOT) && chainItem.isTrusted())
+    ) {
+        return ChainConstraint::FORBIDDEN_EXTENSION;
     }
 
     switch (chainItem.getCertEntity()) {
@@ -2011,8 +2666,18 @@ ChainConstraint checkChainConstraints (
         if (cer_subject->hasOcspNoCheckExtension()) {
             return ChainConstraint::FORBIDDEN_EXTENSION;
         }
-        if (!cer_subject->getCertExtKeyUsage().isTsp()) {
+        if (!cer_subject->getCertExtKeyUsage().isTsp() || !cer_subject->keyUsageAllowsSigning()) {
             return ChainConstraint::TSP_KEY_PURPOSE;
+        }
+        break;
+    case CertEntity::UNDEFINED:     //  VERIFY_CERT: the certificate itself
+    case CertEntity::CRL:
+        if (
+            cer_subject->hasOcspNoCheckExtension() &&
+            !cer_subject->getCertExtKeyUsage().isOcsp() &&
+            !cer_subject->isTrustAnchorCandidate()
+        ) {
+            return ChainConstraint::FORBIDDEN_EXTENSION;
         }
         break;
     default:
@@ -2030,54 +2695,25 @@ ChainConstraint checkChainConstraints (
     default:
         return ChainConstraint::NONE;
     }
-    size_t cnt_intermediates = 0;
+    vector<const Cert::CerItem*> certs;
+    bool has_anchor = false;
     const Cert::CerItem* cer_current = cer_subject;
-    for (size_t guard = 0; guard < chain.size(); guard++) {
-        const CertChainItem* item_current = nullptr;
-        for (const auto& it : chain) {
-            if (it->getSubject() == cer_current) {
-                item_current = it;
-                break;
-            }
-        }
-        if (!item_current) break;
-
-        const Cert::CerItem* cer_issuer = item_current->getIssuer();
-        if (!cer_issuer || (cer_issuer == cer_current)) break;  //  the issuer is missing or the root
-
-        //  As OpenSSL check_ca(): an intermediate CA has basicConstraints cA, a root without basicConstraints
-        //  is accepted with keyCertSign (legacy); keyCertSign itself is checked with the signature (CerItem::verify)
-        //  A CA certificate (not a trust anchor) without ocsp-nocheck and noRevAvail
-        if (
-            (cer_issuer->hasOcspNoCheckExtension() || cer_issuer->hasNoRevAvailExtension()) &&
-            !cer_issuer->isTrustAnchorCandidate()
-        ) {
-            return ChainConstraint::FORBIDDEN_EXTENSION;
-        }
-        if (!cer_issuer->getCertExtKeyUsage().isCa()) {
-            const bool legacy_root = cer_issuer->isSelfSigned() &&
-                !cer_issuer->getCertExtKeyUsage().isCaExtnPresent() &&
-                cer_issuer->keyUsageByBit(KeyUsage_keyCertSign);
-            if (!legacy_root) return ChainConstraint::ISSUER_NOT_CA;
-        }
-        const int path_len = cer_issuer->getCertExtKeyUsage().pathLen();
-        if ((path_len >= 0) && (cnt_intermediates > (size_t)path_len)) return ChainConstraint::PATH_LENGTH;
-
-        //  A self-issued certificate (key rollover) does not count, RFC 5280, 6.1.4 (l)
-        if (ba_cmp(cer_issuer->getSubject(), cer_issuer->getIssuer()) != 0) {
-            cnt_intermediates++;
-        }
-        cer_current = cer_issuer;
+    while (cer_current && !has_anchor && (certs.size() < chain.size())) {
+        const auto item = std::find_if(chain.begin(), chain.end(), [cer_current](const CertChainItem* it) { return (it->getSubject() == cer_current); });
+        if (item == chain.end()) break;
+        certs.push_back(cer_current);
+        has_anchor = ((*item)->getIssuer() == cer_current);
+        cer_current = (*item)->getIssuer();
     }
-
-    return ChainConstraint::NONE;
+    return checkIssuers(certs, has_anchor);
 }
 
 bool revocationCoversCert (
         const Cert::CerItem* cerSubject,
         const uint64_t msThisUpdate,
         const uint64_t msExpiredCertsSince,
-        const bool caRemovesExpiredCerts
+        const bool caRemovesExpiredCerts,
+        const uint64_t msListedSince
 )
 {
     if (!cerSubject) return false;
@@ -2092,7 +2728,20 @@ bool revocationCoversCert (
     else if (!caRemovesExpiredCerts) {
         return true;
     }
+    else if ((msListedSince > 0) && (msListedSince < known_since)) {
+        known_since = msListedSince;
+    }
     return (cerSubject->getNotAfter() >= known_since);
+}
+
+uint64_t expiredCertsSinceByList (
+        const Cert::CerItem* cerResponder,
+        const Cert::CerItem* cerIssuer,
+        const uint64_t msThisUpdate
+)
+{
+    const Cert::CerItem* cer_service = (cerResponder && cerResponder->getTrustServices()) ? cerResponder : cerIssuer;
+    return cer_service ? cer_service->expiredCertsSince(msThisUpdate) : 0;
 }
 
 const char* chainConstraintToStr (
@@ -2112,6 +2761,10 @@ const char* chainConstraintToStr (
         return "THE CERTIFICATE HAS AN UNSUPPORTED CRITICAL EXTENSION";
     case ChainConstraint::FORBIDDEN_EXTENSION:
         return "THE CERTIFICATE HAS A FORBIDDEN EXTENSION (OCSP-NOCHECK OR NOREVAVAIL)";
+    case ChainConstraint::NAME_CONSTRAINTS:
+        return "A NAME OF THE CERTIFICATE IS OUTSIDE THE NAME CONSTRAINTS OF A CA";
+    case ChainConstraint::POLICY_CONSTRAINTS:
+        return "THE CERTIFICATE POLICIES DO NOT MEET THE POLICY CONSTRAINTS OF A CA";
     default:
         return "";
     }
@@ -2127,16 +2780,17 @@ bool checkCertUsage (
     bool ok = false;
     switch (certEntity) {
     case CertEntity::SIGNER:
-        ok = cerItem->keyUsageByBit(KeyUsage_digitalSignature);
+        ok = cerItem->keyUsageByBit(KeyUsage_digitalSignature) || cerItem->keyUsageByBit(KeyUsage_nonRepudiation);
         break;
     case CertEntity::CRL:
-        ok = cerItem->keyUsageByBit(KeyUsage_crlSign);
+        //  RFC 5280, 6.3.3 (f): "If a key usage extension is present ... verify that the cRLSign bit is set"
+        ok = (cerItem->getKeyUsage() == 0) ? cerItem->getCertExtKeyUsage().isCa() : cerItem->keyUsageByBit(KeyUsage_crlSign);
         break;
     case CertEntity::OCSP:
-        ok = cerItem->getCertExtKeyUsage().isOcsp();
+        ok = cerItem->getCertExtKeyUsage().isOcsp() && cerItem->keyUsageAllowsSigning();
         break;
     case CertEntity::TSP:
-        ok = cerItem->getCertExtKeyUsage().isTsp();
+        ok = cerItem->getCertExtKeyUsage().isTsp() && cerItem->keyUsageAllowsSigning();
         break;
     case CertEntity::CA:
     case CertEntity::ROOT:

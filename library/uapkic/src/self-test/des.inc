@@ -1,0 +1,115 @@
+/*
+ * Copyright 2026 The UAPKI Project Authors.
+ * 
+ * Redistribution and use in source and binary forms, with or without 
+ * modification, are permitted provided that the following conditions are 
+ * met:
+ * 
+ * 1. Redistributions of source code must retain the above copyright 
+ * notice, this list of conditions and the following disclaimer.
+ * 
+ * 2. Redistributions in binary form must reproduce the above copyright 
+ * notice, this list of conditions and the following disclaimer in the 
+ * documentation and/or other materials provided with the distribution.
+ * 
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS 
+ * IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED 
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A 
+ * PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT 
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, 
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED 
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR 
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF 
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING 
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS 
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/* NIST CAVP, tdesmmt.zip, зашифрування: TECBMMT3.rsp, COUNT 0 */
+static const ByteArray test_ecb_key = TEST_DATA(
+    0xE9, 0x7C, 0x83, 0x13, 0xBA, 0x26, 0x5D, 0x43, 0x25, 0x4C, 0xBF, 0x9E, 0x8F, 0x7C, 0x2A, 0xA8,
+    0xA7, 0x54, 0xD6, 0x5E, 0x8A, 0xE9, 0x97, 0xE3);
+static const ByteArray test_ecb_data = TEST_DATA(0x46, 0x56, 0xED, 0x81, 0xA8, 0xBC, 0x58, 0xA9);
+static const ByteArray test_ecb = TEST_DATA(0x42, 0x6A, 0x0A, 0xC2, 0x65, 0x86, 0xBF, 0x6C);
+
+/* TCBCMMT3.rsp, COUNT 1 */
+static const ByteArray test_cbc_key = TEST_DATA(
+    0x6D, 0x0D, 0x67, 0xDA, 0x68, 0xAB, 0x16, 0x6D, 0x1F, 0x43, 0xC7, 0x20, 0x4C, 0x4C, 0x2A, 0xA4,
+    0xC8, 0x1A, 0x52, 0x85, 0x15, 0xF1, 0xDF, 0xF2);
+static const ByteArray test_cbc_iv = TEST_DATA(0x68, 0xE6, 0x3A, 0x07, 0xB2, 0x2E, 0x33, 0xEB);
+static const ByteArray test_cbc_data = TEST_DATA(0x43, 0x46, 0xC4, 0xE8, 0x13, 0x80, 0x62, 0x6F, 0xA0, 0xB2, 0x77, 0x6D, 0x30, 0xA4, 0xFC, 0x05);
+static const ByteArray test_cbc = TEST_DATA(0x52, 0x74, 0xBE, 0x18, 0x3F, 0x5D, 0xFB, 0x6B, 0x01, 0x8F, 0x22, 0xB3, 0x22, 0xF0, 0x39, 0x2D);
+
+/* TCFB64MMT3.rsp, COUNT 1 */
+static const ByteArray test_cfb_key = TEST_DATA(
+    0x02, 0xF1, 0xB5, 0x64, 0x51, 0xC8, 0x20, 0x7F, 0xCE, 0x70, 0x92, 0x8F, 0x1F, 0xCD, 0xE0, 0xB3,
+    0x6D, 0xCD, 0xA8, 0x58, 0xEF, 0xE9, 0xB0, 0x6B);
+static const ByteArray test_cfb_iv = TEST_DATA(0xEE, 0x34, 0x61, 0x53, 0xC0, 0x9D, 0xC8, 0x73);
+static const ByteArray test_cfb_data = TEST_DATA(0xA7, 0x2F, 0x0D, 0x3F, 0xB8, 0xD4, 0xD8, 0xF7, 0x84, 0xCE, 0x12, 0x0F, 0x2B, 0x4B, 0x85, 0x38);
+static const ByteArray test_cfb = TEST_DATA(0x3B, 0x6B, 0x32, 0x36, 0x5D, 0xAC, 0xE6, 0xC9, 0x9B, 0x76, 0x74, 0xFB, 0xBE, 0xA1, 0x7A, 0x9B);
+
+/* TOFBMMT3.rsp, COUNT 1 */
+static const ByteArray test_ofb_key = TEST_DATA(
+    0x83, 0x86, 0xC4, 0x64, 0xEF, 0xBF, 0xF1, 0xA7, 0x1C, 0xA8, 0x4C, 0xBF, 0xBF, 0x76, 0x0E, 0x32,
+    0x2A, 0x07, 0x8A, 0x2F, 0x6D, 0x1F, 0xF2, 0x31);
+static const ByteArray test_ofb_iv = TEST_DATA(0x15, 0xED, 0xCD, 0xE1, 0xBD, 0x53, 0xC4, 0xC5);
+static const ByteArray test_ofb_data = TEST_DATA(0x32, 0x7D, 0xA4, 0x0B, 0x70, 0xE3, 0x56, 0x86, 0x8D, 0x22, 0x15, 0x1C, 0x96, 0xE7, 0x65, 0x8E);
+static const ByteArray test_ofb = TEST_DATA(0xDA, 0x19, 0x0D, 0x06, 0xDB, 0x62, 0x69, 0xEF, 0xA0, 0x6A, 0xE7, 0x2A, 0x79, 0xB9, 0x86, 0xB1);
+
+/* Прикладу CTR з двох блоків немає: ключ, лічильник і дані з TCFB64MMT3.rsp, шифротекст обчислено OpenSSL (des-ede3-ecb від лічильника) */
+static const ByteArray test_ctr_key = TEST_DATA(
+    0x02, 0xF1, 0xB5, 0x64, 0x51, 0xC8, 0x20, 0x7F, 0xCE, 0x70, 0x92, 0x8F, 0x1F, 0xCD, 0xE0, 0xB3,
+    0x6D, 0xCD, 0xA8, 0x58, 0xEF, 0xE9, 0xB0, 0x6B);
+static const ByteArray test_ctr_iv = TEST_DATA(0xEE, 0x34, 0x61, 0x53, 0xC0, 0x9D, 0xC8, 0x73);
+static const ByteArray test_ctr_data = TEST_DATA(0xA7, 0x2F, 0x0D, 0x3F, 0xB8, 0xD4, 0xD8, 0xF7, 0x84, 0xCE, 0x12, 0x0F, 0x2B, 0x4B, 0x85, 0x38);
+static const ByteArray test_ctr = TEST_DATA(0x3B, 0x6B, 0x32, 0x36, 0x5D, 0xAC, 0xE6, 0xC9, 0xCA, 0x50, 0x98, 0xAF, 0x3B, 0x98, 0x10, 0x4E);
+
+int des3_self_test(void)
+{
+    int ret = RET_OK;
+    DesCtx *ctx = NULL;
+    ByteArray *act = NULL;
+
+    CHECK_NOT_NULL(ctx = des_alloc());
+
+    /* ECB */
+    DO(des_init_ecb(ctx, &test_ecb_key));
+    DO(des3_encrypt(ctx, &test_ecb_data, &act));
+    DO(self_test_check(&act, &test_ecb));
+    DO(des_init_ecb(ctx, &test_ecb_key));
+    DO(des3_decrypt(ctx, &test_ecb, &act));
+    DO(self_test_check(&act, &test_ecb_data));
+
+    /* CBC */
+    DO(des_init_cbc(ctx, &test_cbc_key, &test_cbc_iv));
+    DO(des3_encrypt(ctx, &test_cbc_data, &act));
+    DO(self_test_check(&act, &test_cbc));
+    DO(des_init_cbc(ctx, &test_cbc_key, &test_cbc_iv));
+    DO(des3_decrypt(ctx, &test_cbc, &act));
+    DO(self_test_check(&act, &test_cbc_data));
+
+    /* CFB */
+    DO(des_init_cfb(ctx, &test_cfb_key, &test_cfb_iv));
+    DO(des3_encrypt(ctx, &test_cfb_data, &act));
+    DO(self_test_check(&act, &test_cfb));
+    DO(des_init_cfb(ctx, &test_cfb_key, &test_cfb_iv));
+    DO(des3_decrypt(ctx, &test_cfb, &act));
+    DO(self_test_check(&act, &test_cfb_data));
+
+    /* OFB */
+    DO(des_init_ofb(ctx, &test_ofb_key, &test_ofb_iv));
+    DO(des3_encrypt(ctx, &test_ofb_data, &act));
+    DO(self_test_check(&act, &test_ofb));
+
+    /* CTR */
+    DO(des_init_ctr(ctx, &test_ctr_key, &test_ctr_iv));
+    DO(des3_encrypt(ctx, &test_ctr_data, &act));
+    DO(self_test_check(&act, &test_ctr));
+
+cleanup:
+
+    ba_free(act);
+    des_free(ctx);
+
+    return ret;
+}

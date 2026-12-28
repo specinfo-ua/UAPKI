@@ -12,7 +12,6 @@ set -e
 emcmake cmake -S library -B build-wasm \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DUAPKI_LIBS_TYPE=STATIC \
-    -DUAPKI_CM_PKCS12_LIB_TYPE=STATIC \
     -DUAPKI_DISABLE_COPY=ON
 cmake --build build-wasm -j"$(nproc)"
 '

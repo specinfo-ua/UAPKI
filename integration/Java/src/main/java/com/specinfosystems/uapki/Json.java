@@ -29,9 +29,9 @@ package com.specinfosystems.uapki;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.google.gson.TypeAdapter;
-import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonWriter;
 
@@ -44,7 +44,8 @@ import java.util.Base64;
  * JSON: Gson (імена полів - як у .NET, null не серіалізуються, byte[] - Base64) і формування запитів через JsonWriter
  */
 final class Json {
-    static final Gson GSON = new GsonBuilder()
+    //  Not final: the tests set one that does not let a field of a response be lost
+    static Gson gson = new GsonBuilder()
             .disableHtmlEscaping()
             .registerTypeAdapter(byte[].class, new Base64Adapter().nullSafe())
             .create();
@@ -53,12 +54,27 @@ final class Json {
     }
 
     /**
-     * Відповідь бібліотеки: {"errorCode":..,"method":"..","result":{..}}
+     * Відповідь бібліотеки: {"errorCode":..,"method":"..","result":{..},"error":".."}
      */
-    static final class Response<T> {
+    static final class Response {
         int errorCode;
         String method;
-        T result;
+        JsonElement result;
+        String error;
+
+        /** result як об'єкт типу type; null, якщо його немає */
+        <T> T result(Type type) {
+            try {
+                return gson.fromJson(result, type);
+            } catch (JsonParseException e) {
+                throw UapkiException.unexpectedResponse(e);
+            }
+        }
+
+        void throwOnError() {
+            if (errorCode != 0)
+                throw new UapkiException(errorCode, error, result(ErrorDetails.class), null);
+        }
     }
 
     @FunctionalInterface
@@ -66,29 +82,19 @@ final class Json {
         void write(JsonWriter writer) throws IOException;
     }
 
-    static <T> Response<T> parseResponse(String json, Type resultType) {
-        Response<T> ret;
-        try {
-            @SuppressWarnings("unchecked")
-            TypeToken<Response<T>> token = (TypeToken<Response<T>>) TypeToken.getParameterized(Response.class, resultType);
-            ret = GSON.fromJson(json, token);
-        } catch (JsonParseException e) {
-            throw new UapkiException(0x2001, e);
-        }
-        if (ret == null)
-            throw new UapkiException(0x2001);
-        return ret;
+    static Response parseResponse(String json) {
+        return fromJson(json, Response.class);
     }
 
     static <T> T fromJson(String json, Class<T> type) {
         T ret;
         try {
-            ret = GSON.fromJson(json, type);
+            ret = gson.fromJson(json, type);
         } catch (JsonParseException e) {
-            throw new UapkiException(0x2001, e);
+            throw UapkiException.unexpectedResponse(e);
         }
         if (ret == null)
-            throw new UapkiException(0x2001);
+            throw UapkiException.unexpectedResponse(null);
         return ret;
     }
 
@@ -114,7 +120,7 @@ final class Json {
      * Запит з параметрами-об'єктом, серіалізованим Gson: {"method":"...","parameters":{...}}
      */
     static String requestObject(String method, Object parameters) {
-        return buildRequest(method, writer -> GSON.toJson(parameters, parameters.getClass(), writer));
+        return buildRequest(method, writer -> gson.toJson(parameters, parameters.getClass(), writer));
     }
 
     private static String buildRequest(String method, ParamsWriter writeParameters) {

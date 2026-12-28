@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -37,15 +37,6 @@
 extern "C" {
 #endif
 
-typedef enum {
-    OPT_LEVEL_COMB_5_WIN_5 = 0x5005,
-    OPT_LEVEL_COMB_11_WIN_5 = 0xb005,
-    OPT_LEVEL_WIN_5_WIN_5 = 0x0505,
-    OPT_LEVEL_WIN_11_WIN_11 = 0x0b0b,
-    OPT_LEVEL_COMB_5_COMB_5 = 0x5050,
-    OPT_LEVEL_COMB_11_COMB_11 = 0xb0b0
-} OptLevelId;
-
 typedef struct EcCtx_st EcCtx;
 
 /**
@@ -55,20 +46,6 @@ typedef struct EcCtx_st EcCtx;
  * @return контекст еліптичної кривої
  */
 UAPKIC_EXPORT EcCtx* ec_alloc_default(EcParamsId params_id);
-
-/**
- * Створює контекст еліптичної кривої над простим полем
- *
- * @param p порядок скінченного простого поля GF(p)
- * @param a коефіцієнт a у рівнянні еліптичної кривої
- * @param b коефіцієнт b у рівнянні еліптичної кривої
- * @param q порядок базової точки
- * @param px X-координата базової точки
- * @param py Y-координата базової точки
- * @return контекст еліптичної кривої
- */
-UAPKIC_EXPORT EcCtx* ec_alloc_prime(const ByteArray* p, const ByteArray* a, const ByteArray* b, const ByteArray* q,
-    const ByteArray* px, const ByteArray* py);
 
 /**
  * Створює контекст еліптичної кривої над розширеним полем з параметрами у поліноміальному базисі
@@ -108,48 +85,12 @@ UAPKIC_EXPORT EcCtx* ec_alloc_binary_onb(size_t m, size_t a, const ByteArray* b,
 UAPKIC_EXPORT void ec_free(EcCtx* ctx);
 
 /**
- * Встановлює рівень передобчислення.
- *
- * @param ctx контекст алгоритмів еліптичної кривої
- * @param opt_level рівень передобчислення
- * @return код помилки
- */
-UAPKIC_EXPORT int ec_set_opt_level(EcCtx* ctx, OptLevelId opt_level);
-
-/**
  * Створює новий контекст еліптичної кривої та копіює до нього параметри
  *
  * @param param контекст еліптичної кривої
  * @return контекст еліптичної кривої
  */
 UAPKIC_EXPORT EcCtx* ec_copy_params_with_alloc(const EcCtx* param);
-
-/**
- * Створює копію контексту еліптичної кривої
- *
- * @param param контекст еліптичної кривої
- * @return контекст еліптичної кривої
- */
-UAPKIC_EXPORT EcCtx* ec_copy_with_alloc(const EcCtx* param);
-
-/**
- * Визначає, чи задано параметри в ОНБ.
- *
- * @param ctx контекст еліптичної кривої
- * @param is_onb_params чи задано параметри в ОНБ
- * @return код помилки
- */
-UAPKIC_EXPORT int ec_is_onb_params(const EcCtx* ctx, bool* is_onb_params);
-
-/**
- * Визначає, чи однакові еліптичні криві.
- *
- * @param param_a контекст еліптичної кривої
- * @param param_b контекст еліптичної кривої
- * @param equals чи параметри однакові
- * @return код помилки
- */
-UAPKIC_EXPORT int ec_equals_params(const EcCtx* param_a, const EcCtx* param_b, bool* equals);
 
 /**
  * Повертає параметри еліптичної кривої.
@@ -168,17 +109,6 @@ UAPKIC_EXPORT int ec_equals_params(const EcCtx* param_a, const EcCtx* param_b, b
  */
 UAPKIC_EXPORT int ec_get_params(const EcCtx *ctx, EcFieldType *field_type, ByteArray **p, int **f, ByteArray **a, ByteArray **b, 
                                     ByteArray **n, ByteArray **px, ByteArray **py);
-
-/**
- * Стиснення Y-координати точки на ЕК (для ДСТУ 4145 використовується окрема функція).
- *
- * @param ctx контекст ЕК
- * @param qx X-координата точки
- * @param qy Y-координата точки
- * @param compressed_y стиснута Y-координата точки
- * @return код помилки
- */
-UAPKIC_EXPORT int ec_point_compress(const EcCtx* ctx, const ByteArray* qx, const ByteArray* qy, int* compressed_y);
 
 /**
  * Відновлення Y-координати точки на ЕК (для ДСТУ 4145 використовується окрема функція).
@@ -224,13 +154,6 @@ UAPKIC_EXPORT int ec_init_verify(EcCtx* ctx, const ByteArray* qx, const ByteArra
  */
 UAPKIC_EXPORT int ec_dh(const EcCtx* ctx, bool with_cofactor, const ByteArray* d, const ByteArray* qx,
     const ByteArray* qy, ByteArray** zx, ByteArray** zy);
-
-/**
- * Виконує самотестування реалізації криптопримітиву протоколу Діффі-Геллмана на ЕК
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int ec_dh_self_test(void);
 
 #ifdef __cplusplus
 }

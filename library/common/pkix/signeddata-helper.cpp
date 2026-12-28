@@ -74,15 +74,6 @@ int SignedDataBuilder::init (void)
     return (m_SignedData) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }
 
-int SignedDataBuilder::setVersion (
-        const uint32_t version
-)
-{
-    if (!m_SignedData) return RET_UAPKI_INVALID_PARAMETER;
-
-    return asn_ulong2INTEGER(&m_SignedData->version, (unsigned long)version);
-}
-
 int SignedDataBuilder::setEncapContentInfo (
         const char* eContentType,
         const ByteArray* baEncapContent
@@ -202,6 +193,23 @@ SignedDataBuilder::SignerInfo* SignedDataBuilder::getSignerInfo (
     return m_SignerInfos[index];
 }
 
+//  RFC 5652, 5.1: the version by what the SignedData has; its certificates are of the type certificate only (addCertificate)
+static unsigned long version_of (
+        const SignedData_t& signedData
+)
+{
+    if (signedData.crls) {
+        for (int i = 0; i < signedData.crls->list.count; i++) {
+            if (signedData.crls->list.array[i]->present == RevocationInfoChoice_PR_other) return 5;
+        }
+    }
+    for (int i = 0; i < signedData.signerInfos.list.count; i++) {
+        long version = 0;
+        if ((asn_INTEGER2long(&signedData.signerInfos.list.array[i]->version, &version) == 0) && (version == 3)) return 3;
+    }
+    return OID_is_equal_oid(&signedData.encapContentInfo.eContentType, OID_PKCS7_DATA) ? 1 : 3;
+}
+
 int SignedDataBuilder::encode (
         const char* contentType
 )
@@ -212,6 +220,7 @@ int SignedDataBuilder::encode (
     if (!m_SignedData || !contentType) return RET_UAPKI_INVALID_PARAMETER;
 
     DO(collectDigestAlgorithms());
+    DO(asn_ulong2INTEGER(&m_SignedData->version, version_of(*m_SignedData)));
 
     ASN_ALLOC_TYPE(content_info, ContentInfo_t);
     DO(asn_set_oid_from_text(contentType, &content_info->contentType));
@@ -426,7 +435,8 @@ int SignedDataBuilder::SignerInfo::encodeSignedAttrs (void)
     DO(asn_encode_ba(get_Attributes_desc(), m_SignedAttrs, &m_BaSignedAttrsEncoded));
 
     DO(ba_set_byte(m_BaSignedAttrsEncoded, 0, 0xA0));
-    DO(asn_decode_ba(get_ANY_desc(), &m_SignerInfo->signedAttrs, m_BaSignedAttrsEncoded));
+    asn_free(get_ANY_desc(), m_SignerInfo->signedAttrs);
+    CHECK_NOT_NULL(m_SignerInfo->signedAttrs = (ANY_t*)asn_decode_ba_with_alloc(get_ANY_desc(), m_BaSignedAttrsEncoded));
     DO(ba_set_byte(m_BaSignedAttrsEncoded, 0, 0x31));
 
 cleanup:
@@ -591,6 +601,7 @@ SignedDataParser::SignedDataParser (void)
     : m_SignedData(nullptr)
     , m_Version(0)
     , m_CountSignerInfos(0)
+    , m_RawContentIsPresent(false)
 {
     DEBUG_OUTCON(puts("SignedDataParser::SignedDataParser()"));
 }
@@ -620,10 +631,12 @@ int SignedDataParser::parse (
     }
 
     CHECK_NOT_NULL(m_SignedData = (SignedData_t*)asn_any2type(&cinfo->content, get_SignedData_desc()));
-    m_RawSignedData.assign(cinfo->content.buf, cinfo->content.buf + cinfo->content.size);
+    splitRaw(cinfo->content.buf, (size_t)cinfo->content.size);
 
-    //  =version=
-    DO(asn_INTEGER2long(&m_SignedData->version, &version));
+    //  =version= (a value that does not fit long is not a version of RFC 5652, 5.1)
+    if (asn_INTEGER2long(&m_SignedData->version, &version) != 0) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT_VERSION);
+    }
     m_Version = (uint32_t)version;
     if ((version < 1) || (version > 5) || (version == 2)) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT_VERSION);
@@ -661,6 +674,34 @@ cleanup:
     return ret;
 }
 
+//  The octets of the SignedData as they are in the input, for what is computed over them "without any
+//  modification" (the message imprints of the archive time-stamps). They are split once for all the SignerInfos
+void SignedDataParser::splitRaw (
+        const uint8_t* buf,
+        const size_t len
+)
+{
+    vector<Der::Element> sdata, eci, sinfos;
+    if (
+        !Der::childrenBer(buf, len, sdata) || (sdata.size() < 4) ||
+        !Der::childrenBer(sdata[2].ptr, sdata[2].lenTotal, eci) || eci.empty() || (eci[0].ptr[0] != 0x06) ||
+        (sdata.back().ptr[0] != 0x31) || !Der::childrenBer(sdata.back().ptr, sdata.back().lenTotal, sinfos)
+    ) return;
+
+    m_RawContentType.assign(eci[0].ptr, eci[0].ptr + eci[0].lenTotal);
+    m_RawEncapContentInfo.assign(sdata[2].ptr, sdata[2].ptr + sdata[2].lenTotal);
+    m_RawContentIsPresent = (eci.size() > 1);
+    //  certificates [0] and crls [1] are between encapContentInfo and signerInfos
+    for (size_t i = 3; i + 1 < sdata.size(); i++) {
+        if ((sdata[i].ptr[0] == 0xA0) || (sdata[i].ptr[0] == 0xA1)) {
+            m_RawCertsCrls.insert(m_RawCertsCrls.end(), sdata[i].ptr, sdata[i].ptr + sdata[i].lenTotal);
+        }
+    }
+    for (const auto& it : sinfos) {
+        m_RawSignerInfos.push_back(vector<uint8_t>(it.ptr, it.ptr + it.lenTotal));
+    }
+}
+
 int SignedDataParser::parseSignerInfo (
         const size_t index,
         SignerInfo& signerInfo
@@ -671,18 +712,13 @@ int SignedDataParser::parseSignerInfo (
     const int ret = signerInfo.parse(m_SignedData->signerInfos.list.array[index]);
     if (ret != RET_OK) return ret;
 
-    //  The octets of eContentType and of the fields of the SignerInfo as they are in the input, for what is
-    //  computed over them "without any modification" (the message imprint of archive-time-stamp-v3)
-    vector<vector<uint8_t>> sdata, eci, sinfos, fields;
-    vector<uint8_t> raw_fields;
+    //  The octets of eContentType and of the fields of the SignerInfo as they are in the input
+    vector<vector<uint8_t>> fields;
     if (
-        Der::childrenBer(m_RawSignedData.data(), m_RawSignedData.size(), sdata) && (sdata.size() >= 4) &&
-        Der::childrenBer(sdata[2].data(), sdata[2].size(), eci) && !eci.empty() && (eci[0][0] == 0x06) &&
-        (sdata.back()[0] == 0x31) && Der::childrenBer(sdata.back().data(), sdata.back().size(), sinfos) &&
-        (sinfos.size() == m_CountSignerInfos) &&
-        Der::childrenBer(sinfos[index].data(), sinfos[index].size(), fields)
+        (m_RawSignerInfos.size() == m_CountSignerInfos) &&
+        Der::childrenBer(m_RawSignerInfos[index].data(), m_RawSignerInfos[index].size(), fields)
     ) {
-        vector<uint8_t> raw_certscrls;
+        vector<uint8_t> raw_fields;
         vector<vector<uint8_t>> raw_unsignedattrs;
         bool ok = true;
         for (const auto& it : fields) {
@@ -693,15 +729,9 @@ int SignedDataParser::parseSignerInfo (
                 ok = Der::childrenBer(it.data(), it.size(), raw_unsignedattrs);
             }
         }
-        //  certificates [0] and crls [1] are between encapContentInfo and signerInfos
-        for (size_t i = 3; i + 1 < sdata.size(); i++) {
-            if ((sdata[i][0] == 0xA0) || (sdata[i][0] == 0xA1)) {
-                raw_certscrls.insert(raw_certscrls.end(), sdata[i].begin(), sdata[i].end());
-            }
-        }
-        signerInfo.setRaw(eci[0], raw_fields);
+        signerInfo.setRaw(m_RawContentType, raw_fields);
         if (ok) {
-            signerInfo.setRawSignedData(sdata[2], (eci.size() > 1), raw_certscrls, raw_unsignedattrs);
+            signerInfo.setRawUnsignedAttrs(raw_unsignedattrs);
         }
     }
     return RET_OK;
@@ -763,7 +793,6 @@ cleanup:
 
 SignedDataParser::SignerInfo::SignerInfo (void)
     : m_SignerInfo(nullptr)
-    , m_RawContentIsPresent(false)
     , m_Version(0)
     , m_SidType(SignerIdentifierType::UNDEFINED)
 {
@@ -775,6 +804,24 @@ SignedDataParser::SignerInfo::~SignerInfo (void)
     DEBUG_OUTCON(puts("SignedDataParser::SignerInfo::~SignerInfo()"));
 }
 
+int SignedDataParser::SignerInfo::setXmlSignature (
+        const UapkiNS::AlgorithmIdentifier& aidDigest,
+        const ByteArray* baMessageDigest,
+        const string& signAlgo,
+        const ByteArray* baSignAlgoParams,
+        const ByteArray* baDataToBeSigned,
+        const ByteArray* baSignature
+)
+{
+    if (!m_DigestAlgorithm.copy(aidDigest)) return RET_UAPKI_GENERAL_ERROR;
+    if (!m_SignatureAlgorithm.copy(UapkiNS::AlgorithmIdentifier(signAlgo, baSignAlgoParams ? ba_copy_with_alloc(baSignAlgoParams, 0, 0) : nullptr))) return RET_UAPKI_GENERAL_ERROR;
+    return (
+        m_MandatoryAttrs.messageDigest.reset(ba_copy_with_alloc(baMessageDigest, 0, 0)) &&
+        m_SignedAttrsEncoded.reset(ba_copy_with_alloc(baDataToBeSigned, 0, 0)) &&
+        m_Signature.reset(ba_copy_with_alloc(baSignature, 0, 0))
+    ) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
+}
+
 int SignedDataParser::SignerInfo::parse (const SignerInfo_t* signerInfo)
 {
     int ret = RET_OK;
@@ -784,15 +831,17 @@ int SignedDataParser::SignerInfo::parse (const SignerInfo_t* signerInfo)
 
     if (!signerInfo) return RET_UAPKI_INVALID_PARAMETER;
 
-    //  =version=
-    DO(asn_INTEGER2long(&signerInfo->version, &version));
+    //  =version= (a value that does not fit long is not a version of RFC 5652, 5.3)
+    if (asn_INTEGER2long(&signerInfo->version, &version) != 0) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT_VERSION);
+    }
     m_Version = (uint32_t)version;
     if ((version != 1) && (version != 3)) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT_VERSION);
     }
 
     //  =sid=
-    if (signerInfo->sid.size < 7) {
+    if (signerInfo->sid.size < 3) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT);
     }
     if (signerInfo->sid.buf[0] == 0x30) {
@@ -800,8 +849,8 @@ int SignedDataParser::SignerInfo::parse (const SignerInfo_t* signerInfo)
         m_SidType = SignerIdentifierType::ISSUER_AND_SN;
     }
     else {
-        //  It's subjectKeyIdentifier
-        if ((signerInfo->sid.size < 18) || (signerInfo->sid.size > 66)) {
+        //  It's subjectKeyIdentifier: of 8 octets in one of the two common methods (RFC 5280, 4.2.1.2)
+        if (signerInfo->sid.size > 66) {
             SET_ERROR(RET_UAPKI_INVALID_KEY_ID);
         }
         m_SidType = SignerIdentifierType::SUBJECT_KEYID;
@@ -813,17 +862,17 @@ int SignedDataParser::SignerInfo::parse (const SignerInfo_t* signerInfo)
     //  =digestAlgorithm=
     DO(Util::algorithmIdentifierFromAsn1(signerInfo->digestAlgorithm, m_DigestAlgorithm));
 
-    //  =signedAttrs=
-    if ((signerInfo->signedAttrs.size == 0) || (signerInfo->signedAttrs.buf[0] != 0xA0)) {
+    //  =signedAttrs= (optional in RFC 5652; a signature without them is not supported)
+    if (!signerInfo->signedAttrs || (signerInfo->signedAttrs->size == 0) || (signerInfo->signedAttrs->buf[0] != 0xA0)) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT);
     }
-    if (!m_SignedAttrsEncoded.set(ba_alloc_from_uint8(signerInfo->signedAttrs.buf, signerInfo->signedAttrs.size))) {
+    if (!m_SignedAttrsEncoded.set(ba_alloc_from_uint8(signerInfo->signedAttrs->buf, signerInfo->signedAttrs->size))) {
         SET_ERROR(RET_UAPKI_GENERAL_ERROR);
     }
     DO(ba_set_byte(m_SignedAttrsEncoded.get(), 0, 0x31));
     CHECK_NOT_NULL(signed_attrs = (Attributes_t*)asn_decode_ba_with_alloc(get_Attributes_desc(), m_SignedAttrsEncoded.get()));
     DO(decodeAttributes(*signed_attrs, m_SignedAttrs));
-    DO(decodeMandatoryAttrs());
+    DO(decodeMandatoryAttrs(*signed_attrs));
 
     //  =signatureAlgorithm=
     DO(Util::algorithmIdentifierFromAsn1(signerInfo->signatureAlgorithm, m_SignatureAlgorithm));
@@ -853,15 +902,28 @@ cleanup:
     return ret;
 }
 
-int SignedDataParser::SignerInfo::decodeMandatoryAttrs (void)
+int SignedDataParser::SignerInfo::decodeMandatoryAttrs (
+        const Attributes_t& signedAttrs
+)
 {
     int ret = RET_OK;
 
-    for (const auto& it : m_SignedAttrs) {
+    //  One attribute of each type with a single value (RFC 5652, 11.1, 11.2): another one would be of other data
+    m_MandatoryAttrs.contentType.clear();
+    m_MandatoryAttrs.messageDigest.clear();
+    for (size_t i = 0; i < m_SignedAttrs.size(); i++) {
+        const Attribute& it = m_SignedAttrs[i];
+        const bool is_single = (signedAttrs.list.array[i]->value.list.count == 1);
         if (it.type == string(OID_PKCS9_CONTENT_TYPE)) {
+            if (!m_MandatoryAttrs.contentType.empty() || !is_single) {
+                SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
+            }
             DO(AttributeHelper::decodeContentType(it.baValues, m_MandatoryAttrs.contentType));
         }
         else if (it.type == string(OID_PKCS9_MESSAGE_DIGEST)) {
+            if (!m_MandatoryAttrs.messageDigest.empty() || !is_single) {
+                SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
+            }
             DO(AttributeHelper::decodeMessageDigest(it.baValues, &m_MandatoryAttrs.messageDigest));
         }
     }
@@ -878,17 +940,16 @@ int SignedDataParser::SignerInfo::decodeAttributes (
         vector<Attribute>& decodedAttrs
 )
 {
-    int ret = RET_OK;
-
-    if (attrs.list.count > 0) {
-        decodedAttrs.resize(attrs.list.count);
-        for (int i = 0; i < attrs.list.count; i++) {
-            DO(Util::attributeFromAsn1(*attrs.list.array[i], decodedAttrs[i]));
+    decodedAttrs.resize(attrs.list.count);
+    for (int i = 0; i < attrs.list.count; i++) {
+        const int ret = Util::attributeFromAsn1(*attrs.list.array[i], decodedAttrs[i]);
+        if (ret != RET_OK) {
+            //  Only the ones that are decoded are reported
+            decodedAttrs.resize(i);
+            return ret;
         }
     }
-
-cleanup:
-    return ret;
+    return RET_OK;
 }
 
 int keyIdToSid (

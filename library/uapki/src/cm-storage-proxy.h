@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -125,8 +125,9 @@ public:
     int sessionAddCertificate (
         const ByteArray* baCert
     );
+    //  baCertId - SHA-256 of the DER encoding of the certificate
     int sessionDeleteCertificate (
-        const ByteArray* baKeyId
+        const ByteArray* baCertId
     );
     int sessionGetCertificates (
         std::vector<ByteArray*>& vbaCerts,
@@ -149,6 +150,14 @@ public:
     int keyGetInfo (
         std::string& keyInfo
     );
+    //  JSON of the state of the selected key (cm_key_get_state_f); NOT_SUPPORTED - the provider has no such state
+    int keyGetState (
+        std::string& keyState
+    );
+    //  The selected key as PKCS #8 PrivateKeyInfo, not encrypted; NOT_SUPPORTED - the storage does not give keys out
+    int keyExport (
+        ByteArray** baPrivateKeyInfo
+    );
     int keyGetSignAlgos (
         std::vector<std::string>& signAlgos
     );
@@ -162,27 +171,14 @@ public:
     int keySetOtp (
         const char* otp
     );
+    //  Signatures of the data, or of their ready hashes, with the selected key: all of them, or an error and none.
+    //  abaData are read in place, their copies are not made
     int keySign (
         const std::string& signAlgo,
         const ByteArray* baSignAlgoParams,
-        const std::vector<ByteArray*>& vbaHashes,
+        const CM_SIGN_TYPE type,
+        const std::vector<const ByteArray*>& abaData,
         std::vector<ByteArray*>& vbaSignatures
-    );
-    int keySignInit (
-        const std::string& signAlgo,
-        const ByteArray* baSignAlgoParams
-    );
-    int keySignUpdate (
-        const ByteArray* baData
-    );
-    int keySignFinal (
-        ByteArray** baSignature
-    );
-    int keySignData (
-        const std::string& signAlgo,
-        const ByteArray* baSignAlgoParams,
-        const ByteArray* baData,
-        ByteArray** baSignature
     );
     int keyAddCertificate (
         const ByteArray* baCert
@@ -219,6 +215,17 @@ public:
         const ByteArray* baAlgorithmIdentifier,
         const ByteArray* baEncryptedKey,
         ByteArray** baDecryptedKey
+    );
+    //  The key wrapped for the selected key of a KEM, by the fields of KEMRecipientInfo (see cm_key_kem_unwrap_key_f)
+    int keyKemUnwrapKey (
+        const ByteArray* baKem,
+        const ByteArray* baKemCt,
+        const ByteArray* baKdf,
+        const ByteArray* baWrap,
+        const size_t kekLength,
+        const ByteArray* baUkm,
+        const ByteArray* baWrappedKey,
+        ByteArray** baSessionKey
     );
     int keyDhUnwrapKey (
         const std::string& kdfOid,
@@ -273,6 +280,16 @@ public:
     bool keyIsSelected (void) const {
         return (m_SelectedKey);
     }
+
+private:
+    //  For a provider without signBuffers (the version of its interface is below 3): the data are hashed here
+    int keySignHashes (
+        const std::string& signAlgo,
+        const ByteArray* baSignAlgoParams,
+        const CM_SIGN_TYPE type,
+        const std::vector<const ByteArray*>& abaData,
+        CM_BYTEARRAY*** abaSignatures
+    );
 
 };  //  end class CmStorageProxy
 

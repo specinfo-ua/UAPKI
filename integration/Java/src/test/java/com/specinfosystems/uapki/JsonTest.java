@@ -31,9 +31,12 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,39 +66,57 @@ class JsonTest {
         Config parsed = Json.fromJson("{\"tsp\":{\"url\":[\"a\",\"b\"]},\"validationByCrl\":false}", Config.class);
         assertEquals(List.of("a", "b"), parsed.getTsp().getUrl());
         assertEquals(Boolean.FALSE, parsed.getValidationByCrl());
-        assertTrue(Json.GSON.toJson(parsed.getTsp()).contains("\"url\":[\"a\",\"b\"]"));
+        assertTrue(Json.gson.toJson(parsed.getTsp()).contains("\"url\":[\"a\",\"b\"]"));
+    }
+
+    @Test
+    void trustListAddresses() {
+        Config config = new Config().setTrustListCache(new TrustListCacheParams().setTrustListSignerCerts(List.of("AQID"))
+                .setTrustListUrls(List.of("https://tl/a.xml")));
+        assertEquals("{\"method\":\"INIT\",\"parameters\":{\"trustListCache\":{\"trustListSignerCerts\":[\"AQID\"],\"trustListUrls\":[\"https://tl/a.xml\"]}}}",
+                Json.requestObject("INIT", config));
+
+        TrustListCacheInfo info = Json.fromJson("{\"updates\":[{\"url\":\"https://tl/a.xml\",\"checkTime\":\"2026-10-02 08:15:00\",\"state\":\"UPDATED\","
+                + "\"listId\":\"https://tl/a.xml\"},{\"url\":\"https://tl/b.xml\",\"checkTime\":\"2026-10-02 08:15:05\",\"state\":\"FAILED\","
+                + "\"errorCode\":4133,\"error\":\"HTTP_STATUS_NOT_OK\"}]}", TrustListCacheInfo.class);
+        assertEquals(0, info.countLists());
+        TrustListUpdateInfo updated = info.updates().get(0), failed = info.updates().get(1);
+        assertEquals(List.of("https://tl/a.xml", Instant.parse("2026-10-02T08:15:00Z"), "UPDATED", 0, "https://tl/a.xml"),
+                List.of(updated.url(), updated.checkTime(), updated.state(), updated.errorCode(), updated.listId()));
+        assertEquals(List.of("FAILED", 0x1025, "HTTP_STATUS_NOT_OK"), List.of(failed.state(), failed.errorCode(), failed.error()));
+        assertNull(failed.listId());
     }
 
     @Test
     void bytesAreBase64() {
-        String json = Json.GSON.toJson(new AddSignature().setBytes(new byte[] { 1, 2, 3 }).setIsSignerInfo(true));
+        String json = Json.gson.toJson(new AddSignature().setBytes(new byte[] { 1, 2, 3 }).setIsSignerInfo(true));
         assertEquals("{\"bytes\":\"AQID\",\"isSignerInfo\":true}", json);
         assertArrayEquals(new byte[] { 1, 2, 3 }, Json.fromJson(json, AddSignature.class).getBytes());
     }
 
     @Test
     void responses() {
-        Json.Response<CertChainInfo> r = Json.parseResponse(
-                "{\"errorCode\":0,\"method\":\"X\",\"result\":{\"CN\":\"Name\",\"expired\":true,\"validity\":{\"notBefore\":\"2024-01-02 03:04:05\",\"notAfter\":\"2025-01-02 03:04\"}}}",
-                CertChainInfo.class);
-        assertEquals("Name", r.result.cn());
-        assertTrue(r.result.expired());
-        assertEquals("", r.result.subjectCertId());
-        assertEquals(Instant.parse("2024-01-02T03:04:05Z"), r.result.validity().notBefore());
-        assertEquals(Instant.parse("2025-01-02T03:04:00Z"), r.result.validity().notAfter());
+        Json.Response response = Json.parseResponse(
+                "{\"errorCode\":0,\"method\":\"X\",\"result\":{\"CN\":\"Name\",\"expired\":true,\"validity\":{\"notBefore\":\"2024-01-02 03:04:05\",\"notAfter\":\"2025-01-02 03:04\"}}}");
+        CertChainInfo info = response.result(CertChainInfo.class);
+        assertEquals("Name", info.cn());
+        assertTrue(info.expired());
+        assertEquals("", info.subjectCertId());
+        assertEquals(Instant.parse("2024-01-02T03:04:05Z"), info.validity().notBefore());
+        assertEquals(Instant.parse("2025-01-02T03:04:00Z"), info.validity().notAfter());
 
         DistinguishedName dn = Json.fromJson("{\"C\":\"UA\",\"SERIALNUMBER\":\"TINUA-1\",\"CN\":\"Test\"}", DistinguishedName.class);
         assertEquals("CN=Test; SERIALNUMBER=TINUA-1; C=UA", dn.asString());
 
-        ValidateByOcspInfo byKeyId = Json.fromJson("{\"responderId\":\"0102\",\"NextUpdate\":\"2024-01-01 00:00:00\"}", ValidateByOcspInfo.class);
+        ValidateByOcspInfo byKeyId = Json.fromJson("{\"responderId\":\"0102\",\"nextUpdate\":\"2024-01-01 00:00:00\"}", ValidateByOcspInfo.class);
         assertEquals("0102", byKeyId.responderId().idByKeyId());
         assertEquals(Instant.parse("2024-01-01T00:00:00Z"), byKeyId.nextUpdate());
         ValidateByOcspInfo byName = Json.fromJson("{\"responderId\":{\"CN\":\"OCSP\"}}", ValidateByOcspInfo.class);
         assertEquals("OCSP", byName.responderId().idByName().cn());
         assertNull(byName.responderId().idByKeyId());
-        assertEquals("{\"CN\":\"OCSP\"}", Json.GSON.toJson(byName.responderId()));
+        assertEquals("{\"CN\":\"OCSP\"}", Json.gson.toJson(byName.responderId()));
 
-        UapkiException e = assertThrows(UapkiException.class, () -> Json.parseResponse("not json{", CertChainInfo.class));
+        UapkiException e = assertThrows(UapkiException.class, () -> Json.parseResponse("not json{"));
         assertEquals(0x2001, e.getErrorCode());
     }
 
@@ -119,12 +140,35 @@ class JsonTest {
     }
 
     @Test
-    void exceptionMessages() {
-        assertEquals("Помилка криптобібліотеки. Метод не дозволено (наприклад, для спільної пам'яті сесій)", new UapkiException(0x1017).getMessage());
-        assertEquals("Помилка криптобібліотеки. Неправильна сесія (сесію звільнено)", new UapkiException(0x101D).getMessage());
-        assertEquals("Помилка криптобібліотеки. Код помилки 12AB", new UapkiException(0x12AB).getMessage());
-        assertEquals(0x101E, new UapkiException(0x101E).getErrorCode());
-        assertEquals(0, new UapkiException("x").getErrorCode());
+    void exceptions() {
+        UapkiException e = assertThrows(UapkiException.class, () -> Json.parseResponse(
+                "{\"errorCode\":4179,\"method\":\"VERIFY_CERT\",\"result\":{\"expectedCrls\":[{\"url\":\"http://crl\"}]},\"error\":\"CRL_NOT_FOUND\"}")
+                .throwOnError());
+        assertEquals(0x1053, e.getErrorCode());
+        assertEquals("CRL_NOT_FOUND", e.getErrorName());
+        assertEquals("CRL_NOT_FOUND (0x1053)", e.getMessage());
+        assertEquals("http://crl", e.getDetails().expectedCrls().get(0).url());
+
+        e = assertThrows(UapkiException.class, () -> Json.parseResponse("{\"errorCode\":4779,\"method\":\"X\",\"result\":{}}").throwOnError());
+        assertEquals("", e.getErrorName());
+        assertEquals("0x12AB", e.getMessage());
+    }
+
+    @Test
+    void keysOfATokenWithAButtonAndPiv() {
+        Key key = Json.gson.fromJson("{\"id\":\"AB\",\"presence\":\"BUTTON_EACH\",\"pivSlot\":\"9C\"}", Key.class);
+        assertEquals(KeyPresence.BUTTON_EACH, key.presence());
+        assertTrue(key.needsButton());
+        assertEquals("9C", key.pivSlot());
+        key = Json.gson.fromJson("{\"id\":\"AB\"}", Key.class);
+        assertEquals(KeyPresence.NONE, key.presence());
+        assertFalse(key.needsButton());
+
+        assertTrue(Json.gson.fromJson("{\"mechanisms\":[],\"piv\":true}", KeyStorageInfo.class).piv());
+        KeyState state = Json.gson.fromJson("{\"presence\":\"BUTTON\",\"buttonPressed\":false,\"ready\":false}", KeyState.class);
+        assertEquals(KeyPresence.BUTTON, state.presence());
+        assertFalse(state.buttonPressed() || state.ready());
+        assertTrue(Json.gson.fromJson("{}", KeyState.class).ready());
     }
 
     @Test
@@ -133,6 +177,58 @@ class JsonTest {
         assertTrue(ku.digitalSignature() && ku.contentCommitment());
         assertEquals(3, ku.asInt());
         assertEquals("", CertKeyUsage.NONE.asString());
+    }
+
+    @Test
+    void mlDsa() {
+        assertEquals(KeyAlgo.ML_DSA_65, KeyAlgo.fromOid("2.16.840.1.101.3.4.3.18"));
+        assertEquals(SignAlgo.ML_DSA_65, SignAlgo.fromOid("2.16.840.1.101.3.4.3.18"));
+        assertEquals("2.16.840.1.101.3.4.3.19", SignAlgo.ML_DSA_87.oid());
+        assertTrue(SignAlgo.ML_DSA_44.signsMessage());
+        assertFalse(SignAlgo.ECDSA_SHA256.signsMessage());
+        assertTrue(KeyAlgo.ML_DSA_44.isMlDsa());
+        assertEquals(KeyParameter.NONE, KeyParameter.fromOid(""));
+        assertEquals(HashAlgo.SHAKE256.oid(), "2.16.840.1.101.3.4.2.12");
+        assertEquals(1952 * 8, new SubjectPublicKeyInfo(null, "2.16.840.1.101.3.4.3.18", null, new byte[1952]).publicKeyBits());
+    }
+
+    @Test
+    void slhDsa() {
+        assertEquals(KeyAlgo.SLH_DSA_SHA2_128S, KeyAlgo.fromOid("2.16.840.1.101.3.4.3.20"));
+        assertEquals(SignAlgo.SLH_DSA_SHAKE_256F, SignAlgo.fromOid("2.16.840.1.101.3.4.3.31"));
+        assertEquals("SLH-DSA-SHAKE-192s", KeyAlgo.SLH_DSA_SHAKE_192S.displayName());
+        assertTrue(KeyAlgo.SLH_DSA_SHAKE_256F.isSlhDsa());
+        assertFalse(KeyAlgo.ML_DSA_87.isSlhDsa());
+        assertFalse(KeyAlgo.UNSUPPORTED.isSlhDsa());
+        assertTrue(SignAlgo.SLH_DSA_SHA2_128F.signsMessage());
+        assertEquals(256, new SubjectPublicKeyInfo(null, "2.16.840.1.101.3.4.3.20", null, new byte[32]).publicKeyBits());
+    }
+
+    @Test
+    void everyAlgorithmHasItsIdentifierAndName() {
+        for (KeyAlgo a : KeyAlgo.values())
+            if (a != KeyAlgo.UNSUPPORTED) {
+                assertEquals(a, KeyAlgo.fromOid(a.oid()));
+                assertFalse(a.displayName().startsWith("[["), a.name());
+            }
+        for (SignAlgo a : SignAlgo.values())
+            if (a != SignAlgo.UNSUPPORTED) {
+                assertEquals(a, SignAlgo.fromOid(a.oid()));
+                assertFalse(a.displayName().startsWith("[["), a.name());
+            }
+        assertEquals("", KeyParameter.NONE.displayName());
+        assertTrue(SignAlgo.ED25519.signsMessage() && SignAlgo.DSTU9212_128_64.signsMessage() && SignAlgo.DSTU9212_512_256.signsMessage());
+        assertFalse(SignAlgo.SM2_SM3.signsMessage() || SignAlgo.UNSUPPORTED.signsMessage());
+        assertTrue(KeyAlgo.ML_KEM_512.isKem() && KeyAlgo.DSTU8961_512_256.isKem());
+        assertFalse(KeyAlgo.X448.isKem() || KeyAlgo.UNSUPPORTED.isKem());
+    }
+
+    @Test
+    void sm2IsToldByItsCurve() {
+        SubjectPublicKeyInfo sm2 = new SubjectPublicKeyInfo(null, "1.2.840.10045.2.1", Util.fromHex("06082A811CCF5501822D"), new byte[33]);
+        assertEquals(KeyAlgo.SM2, sm2.algorithm());
+        assertEquals(KeyParameter.SM2, sm2.parameters());
+        assertEquals(256, sm2.publicKeyBits());
     }
 
     @Test

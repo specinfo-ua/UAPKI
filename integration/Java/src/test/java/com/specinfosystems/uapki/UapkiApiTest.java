@@ -37,6 +37,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,7 +56,8 @@ class UapkiApiTest {
         env = TestEnv.create("api");
         uapki = new Uapki();
         uapki.init(env.config(env.certDir("certs"), true));
-        uapki.openKeyStorage(env.storageCopy("storage"), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO);
+        //  A key whose certificate has all the extensions of a qualified one
+        uapki.openKeyStorage(env.keyFile("full"), TestEnv.P12_PASSWORD, KeyStorageOpenMode.RO);
     }
 
     @AfterAll
@@ -71,12 +73,8 @@ class UapkiApiTest {
             env.deleteWork();
     }
 
-    private static Key key(KeyUsage usage) {
-        for (Key key : uapki.getOpenedKeyStorage().storage().keys()) {
-            if (key.usage() == usage)
-                return key;
-        }
-        throw new AssertionError("no key with usage " + usage);
+    private static Key key() {
+        return uapki.getOpenedKeyStorage().storage().keys().get(0);
     }
 
     @Test
@@ -88,7 +86,7 @@ class UapkiApiTest {
         assertTrue(storage.storageInfo().mechanisms().get(0).keyParams().size() > 0);
         assertFalse(storage.storage().keys().isEmpty());
 
-        Key key = key(KeyUsage.SIGNATURE);
+        Key key = key();
         assertEquals(KeyAlgo.DSTU4145, key.keyAlgo());
         assertFalse(key.name().isEmpty());
         assertNotNull(key.dateTime());
@@ -101,7 +99,7 @@ class UapkiApiTest {
 
     @Test
     void certificates() {
-        Key key = key(KeyUsage.SIGNATURE);
+        Key key = key();
         uapki.selectKey(key);
         Certificate cert = uapki.getSelectedKey().cert();
         assertNotNull(cert);
@@ -116,7 +114,12 @@ class UapkiApiTest {
         assertTrue(cert.notAfter().isAfter(cert.notBefore()));
         //  derived from the extensions
         assertTrue(cert.isQualified());
-        assertEquals("https://ca.informjust.ua/", cert.qualifiedStatementInfo());
+        assertTrue(cert.isQscd());
+        assertEquals("http://pki.uapki-test.invalid/pds", cert.qualifiedStatementInfo());
+        assertEquals(List.of("0000000000", "00000000", "000000", "TEST", "00000000-00000"),
+                List.of(cert.drfo(), cert.edrpou(), cert.nbu(), cert.spfm(), cert.eddr()));
+        assertFalse(cert.freshestCrl().isEmpty());
+        assertFalse(cert.timeStamping().isEmpty());
         assertFalse(cert.ocsp().isEmpty());
         assertFalse(cert.crlDistributionPoints().isEmpty());
         assertFalse(cert.certificatePolicies().isEmpty());
@@ -137,7 +140,7 @@ class UapkiApiTest {
         assertEquals(cert.id(), added.certId());
         assertFalse(added.isUnique());
 
-        assertTrue(uapki.getAllCrls().isEmpty());
+        assertEquals(7, uapki.getAllCrls().size());
     }
 
     @Test
@@ -146,7 +149,7 @@ class UapkiApiTest {
         assertEquals(64, uapki.getDigest(DATA, null, SignAlgo.DSTU4145_KUPYNA512).length);
         assertEquals(16, uapki.getRandomBytes(16).length);
 
-        uapki.selectKey(key(KeyUsage.SIGNATURE));
+        uapki.selectKey(key());
         byte[] csr = uapki.getCsr();
         VerifyCsrInfo info = uapki.verifyCsr(csr);
         assertEquals("VALID", info.statusSignature());
@@ -154,11 +157,97 @@ class UapkiApiTest {
     }
 
     @Test
-    void encryptDecrypt() {
-        Key kep = key(KeyUsage.KEY_AGREEMENT);
-        byte[] encrypted = uapki.encrypt(DATA, List.of(kep.certs().get(0).certId()));
-        uapki.selectKey(kep);
-        DecryptedData decrypted = uapki.decrypt(encrypted);
-        assertArrayEquals(DATA, decrypted.content().bytes());
+    void encryptDecrypt() throws Exception {
+        //  Without a KDF the library chooses it by the key of each recipient, so one envelope serves different keys
+        List<String> names = List.of("dstu4145-encryption", "dstu8961-1", "ecdh-p256", "x25519", "rsa-2048-encryption", "ml-kem-768");
+        try (Uapki session = new Uapki()) {
+            session.init(env.config(env.certDir("recipients"), true));
+            byte[] encrypted = session.encrypt(DATA, names.stream().map(env::certId).toList());
+            for (String name : names) {
+                env.selectKey(session, name);
+                DecryptedData decrypted = session.decrypt(encrypted);
+                assertArrayEquals(DATA, decrypted.content().bytes(), name);
+                session.closeKeyStorage();
+            }
+            session.deinit();
+        }
+    }
+
+    @Test
+    void algorithmsOfTheStorage() {
+        for (MechanismInfo mechanism : uapki.getOpenedKeyStorage().storageInfo().mechanisms()) {
+            if (mechanism.name().contains("WRAP"))
+                continue;
+            assertNotEquals(KeyAlgo.UNSUPPORTED, mechanism.algo(), mechanism.name());
+            assertEquals(mechanism.keyParamRaw().size(), mechanism.keyParams().size(), mechanism.name());
+            assertEquals(mechanism.signAlgoRaw().size(), mechanism.signAlgos().size(), mechanism.name());
+        }
+        for (HashAlgo hash : HashAlgo.values())
+            if (hash != HashAlgo.UNSUPPORTED)
+                assertTrue(uapki.getDigest(DATA, hash).length >= 20, hash.name());
+    }
+
+    @Test
+    void keysOfNewAlgorithms() throws Exception {
+        try (Uapki session = new Uapki()) {
+            session.init(env.config(env.certDir("new-certs"), true));
+            session.openKeyStorage(env.dir("new-keys") + "keys.p12", TestEnv.P12_PASSWORD, KeyStorageOpenMode.CREATE);
+            for (KeyAlgo algo : List.of(KeyAlgo.SM2, KeyAlgo.ED25519, KeyAlgo.ED448, KeyAlgo.DSTU9212_128_64, KeyAlgo.X25519, KeyAlgo.ML_KEM_512, KeyAlgo.DSTU8961_256_128)) {
+                KeyParameter parameter = algo == KeyAlgo.SM2 ? KeyParameter.SM2 : KeyParameter.NONE;
+                String id = session.generateKey(algo.name(), "", algo.oid(), parameter.oid(), false);
+                session.updateKeysInOpenedStorage();
+                Key key = session.getOpenedKeyStorage().storage().keys().stream().filter(k -> k.id().equals(id)).findFirst().orElseThrow();
+                assertEquals(algo, key.keyAlgo());
+                assertEquals(parameter, key.keyParam());
+                //  A key without a parameter: the name of the algorithm alone
+                if (parameter == KeyParameter.NONE)
+                    assertEquals(algo.displayName(), key.keyAlgoAndParamDisplay());
+                if (algo.isKem() || algo == KeyAlgo.X25519)
+                    continue;
+                session.selectKey(id);
+                VerifyCsrInfo csr = session.verifyCsr(session.getCsr());
+                assertEquals("VALID", csr.statusSignature());
+                assertEquals(algo, csr.subjectPublicKeyInfo().algorithm());
+                assertNotEquals(SignAlgo.UNSUPPORTED, csr.signatureInfo().signAlgo());
+            }
+            session.closeKeyStorage();
+            session.deinit();
+        }
+    }
+
+    @Test
+    void keyIsCarriedToAnotherStorage() throws Exception {
+        try (Uapki session = new Uapki()) {
+            session.init(env.config(env.certDir("carried-certs"), true));
+            String dir = env.dir("carried-keys");
+            session.openKeyStorage(dir + "first.p12", TestEnv.P12_PASSWORD, KeyStorageOpenMode.CREATE);
+            String id = session.generateKey("SIG", "", KeyAlgo.ECDSA.oid(), KeyParameter.P256.oid(), false);
+            session.selectKey(id);
+            KeyState state = session.getKeyState();
+            assertTrue(state.ready());
+            assertEquals(KeyPresence.NONE, state.presence());
+            byte[] exported = session.exportKey();
+            session.closeKeyStorage();
+
+            session.openKeyStorage(dir + "second.p12", TestEnv.P12_PASSWORD, KeyStorageOpenMode.CREATE);
+            assertEquals(id, session.importKey(exported, "SIG", false));
+            assertEquals("VALID", session.verifyCsr(session.getCsr()).statusSignature());
+            session.closeKeyStorage();
+            session.deinit();
+        }
+    }
+
+    @Test
+    void requestInTwoPasses() {
+        uapki.selectKey(key());
+        VerifyCsrInfo info = uapki.verifyCsr(uapki.getCsr());
+        SubjectPublicKeyInfo publicKey = info.subjectPublicKeyInfo();
+        TwoPassTbs step1 = uapki.buildCsrStep1(new CsrStep1Params(publicKey.algorithmRaw(), publicKey.parametersRaw(), publicKey.publicKeyRaw())
+                .setSubjectKeyIdentifier(new byte[32]).setExtendedKeyUsage(List.of("1.3.6.1.5.5.7.3.4")).setDigestAlgo(HashAlgo.GOST34311));
+        assertArrayEquals(uapki.getDigest(step1.bytes(), HashAlgo.GOST34311), step1.digestBytes());
+        byte[] value = uapki.sign(List.of(step1.bytes()), SignAlgo.DSTU4145_GOST34311, SignatureFormat.RAW, true).get(0);
+        VerifyCsrInfo twoPass = uapki.verifyCsr(uapki.buildCsrStep2(step1.bytes(), SignAlgo.DSTU4145_GOST34311, value));
+        assertEquals("VALID", twoPass.statusSignature());
+        assertEquals("1.3.6.1.5.5.7.3.4", twoPass.extensionRequest().extendedKeyUsage().get(0));
     }
 }

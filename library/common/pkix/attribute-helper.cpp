@@ -29,6 +29,7 @@
 
 #include "attribute-helper.h"
 #include "ba-utils.h"
+#include "der-helper.h"
 #include "macros-internal.h"
 #include "oids.h"
 #include "uapki-errors.h"
@@ -55,21 +56,23 @@ int decodeCertValues (
         vector<ByteArray*>& certValues
 )
 {
-    int ret = RET_OK;
-    Certificates_t* cert_values = nullptr;
+    //  SEQUENCE OF Certificate: one that is not decoded is left out, the others are used
+    //  An unsigned attribute may be in BER (RFC 5652, 5.3: only the signed attributes are in DER)
+    const uint8_t* buf = ba_get_buf_const(baEncoded);
+    vector<Der::Element> elements;
 
-    CHECK_NOT_NULL(cert_values = (Certificates_t*)asn_decode_ba_with_alloc(get_Certificates_desc(), baEncoded));
-
-    if (cert_values->list.count > 0) {
-        certValues.resize((size_t)cert_values->list.count);
-        for (int i = 0; i < cert_values->list.count; i++) {
-            DO(asn_encode_ba(get_Certificate_desc(), cert_values->list.array[i], &certValues[i]));
+    if (!buf || (ba_get_len(baEncoded) == 0) || (buf[0] != 0x30) || !Der::childrenBer(buf, ba_get_len(baEncoded), elements)) return RET_UAPKI_INVALID_STRUCT;
+    for (const auto& it : elements) {
+        Certificate_t* cert = (Certificate_t*)asn_decode_with_alloc(get_Certificate_desc(), it.ptr, it.lenTotal);
+        if (cert) {
+            ByteArray* ba_cert = nullptr;
+            const int ret = asn_encode_ba(get_Certificate_desc(), cert, &ba_cert);
+            asn_free(get_Certificate_desc(), cert);
+            if (ret != RET_OK) return ret;
+            certValues.push_back(ba_cert);
         }
     }
-
-cleanup:
-    asn_free(get_Certificates_desc(), cert_values);
-    return ret;
+    return RET_OK;
 }
 
 int decodeCertificateRefs (
@@ -176,6 +179,9 @@ int decodeSignaturePolicy (
     int ret = RET_OK;
     SignaturePolicyIdentifier_t* sig_policy = nullptr;
 
+    //  signaturePolicyImplied, NULL (TS 101 733, 5.8.1): there is no identifier
+    if ((ba_get_len(baEncoded) == 2) && (ba_get_buf_const(baEncoded)[0] == 0x05) && (ba_get_buf_const(baEncoded)[1] == 0x00)) return RET_OK;
+
     CHECK_NOT_NULL(sig_policy = (SignaturePolicyIdentifier_t*)asn_decode_ba_with_alloc(get_SignaturePolicyIdentifier_desc(), baEncoded));
     if (sig_policy->present == SignaturePolicyIdentifier_PR_signaturePolicyId) {
         const SignaturePolicyId_t& signature_policyid = sig_policy->choice.signaturePolicyId;
@@ -192,6 +198,54 @@ int decodeSignaturePolicy (
 
 cleanup:
     asn_free(get_SignaturePolicyIdentifier_desc(), sig_policy);
+    return ret;
+}
+
+//  CMSAlgorithmProtection ::= SEQUENCE { digestAlgorithm DigestAlgorithmIdentifier,
+//      signatureAlgorithm [1] SignatureAlgorithmIdentifier OPTIONAL, macAlgorithm [2] ... OPTIONAL } (RFC 6211, 2; IMPLICIT TAGS)
+int decodeAlgorithmProtection (
+        const ByteArray* baEncoded,
+        UapkiNS::AlgorithmIdentifier& digestAlgorithm,
+        UapkiNS::AlgorithmIdentifier& signatureAlgorithm
+)
+{
+    const uint8_t* buf = ba_get_buf_const(baEncoded);
+    size_t len = ba_get_len(baEncoded);
+    uint32_t tag = 0;
+    size_t hlen = 0, vlen = 0;
+
+    if (!buf || !Util::decodeAsn1Header(buf, len, tag, hlen, vlen) || (tag != 0x30) || (hlen + vlen != len)) return RET_UAPKI_INVALID_STRUCT;
+    buf += hlen;
+    len = vlen;
+    for (const auto& it : { make_pair((uint32_t)0x30, &digestAlgorithm), make_pair((uint32_t)0xA1, &signatureAlgorithm) }) {
+        if (!Util::decodeAsn1Header(buf, len, tag, hlen, vlen) || (tag != it.first) || (hlen + vlen > len)) return RET_UAPKI_INVALID_STRUCT;
+        vector<uint8_t> encoded(buf, buf + hlen + vlen);
+        encoded[0] = 0x30;
+        AlgorithmIdentifier_t* algorithm = (AlgorithmIdentifier_t*)asn_decode_with_alloc(get_AlgorithmIdentifier_desc(), encoded.data(), encoded.size());
+        if (!algorithm) return RET_UAPKI_INVALID_STRUCT;
+        const int ret = Util::algorithmIdentifierFromAsn1(*algorithm, *it.second);
+        asn_free(get_AlgorithmIdentifier_desc(), algorithm);
+        if (ret != RET_OK) return ret;
+        buf += hlen + vlen;
+        len -= hlen + vlen;
+    }
+    return (len == 0) ? RET_OK : RET_UAPKI_INVALID_STRUCT;
+}
+
+int decodeIssuerSerial (
+        const ByteArray* baEncoded,
+        AttrCertId::IssuerSerial& issuerSerial
+)
+{
+    int ret = RET_OK;
+    IssuerSerial_t* issuer_serial = nullptr;
+
+    CHECK_NOT_NULL(issuer_serial = (IssuerSerial_t*)asn_decode_ba_with_alloc(get_IssuerSerial_desc(), baEncoded));
+    DO(asn_encode_ba(get_GeneralNames_desc(), &issuer_serial->issuer, &issuerSerial.baIssuer));
+    DO(asn_INTEGER2ba(&issuer_serial->serialNumber, &issuerSerial.baSerialNumber));
+
+cleanup:
+    asn_free(get_IssuerSerial_desc(), issuer_serial);
     return ret;
 }
 
@@ -339,18 +393,23 @@ cleanup:
 
 int encodeSignaturePolicy (
         const string& sigPolicyId,
+        const AlgorithmIdentifier& hashAlgorithm,
+        const size_t hashSize,
         ByteArray** baEncoded
 )
 {
     int ret = RET_OK;
     SignaturePolicyIdentifier_t* sig_policy = nullptr;
+    const vector<uint8_t> zero_hash(hashSize, 0);
 
-    if (sigPolicyId.empty() || !oid_is_valid(sigPolicyId.c_str())) return RET_UAPKI_INVALID_PARAMETER;
+    if (sigPolicyId.empty() || !oid_is_valid(sigPolicyId.c_str()) || (hashSize == 0)) return RET_UAPKI_INVALID_PARAMETER;
 
     ASN_ALLOC_TYPE(sig_policy, SignaturePolicyIdentifier_t);
 
     sig_policy->present = SignaturePolicyIdentifier_PR_signaturePolicyId;
     DO(asn_set_oid_from_text(sigPolicyId.c_str(), &sig_policy->choice.signaturePolicyId.sigPolicyId));
+    DO(Util::algorithmIdentifierToAsn1(sig_policy->choice.signaturePolicyId.sigPolicyHash.hashAlgorithm, hashAlgorithm));
+    DO(asn_bytes2OCTSTRING(&sig_policy->choice.signaturePolicyId.sigPolicyHash.hashValue, zero_hash.data(), zero_hash.size()));
 
     DO(asn_encode_ba(get_SignaturePolicyIdentifier_desc(), sig_policy, baEncoded));
 
@@ -856,6 +915,9 @@ int RevocationRefsParser::parse (
 {
     int ret = RET_OK;
 
+    //  A signature may have the attribute twice
+    m_CountCrlOcspRefs = 0;
+    asn_free(get_CompleteRevocationRefs_desc(), m_RevRefs);
     CHECK_NOT_NULL(m_RevRefs = (CompleteRevocationRefs_t*)asn_decode_ba_with_alloc(get_CompleteRevocationRefs_desc(), baEncoded));
     m_CountCrlOcspRefs = (size_t)m_RevRefs->list.count;
 
@@ -1117,22 +1179,25 @@ int RevocationValuesParser::parse (
 
     //  =crlVals= (optional)
     if (rev_values->crlVals && (rev_values->crlVals->list.count > 0)) {
-        m_CrlVals.resize((size_t)rev_values->crlVals->list.count);
-        for (size_t i = 0; i < m_CrlVals.size(); i++) {
-            DO(asn_encode_ba(get_CertificateList_desc(), rev_values->crlVals->list.array[i], &m_CrlVals[i]));
+        //  The attribute may be repeated: the values are added to the ones already read
+        for (int i = 0; i < rev_values->crlVals->list.count; i++) {
+            ByteArray* ba_crl = nullptr;
+            DO(asn_encode_ba(get_CertificateList_desc(), rev_values->crlVals->list.array[i], &ba_crl));
+            m_CrlVals.push_back(ba_crl);
         }
     }
 
     //  =ocspVals= (optional)
     if (rev_values->ocspVals && (rev_values->ocspVals->list.count > 0)) {
-        m_OcspVals.resize((size_t)rev_values->ocspVals->list.count);
-        for (size_t i = 0; i < m_OcspVals.size(); i++) {
-            DO(asn_encode_ba(get_BasicOCSPResponse_desc(), rev_values->ocspVals->list.array[i], &m_OcspVals[i]));
+        for (int i = 0; i < rev_values->ocspVals->list.count; i++) {
+            ByteArray* ba_ocsp = nullptr;
+            DO(asn_encode_ba(get_BasicOCSPResponse_desc(), rev_values->ocspVals->list.array[i], &ba_ocsp));
+            m_OcspVals.push_back(ba_ocsp);
         }
     }
 
     //  =otherRevVals= (optional)
-    if (rev_values->otherRevVals) {
+    if (rev_values->otherRevVals && !m_OtherRevVals.baValues) {
         const OtherRevVals_t* other_revvals = rev_values->otherRevVals;
         DO(Util::oidFromAsn1(&other_revvals->otherRevValType, m_OtherRevVals.type));
         m_OtherRevVals.baValues = ba_alloc_from_uint8(other_revvals->otherRevVals.buf, other_revvals->otherRevVals.size);

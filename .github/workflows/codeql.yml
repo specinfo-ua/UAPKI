@@ -59,7 +59,7 @@ jobs:
         if: matrix.language == 'c-cpp'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ make libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ make
 
       - name: Set up Go
         if: matrix.language == 'go'
@@ -73,10 +73,6 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-          #  The prebuilt third-party code is not ours to fix
-          config: |
-            paths-ignore:
-              - library/common/curl
 
       - name: Build the library
         if: matrix.language == 'c-cpp'

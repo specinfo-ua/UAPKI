@@ -33,7 +33,11 @@
 #include "byte-array.h"
 #include "hash.h"
 #include "uapki-ns.h"
+#include <map>
+#include <memory>
+#include <set>
 #include <string>
+#include <vector>
 
 
 namespace UapkiNS {
@@ -65,6 +69,25 @@ namespace AtsV3 {
         const SignerInfo_t* signerInfo,
         ByteArray** baHashIndex
     );
+    //  The hashes of the values of a signature, computed once whatever the number of its archive time-stamps
+    struct ValueHashes {
+        std::vector<std::vector<uint8_t>>
+                    list;       //  in the order of the values
+        std::set<std::vector<uint8_t>>
+                    all;
+    };
+    typedef std::map<HashAlg, ValueHashes> HashesByAlgo;
+    struct HashCache {
+        //  SignedData.certificates and SignedData.crls: the same for all the signatures of a document
+        std::shared_ptr<HashesByAlgo>
+                    certs, crls;
+        std::map<IndexType, std::vector<std::vector<uint8_t>>>
+                    attrOctets;
+        std::map<IndexType, HashesByAlgo>
+                    attrs;
+
+        HashCache (void) : certs(std::make_shared<HashesByAlgo>()), crls(std::make_shared<HashesByAlgo>()) {}
+    };
     //  Every hash of the index has its value in the signature (5.5.2: otherwise the index is invalid)
     int checkHashIndex (
         const IndexType indexType,
@@ -72,14 +95,25 @@ namespace AtsV3 {
         const VectorBA& certs,
         const VectorBA& crls,
         const SignerInfo_t* signerInfo,
+        HashCache& cache,
         bool& isValid
     );
-    //  The index has the hash of a certificate (CertificateChoices): the archive time-stamp covers it
-    int indexHasCert (
+    //  The hash algorithm of the hashes of the index (OID); empty - the index is not decoded
+    std::string hashAlgoOfIndex (
+        const IndexType indexType,
+        const ByteArray* baHashIndex
+    );
+    //  The index has the hash of a value of the signature that contains the data (a certificate, a CRL, an OCSP
+    //  response): the archive time-stamp covers them. What was added to the signature later is not covered
+    int indexCovers (
         const IndexType indexType,
         const ByteArray* baHashIndex,
-        const ByteArray* baCertEncoded,
-        bool& hasCert
+        const VectorBA& certs,
+        const VectorBA& crls,
+        const SignerInfo_t* signerInfo,
+        const ByteArray* baData,
+        HashCache& cache,
+        bool& isCovered
     );
     //  The message imprint (5.5.3): eContentType || the hash of the signed data || the fields version, sid,
     //  digestAlgorithm, signedAttrs, signatureAlgorithm, signature of the SignerInfo || ATSHashIndex(V3)

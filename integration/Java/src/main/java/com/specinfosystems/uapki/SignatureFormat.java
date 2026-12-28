@@ -43,7 +43,12 @@ public enum SignatureFormat {
     /** ETSI EN 319 122-1: дані для перевірки в SignedData */
     CADES_B_LT("CAdES-B-LT"),
     /** ETSI EN 319 122-1: CAdES-B-LT з archive-time-stamp-v3 */
-    CADES_B_LTA("CAdES-B-LTA");
+    CADES_B_LTA("CAdES-B-LTA"),
+    /** ETSI EN 319 132-1: підпис XML-документа (signXades) */
+    XADES_B_B("XAdES-B-B"),
+    XADES_B_T("XAdES-B-T"),
+    XADES_B_LT("XAdES-B-LT"),
+    XADES_B_LTA("XAdES-B-LTA");
 
     private final String value;
 

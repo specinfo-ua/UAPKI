@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -60,13 +60,12 @@ typedef enum {
     HASH_ALG_SHA3_256,
     HASH_ALG_SHA3_384,
     HASH_ALG_SHA3_512,
-    HASH_ALG_WHIRLPOOL,
     HASH_ALG_SM3,
-    HASH_ALG_GOSTR3411_2012_256,
-    HASH_ALG_GOSTR3411_2012_512,
-    HASH_ALG_RIPEMD128,
-    HASH_ALG_RIPEMD160,
-    HASH_ALG_MD5
+    /* SHAKE як геш-функція з фіксованим виходом (RFC 8702): SHAKE128 - 256 бітів, SHAKE256 - 512 бітів */
+    HASH_ALG_SHAKE128,
+    HASH_ALG_SHAKE256,
+    HASH_ALG_SHA512_224,
+    HASH_ALG_SHA512_256
 } HashAlg;
 
 /**
@@ -77,22 +76,6 @@ typedef enum {
  * @return контекст гешування
  */
 UAPKIC_EXPORT HashCtx *hash_alloc(HashAlg alg);
-
-/**
- * Створює контекст для алгоритму гешування ГОСТ 34.311 зі стандартним ДКЕ.
- *
- * @param sbox_id ідентифікатор стандартного ДКЕ для ГОСТ 34.311
- * @return контекст гешування
- */
-UAPKIC_EXPORT HashCtx* hash_alloc_gost34311_with_sbox_id(Gost28147SboxId sbox_id);
-
-/**
- * Створює контекст для алгоритму гешування ГОСТ 34.311 з ДКЕ, заданим користувачем.
- *
- * @param sbox ДКЕ для ГОСТ 34.311
- * @return контекст гешування
- */
-UAPKIC_EXPORT HashCtx* hash_alloc_gost34311_with_sbox(const ByteArray* sbox);
 
 /**
  * Модифікує геш-вектор фрагментом даних.

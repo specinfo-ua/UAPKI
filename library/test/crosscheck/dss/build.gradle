@@ -1,0 +1,18 @@
+// Стенд EU DSS для crosscheck-xades.py: gradle -q installDist
+plugins { id 'application' }
+repositories { mavenCentral() }
+dependencies {
+    implementation platform('eu.europa.ec.joinup.sd-dss:dss-bom:6.5.2')
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-xades'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-token'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-validation'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-utils-apache-commons'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-crl-parser-x509crl'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-policy-jaxb'
+    implementation 'eu.europa.ec.joinup.sd-dss:dss-service'
+    runtimeOnly 'org.slf4j:slf4j-simple:2.0.13'
+}
+application {
+    mainClass = 'DssCheck'
+    applicationDefaultJvmArgs = ['-Dorg.slf4j.simpleLogger.defaultLogLevel=error']
+}

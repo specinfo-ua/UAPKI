@@ -63,7 +63,8 @@ public record SubjectPublicKeyInfo(
     }
 
     public KeyAlgo algorithm() {
-        return KeyAlgo.fromOid(algorithmRaw);
+        //  The identifier of a key of SM2 is that of ECDSA, only the curve tells them apart
+        return KeyParameter.fromDer(parametersRaw, KeyAlgo.ECDSA) == KeyParameter.SM2 ? KeyAlgo.SM2 : KeyAlgo.fromOid(algorithmRaw);
     }
 
     /**
@@ -71,7 +72,7 @@ public record SubjectPublicKeyInfo(
      */
     public KeyParameter parameters() {
         KeyAlgo algo = algorithm();
-        if (algo == KeyAlgo.DSTU4145 || algo == KeyAlgo.ECDSA) {
+        if (algo == KeyAlgo.DSTU4145 || algo == KeyAlgo.ECDSA || algo == KeyAlgo.SM2) {
             try {
                 return KeyParameter.fromDer(parametersRaw, algo);
             } catch (RuntimeException e) {
@@ -93,9 +94,9 @@ public record SubjectPublicKeyInfo(
     public int publicKeyBits() {
         KeyAlgo algo = algorithm();
         byte[] pk = publicKeyRaw;
-        if (algo == KeyAlgo.DSTU4145) {
-            return pk.length * 8;
-        } else if (algo == KeyAlgo.ECDSA) {
+        if (algo == KeyAlgo.UNSUPPORTED) {
+            return 0;
+        } else if (algo == KeyAlgo.ECDSA || algo == KeyAlgo.SM2) {
             if (pk.length == 0)
                 return 0;
 
@@ -114,7 +115,7 @@ public record SubjectPublicKeyInfo(
 
             return (pk[offset[0]] == 0 ? length - 1 : length) * 8;
         }
-        return 0;
+        return pk.length * 8;
     }
 
     //  Length of the value of the element; offset is moved to the value. -1 - another tag or the value is out of the data

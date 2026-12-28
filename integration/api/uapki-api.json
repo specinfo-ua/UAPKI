@@ -1,0 +1,2428 @@
+{
+"about": [
+  "The JSON API of the library: the types and the methods of the wrappers for Python, Node.js, Go and PHP are generated from it (generate.py).",
+  "A field is [type, description]: ? - may be absent, [] - an array, {} - a map. bytes - Base64, hex - hexadecimal digits, time - YYYY-MM-DD hh:mm:ss UTC.",
+  "A method: scope memory - it also works on the shared memory of sessions; result \"field: type\" - the wrapper returns this field of the result.",
+  "A key of a method: \"METHOD.step1\" - the parameters and the result are in the field step1; \"METHOD/updates\" - one more method of the wrapper for METHOD.",
+  "An enum value: the value or [the value, its name in Ukrainian, in English]. curves: SHA-256 of the DER of the curve (the OID or the explicit parameters of DSTU 4145) and the curve in KeyParameter."
+],
+"enums": {
+  "KeyAlgo": {
+    "doc": "Key algorithms (mechanismId of a key, keyAlgo of a certificate)",
+    "values": {
+      "DSTU4145": ["1.2.804.2.1.1.1.1.3.1","ДСТУ 4145","DSTU 4145"],
+      "ECDSA": ["1.2.840.10045.2.1","ECDSA","ECDSA"],
+      "RSA": ["1.2.840.113549.1.1.1","RSA","RSA"],
+      "ML_DSA_44": ["2.16.840.1.101.3.4.3.17","ML-DSA-44","ML-DSA-44"],
+      "ML_DSA_65": ["2.16.840.1.101.3.4.3.18","ML-DSA-65","ML-DSA-65"],
+      "ML_DSA_87": ["2.16.840.1.101.3.4.3.19","ML-DSA-87","ML-DSA-87"],
+      "SLH_DSA_SHA2_128S": ["2.16.840.1.101.3.4.3.20","SLH-DSA-SHA2-128s","SLH-DSA-SHA2-128s"],
+      "SLH_DSA_SHA2_128F": ["2.16.840.1.101.3.4.3.21","SLH-DSA-SHA2-128f","SLH-DSA-SHA2-128f"],
+      "SLH_DSA_SHA2_192S": ["2.16.840.1.101.3.4.3.22","SLH-DSA-SHA2-192s","SLH-DSA-SHA2-192s"],
+      "SLH_DSA_SHA2_192F": ["2.16.840.1.101.3.4.3.23","SLH-DSA-SHA2-192f","SLH-DSA-SHA2-192f"],
+      "SLH_DSA_SHA2_256S": ["2.16.840.1.101.3.4.3.24","SLH-DSA-SHA2-256s","SLH-DSA-SHA2-256s"],
+      "SLH_DSA_SHA2_256F": ["2.16.840.1.101.3.4.3.25","SLH-DSA-SHA2-256f","SLH-DSA-SHA2-256f"],
+      "SLH_DSA_SHAKE_128S": ["2.16.840.1.101.3.4.3.26","SLH-DSA-SHAKE-128s","SLH-DSA-SHAKE-128s"],
+      "SLH_DSA_SHAKE_128F": ["2.16.840.1.101.3.4.3.27","SLH-DSA-SHAKE-128f","SLH-DSA-SHAKE-128f"],
+      "SLH_DSA_SHAKE_192S": ["2.16.840.1.101.3.4.3.28","SLH-DSA-SHAKE-192s","SLH-DSA-SHAKE-192s"],
+      "SLH_DSA_SHAKE_192F": ["2.16.840.1.101.3.4.3.29","SLH-DSA-SHAKE-192f","SLH-DSA-SHAKE-192f"],
+      "SLH_DSA_SHAKE_256S": ["2.16.840.1.101.3.4.3.30","SLH-DSA-SHAKE-256s","SLH-DSA-SHAKE-256s"],
+      "SLH_DSA_SHAKE_256F": ["2.16.840.1.101.3.4.3.31","SLH-DSA-SHAKE-256f","SLH-DSA-SHAKE-256f"],
+      "SM2": ["1.0.14888.3.0.14","SM2","SM2"],
+      "ED25519": ["1.3.101.112","Ed25519","Ed25519"],
+      "ED448": ["1.3.101.113","Ed448","Ed448"],
+      "X25519": ["1.3.101.110","X25519","X25519"],
+      "X448": ["1.3.101.111","X448","X448"],
+      "DSTU9212_128_64": ["1.2.804.2.1.1.1.1.3.9.1","ДСТУ 9212 (128-64)","DSTU 9212 (128-64)"],
+      "DSTU9212_256_128": ["1.2.804.2.1.1.1.1.3.9.2","ДСТУ 9212 (256-128)","DSTU 9212 (256-128)"],
+      "DSTU9212_384_192": ["1.2.804.2.1.1.1.1.3.9.3","ДСТУ 9212 (384-192)","DSTU 9212 (384-192)"],
+      "DSTU9212_512_256": ["1.2.804.2.1.1.1.1.3.9.4","ДСТУ 9212 (512-256)","DSTU 9212 (512-256)"],
+      "ML_KEM_512": ["2.16.840.1.101.3.4.4.1","ML-KEM-512","ML-KEM-512"],
+      "ML_KEM_768": ["2.16.840.1.101.3.4.4.2","ML-KEM-768","ML-KEM-768"],
+      "ML_KEM_1024": ["2.16.840.1.101.3.4.4.3","ML-KEM-1024","ML-KEM-1024"],
+      "DSTU8961_256_128": ["1.2.804.2.1.1.1.1.3.10.1","ДСТУ 8961 (256-128)","DSTU 8961 (256-128)"],
+      "DSTU8961_384_192": ["1.2.804.2.1.1.1.1.3.10.2","ДСТУ 8961 (384-192)","DSTU 8961 (384-192)"],
+      "DSTU8961_512_256": ["1.2.804.2.1.1.1.1.3.10.3","ДСТУ 8961 (512-256)","DSTU 8961 (512-256)"]
+    }
+  },
+  "KeyParameter": {
+    "doc": "Key parameters (parameterId of a key): the curve or the length of an RSA key",
+    "values": {
+      "M233_PB": ["1.2.804.2.1.1.1.1.3.1.1.2.5","ЕК 233 біт","EC 233 bit"],
+      "M257_PB": ["1.2.804.2.1.1.1.1.3.1.1.2.6","ЕК 257 біт","EC 257 bit"],
+      "M307_PB": ["1.2.804.2.1.1.1.1.3.1.1.2.7","ЕК 307 біт","EC 307 bit"],
+      "M367_PB": ["1.2.804.2.1.1.1.1.3.1.1.2.8","ЕК 367 біт","EC 367 bit"],
+      "M431_PB": ["1.2.804.2.1.1.1.1.3.1.1.2.9","ЕК 431 біт","EC 431 bit"],
+      "P256": ["1.2.840.10045.3.1.7","ЕК NIST P-256","EC NIST P-256"],
+      "P384": ["1.3.132.0.34","ЕК NIST P-384","EC NIST P-384"],
+      "P521": ["1.3.132.0.35","ЕК NIST P-521","EC NIST P-521"],
+      "RSA_1024": ["1024","1024 біт","1024 bit"],
+      "RSA_1536": ["1536","1536 біт","1536 bit"],
+      "RSA_2048": ["2048","2048 біт","2048 bit"],
+      "RSA_3072": ["3072","3072 біт","3072 bit"],
+      "RSA_4096": ["4096","4096 біт","4096 bit"],
+      "SM2": ["1.2.156.10197.1.301","ЕК SM2","EC SM2"]
+    }
+  },
+  "SignAlgo": {
+    "doc": "Signature algorithms",
+    "values": {
+      "DSTU4145_GOST34311": ["1.2.804.2.1.1.1.1.3.1.1","ДСТУ 4145 з ГОСТ 34.311 (Застарілий)","DSTU 4145 with GOST 34.311 (Obsolete)"],
+      "DSTU4145_KUPYNA256": ["1.2.804.2.1.1.1.1.3.6.1.1","ДСТУ 4145 з ДСТУ 7564 (Купина-256)","DSTU 4145 with DSTU 7564 (Kupyna-256)"],
+      "DSTU4145_KUPYNA384": ["1.2.804.2.1.1.1.1.3.6.2.1","ДСТУ 4145 з ДСТУ 7564 (Купина-384)","DSTU 4145 with DSTU 7564 (Kupyna-384)"],
+      "DSTU4145_KUPYNA512": ["1.2.804.2.1.1.1.1.3.6.3.1","ДСТУ 4145 з ДСТУ 7564 (Купина-512)","DSTU 4145 with DSTU 7564 (Kupyna-512)"],
+      "ECDSA_SHA": ["1.2.840.10045.4.1","ECDSA з SHA1","ECDSA with SHA1"],
+      "ECDSA_SHA224": ["1.2.840.10045.4.3.1","ECDSA з SHA224","ECDSA with SHA224"],
+      "ECDSA_SHA256": ["1.2.840.10045.4.3.2","ECDSA з SHA256","ECDSA with SHA256"],
+      "ECDSA_SHA384": ["1.2.840.10045.4.3.3","ECDSA з SHA384","ECDSA with SHA384"],
+      "ECDSA_SHA512": ["1.2.840.10045.4.3.4","ECDSA з SHA512","ECDSA with SHA512"],
+      "RSA_PKCS1_SHA": ["1.2.840.113549.1.1.5","RSA PKCS#1 v1.5 з SHA1","RSA with SHA1"],
+      "RSA_PKCS1_SHA224": ["1.2.840.113549.1.1.14","RSA PKCS#1 v1.5 з SHA224","RSA with SHA224"],
+      "RSA_PKCS1_SHA256": ["1.2.840.113549.1.1.11","RSA PKCS#1 v1.5 з SHA256","RSA with SHA256"],
+      "RSA_PKCS1_SHA384": ["1.2.840.113549.1.1.12","RSA PKCS#1 v1.5 з SHA384","RSA with SHA384"],
+      "RSA_PKCS1_SHA512": ["1.2.840.113549.1.1.13","RSA PKCS#1 v1.5 з SHA512","RSA with SHA512"],
+      "RSA_PSS": ["1.2.840.113549.1.1.10","RSA-PSS","RSA-PSS"],
+      "ML_DSA_44": ["2.16.840.1.101.3.4.3.17","ML-DSA-44","ML-DSA-44"],
+      "ML_DSA_65": ["2.16.840.1.101.3.4.3.18","ML-DSA-65","ML-DSA-65"],
+      "ML_DSA_87": ["2.16.840.1.101.3.4.3.19","ML-DSA-87","ML-DSA-87"],
+      "SLH_DSA_SHA2_128S": ["2.16.840.1.101.3.4.3.20","SLH-DSA-SHA2-128s","SLH-DSA-SHA2-128s"],
+      "SLH_DSA_SHA2_128F": ["2.16.840.1.101.3.4.3.21","SLH-DSA-SHA2-128f","SLH-DSA-SHA2-128f"],
+      "SLH_DSA_SHA2_192S": ["2.16.840.1.101.3.4.3.22","SLH-DSA-SHA2-192s","SLH-DSA-SHA2-192s"],
+      "SLH_DSA_SHA2_192F": ["2.16.840.1.101.3.4.3.23","SLH-DSA-SHA2-192f","SLH-DSA-SHA2-192f"],
+      "SLH_DSA_SHA2_256S": ["2.16.840.1.101.3.4.3.24","SLH-DSA-SHA2-256s","SLH-DSA-SHA2-256s"],
+      "SLH_DSA_SHA2_256F": ["2.16.840.1.101.3.4.3.25","SLH-DSA-SHA2-256f","SLH-DSA-SHA2-256f"],
+      "SLH_DSA_SHAKE_128S": ["2.16.840.1.101.3.4.3.26","SLH-DSA-SHAKE-128s","SLH-DSA-SHAKE-128s"],
+      "SLH_DSA_SHAKE_128F": ["2.16.840.1.101.3.4.3.27","SLH-DSA-SHAKE-128f","SLH-DSA-SHAKE-128f"],
+      "SLH_DSA_SHAKE_192S": ["2.16.840.1.101.3.4.3.28","SLH-DSA-SHAKE-192s","SLH-DSA-SHAKE-192s"],
+      "SLH_DSA_SHAKE_192F": ["2.16.840.1.101.3.4.3.29","SLH-DSA-SHAKE-192f","SLH-DSA-SHAKE-192f"],
+      "SLH_DSA_SHAKE_256S": ["2.16.840.1.101.3.4.3.30","SLH-DSA-SHAKE-256s","SLH-DSA-SHAKE-256s"],
+      "SLH_DSA_SHAKE_256F": ["2.16.840.1.101.3.4.3.31","SLH-DSA-SHAKE-256f","SLH-DSA-SHAKE-256f"],
+      "ECDSA_SHA3_224": ["2.16.840.1.101.3.4.3.9","ECDSA з SHA3-224","ECDSA with SHA3-224"],
+      "ECDSA_SHA3_256": ["2.16.840.1.101.3.4.3.10","ECDSA з SHA3-256","ECDSA with SHA3-256"],
+      "ECDSA_SHA3_384": ["2.16.840.1.101.3.4.3.11","ECDSA з SHA3-384","ECDSA with SHA3-384"],
+      "ECDSA_SHA3_512": ["2.16.840.1.101.3.4.3.12","ECDSA з SHA3-512","ECDSA with SHA3-512"],
+      "RSA_PKCS1_SHA512_224": ["1.2.840.113549.1.1.15","RSA PKCS#1 v1.5 з SHA512/224","RSA with SHA512/224"],
+      "RSA_PKCS1_SHA512_256": ["1.2.840.113549.1.1.16","RSA PKCS#1 v1.5 з SHA512/256","RSA with SHA512/256"],
+      "RSA_PKCS1_SHA3_224": ["2.16.840.1.101.3.4.3.13","RSA PKCS#1 v1.5 з SHA3-224","RSA with SHA3-224"],
+      "RSA_PKCS1_SHA3_256": ["2.16.840.1.101.3.4.3.14","RSA PKCS#1 v1.5 з SHA3-256","RSA with SHA3-256"],
+      "RSA_PKCS1_SHA3_384": ["2.16.840.1.101.3.4.3.15","RSA PKCS#1 v1.5 з SHA3-384","RSA with SHA3-384"],
+      "RSA_PKCS1_SHA3_512": ["2.16.840.1.101.3.4.3.16","RSA PKCS#1 v1.5 з SHA3-512","RSA with SHA3-512"],
+      "RSA_PKCS1_SM3": ["1.2.156.10197.1.504","RSA PKCS#1 v1.5 з SM3","RSA with SM3"],
+      "SM2_SM3": ["1.2.156.10197.1.501","SM2 з SM3","SM2 with SM3"],
+      "ED25519": ["1.3.101.112","Ed25519","Ed25519"],
+      "ED448": ["1.3.101.113","Ed448","Ed448"],
+      "DSTU9212_128_64": ["1.2.804.2.1.1.1.1.3.9.1","ДСТУ 9212 (128-64)","DSTU 9212 (128-64)"],
+      "DSTU9212_256_128": ["1.2.804.2.1.1.1.1.3.9.2","ДСТУ 9212 (256-128)","DSTU 9212 (256-128)"],
+      "DSTU9212_384_192": ["1.2.804.2.1.1.1.1.3.9.3","ДСТУ 9212 (384-192)","DSTU 9212 (384-192)"],
+      "DSTU9212_512_256": ["1.2.804.2.1.1.1.1.3.9.4","ДСТУ 9212 (512-256)","DSTU 9212 (512-256)"]
+    }
+  },
+  "HashAlgo": {
+    "doc": "Hash algorithms",
+    "values": {
+      "GOST34311": ["1.2.804.2.1.1.1.1.2.1","ГОСТ 34.311 (Застарілий)","GOST 34.311 (Obsolete)"],
+      "KUPYNA256": ["1.2.804.2.1.1.1.1.2.2.1","ДСТУ 7564 (Купина-256)","DSTU 7564 (Kupyna-256)"],
+      "KUPYNA384": ["1.2.804.2.1.1.1.1.2.2.2","ДСТУ 7564 (Купина-384)","DSTU 7564 (Kupyna-384)"],
+      "KUPYNA512": ["1.2.804.2.1.1.1.1.2.2.3","ДСТУ 7564 (Купина-512)","DSTU 7564 (Kupyna-512)"],
+      "SHA": ["1.3.14.3.2.26","SHA1","SHA1"],
+      "SHA224": ["2.16.840.1.101.3.4.2.4","SHA224","SHA224"],
+      "SHA256": ["2.16.840.1.101.3.4.2.1","SHA256","SHA256"],
+      "SHA384": ["2.16.840.1.101.3.4.2.2","SHA384","SHA384"],
+      "SHA512": ["2.16.840.1.101.3.4.2.3","SHA512","SHA512"],
+      "SHA3_224": ["2.16.840.1.101.3.4.2.7","SHA3-224","SHA3-224"],
+      "SHA3_256": ["2.16.840.1.101.3.4.2.8","SHA3-256","SHA3-256"],
+      "SHA3_384": ["2.16.840.1.101.3.4.2.9","SHA3-384","SHA3-384"],
+      "SHA3_512": ["2.16.840.1.101.3.4.2.10","SHA3-512","SHA3-512"],
+      "SHAKE128": ["2.16.840.1.101.3.4.2.11","SHAKE128","SHAKE128"],
+      "SHAKE256": ["2.16.840.1.101.3.4.2.12","SHAKE256","SHAKE256"],
+      "SHA512_224": ["2.16.840.1.101.3.4.2.5","SHA512/224","SHA512/224"],
+      "SHA512_256": ["2.16.840.1.101.3.4.2.6","SHA512/256","SHA512/256"],
+      "SM3": ["1.2.156.10197.1.401","SM3","SM3"]
+    }
+  },
+  "CipherAlgo": {
+    "doc": "Encryption algorithms: of data (ENCRYPT) and of an exported key (EXPORT_KEY)",
+    "values": {
+      "DSTU7624_CFB": "1.2.804.2.1.1.1.1.1.3.3.2",
+      "GOST28147_CFB": "1.2.804.2.1.1.1.1.1.1.3",
+      "AES128_CBC": "2.16.840.1.101.3.4.1.2",
+      "AES192_CBC": "2.16.840.1.101.3.4.1.22",
+      "AES256_CBC": "2.16.840.1.101.3.4.1.42",
+      "DSTU7624_CBC": "1.2.804.2.1.1.1.1.1.3.5.2",
+      "DSTU7624_128_KW": "1.2.804.2.1.1.1.1.1.3.10.1",
+      "DSTU7624_256_KW": "1.2.804.2.1.1.1.1.1.3.10.2",
+      "DSTU7624_512_KW": "1.2.804.2.1.1.1.1.1.3.10.3",
+      "AES128_KW": "2.16.840.1.101.3.4.1.5",
+      "AES192_KW": "2.16.840.1.101.3.4.1.25",
+      "AES256_KW": "2.16.840.1.101.3.4.1.45",
+      "AES128_KWP": "2.16.840.1.101.3.4.1.8",
+      "AES192_KWP": "2.16.840.1.101.3.4.1.28",
+      "AES256_KWP": "2.16.840.1.101.3.4.1.48"
+    }
+  },
+  "SignatureFormat": {
+    "doc": "Signature formats",
+    "values": {
+      "RAW": ["RAW","Без контейнера (RAW)","Without a container (RAW)"],
+      "CMS": ["CMS","Базовий з ідентифікацією підписувача за ідентифікатором ключа (CMS)","Basic with signer identification by the key identifier (CMS)"],
+      "CADES_BES": ["CAdES-BES","Базовий (CAdES-BES)","Basic (CAdES-BES)"],
+      "CADES_T": ["CAdES-T","З позначкою часу від підпису (CAdES-T)","With signature timestamp (CAdES-T)"],
+      "CADES_C": ["CAdES-C","З посиланням на дані для перевірки (CAdES-C)","With link to validation data (CAdES-C)"],
+      "CADES_XL": ["CAdES-XL","З повними даними для перевірки (CAdES-XL)","With complete validation data (CAdES-XL)"],
+      "CADES_A": ["CAdES-A","З повними даними для перевірки та архівною позначкою часу (CAdES-A)","With complete validation data and archive timestamp (CAdES-A)"],
+      "CADES_B_LT": ["CAdES-B-LT","З даними для перевірки в підписі (CAdES-B-LT)","With validation data in the signature (CAdES-B-LT)"],
+      "CADES_B_LTA": ["CAdES-B-LTA","З даними для перевірки та архівною позначкою часу (CAdES-B-LTA)","With validation data and archive timestamp (CAdES-B-LTA)"],
+      "XADES_B_B": ["XAdES-B-B","Базовий (XAdES-B-B)","Basic (XAdES-B-B)"],
+      "XADES_B_T": ["XAdES-B-T","З позначкою часу від підпису (XAdES-B-T)","With signature timestamp (XAdES-B-T)"],
+      "XADES_B_LT": ["XAdES-B-LT","З даними для перевірки в підписі (XAdES-B-LT)","With validation data in the signature (XAdES-B-LT)"],
+      "XADES_B_LTA": ["XAdES-B-LTA","З даними для перевірки та архівною позначкою часу (XAdES-B-LTA)","With validation data and archive timestamp (XAdES-B-LTA)"],
+      "XADES_BES": ["XAdES-BES","Без обов'язкових властивостей XAdES-B-B (XAdES-BES), лише результат перевірки","Without the mandatory properties of XAdES-B-B (XAdES-BES), a result of the validation only"],
+      "XADES_T": ["XAdES-T","XAdES-BES з позначкою часу від підпису (XAdES-T), лише результат перевірки","XAdES-BES with signature timestamp (XAdES-T), a result of the validation only"],
+      "XADES_LT": ["XAdES-LT","XAdES-T з даними для перевірки (XAdES-LT), лише результат перевірки","XAdES-T with validation data (XAdES-LT), a result of the validation only"],
+      "XADES_A": ["XAdES-A","XAdES-LT з архівною позначкою часу (XAdES-A), лише результат перевірки","XAdES-LT with archive timestamp (XAdES-A), a result of the validation only"],
+      "XMLDSIG": ["XMLDSig","Підпис XML без посилання на сертифікат підписувача (XMLDSig), лише результат перевірки","An XML signature without a reference to the signing certificate (XMLDSig), a result of the validation only"]
+    }
+  },
+  "XadesPackaging": {
+    "doc": "Place of an XAdES signature",
+    "values": {
+      "ENVELOPED": "ENVELOPED",
+      "ENVELOPING": "ENVELOPING",
+      "DETACHED": "DETACHED"
+    }
+  },
+  "StorageMode": {
+    "doc": "Access to a key storage",
+    "values": {
+      "RW": "RW",
+      "RO": "RO",
+      "CREATE": "CREATE"
+    }
+  },
+  "ValidationType": {
+    "doc": "What VERIFY checks: the structure and the signature, also the chain, also the revocation status; FULL-ETSI is a report by ETSI EN 319 102-1",
+    "values": {
+      "STRUCT": "STRUCT",
+      "CHAIN": "CHAIN",
+      "FULL": "FULL",
+      "FULL_ETSI": "FULL-ETSI"
+    }
+  },
+  "CertValidationType": {
+    "doc": "How VERIFY_CERT gets the revocation status",
+    "values": {
+      "CRL": "CRL",
+      "OCSP": "OCSP"
+    }
+  },
+  "ValidationPolicyName": {
+    "doc": "Policies of the library for FULL-ETSI",
+    "values": {
+      "UKRAINE_DEFAULT": "UkraineDefault",
+      "ETSI_STRICT": "EtsiStrict"
+    }
+  },
+  "SignatureStatus": {
+    "doc": "Status of signed data (validation types STRUCT, CHAIN, FULL)",
+    "values": {
+      "UNDEFINED": "UNDEFINED",
+      "INDETERMINATE": "INDETERMINATE",
+      "TOTAL_FAILED": "TOTAL-FAILED",
+      "TOTAL_VALID": "TOTAL-VALID"
+    }
+  },
+  "VerifyStatus": {
+    "doc": "Status of one signature or digest",
+    "values": {
+      "UNDEFINED": "UNDEFINED",
+      "NOT_PRESENT": "NOT PRESENT",
+      "INDETERMINATE": "INDETERMINATE",
+      "FAILED": "FAILED",
+      "INVALID": "INVALID",
+      "VALID_WITHOUT_KEYUSAGE": "VALID WITHOUT KEYUSAGE",
+      "VALID": "VALID"
+    }
+  },
+  "CertStatus": {
+    "doc": "Revocation status of a certificate",
+    "values": {
+      "UNDEFINED": "UNDEFINED",
+      "GOOD": "GOOD",
+      "REVOKED": "REVOKED",
+      "UNKNOWN": "UNKNOWN"
+    }
+  },
+  "KeyPresence": {
+    "doc": "Confirmation a key needs before each operation",
+    "values": {
+      "NONE": "NONE",
+      "BUTTON": "BUTTON",
+      "BUTTON_EACH": "BUTTON_EACH",
+      "CONFIRM": "CONFIRM"
+    }
+  }
+},
+"curves": {
+  "18beb2ee14fb75b8e8c659dafb1f58446639da24d008362d1cac7a89b9ab5658": "M233_PB",
+  "d26b21d7450555720ac13831a8d69c5f5637ac13b75c9c05862f36a00cf1bc71": "M257_PB",
+  "3301224ad51c4275d57c744678f20c9649806a0ea221d7f37c87ae193b1c38a3": "M307_PB",
+  "5be0d46c04d8664469588958e5bc0cb0ba6ec47a5e06c6ab86c19caba335e26f": "M367_PB",
+  "78f604e2090b369809a3359feb3bf2038a86c3b1f3fcf4b611d6dc74ec9af0a0": "M431_PB",
+  "a015751e6d38644f25e3f3c1b4423023f6bc07922ead6410ba19432a856ce36a": "M233_PB",
+  "f95b36929bf1841bb471ba18eb1d97bca9c6288164920850b501849a81b1196c": "M257_PB",
+  "82b8a69de27e93735fcbf7aee3b23230d0d456578f96b72f8306491946bdef83": "M307_PB",
+  "e778b422848fa64a4ad05ebd9060d3619c4a6eaa83f325bb03d993eb192f8002": "M367_PB",
+  "2820239d950e5c28e665220ad0c1a3981a394fb660b5b8dc587d6dbf24ad3dd1": "M431_PB",
+  "d0b6353090b5449ed34baa9d75335be544c8e4cbe428ab16cc333e46a3890336": "M233_PB",
+  "95a96c483f944ec2c610ad2f8d8f5a5cd24fc1127f8f2e7f6b6a98d4611310a0": "M257_PB",
+  "80c846f632cd0a86c597f859fa0b91608e54541dc22b26a573c63f216330e1e4": "M307_PB",
+  "cab9ead264b2df6c68ea36538834bb96488998591389fa6d35844b881d2b3867": "M367_PB",
+  "97f6e900f57938d69e008afda29c5984f5e9eb867e9ca8fe7604ac44538517a9": "M431_PB",
+  "5ac7d2549552a181a460cff4df2bb000c0723e7eadf4f5c26aa506adf0649c24": "P256",
+  "72033be42fcf2d0bb2743f32e69ee86cb9beb4ac9902745deacb9662592e65fc": "P384",
+  "eb6f48bccd98c7dc122cf91aa3b1a7fcbf5255ae7dd2c76dc354f787994c916a": "P521",
+  "b662ffd7f1116c0785b9e0914ee8baaaebd4f2d334f928d9d2020a28f645406d": "SM2"
+},
+"types": {
+  "Certificate": {
+    "doc": "A certificate with its decoded fields",
+    "fields": {
+      "bytes": ["bytes?", "The certificate (DER)"],
+      "version": ["int", "Certificate version"],
+      "serialNumber": ["hex", "Unique number of the certificate in the CA"],
+      "issuer": ["string{}", "Description of the certificate issuer"],
+      "validity": ["Validity", "Certificate validity period"],
+      "subject": ["string{}", "Description of the certificate subject"],
+      "subjectPublicKeyInfo": ["SubjectPublicKeyInfo", "Public key of the certificate subject"],
+      "signatureInfo": ["SignatureInfo", "Electronic signature of the certificate"],
+      "selfSigned": ["bool", "The certificate is self-signed"],
+      "trusted": ["bool", "Trusted: given at initialization or a certificate of a provided service of a trusted list"],
+      "trustListSigner": ["bool", "The certificate verifies the signature of trusted lists (INIT, trustListCache.trustListSignerCerts)"],
+      "trustServices": ["TrustService[]?", "The services of trusted lists this certificate is the certificate of"],
+      "isCa": ["bool", "A certificate of a CA"],
+      "isTsp": ["bool", "A certificate of a TSP-service"],
+      "isOcsp": ["bool", "A certificate of an OCSP-service"],
+      "isCmp": ["bool", "A certificate of a CMP-service"],
+      "extensions": ["Extension[]", "Extensions"]
+    }
+  },
+  "CertStatusInfo": {
+    "doc": "What the library knows about the revocation status of a certificate",
+    "fields": {
+      "status": ["CertStatus", "\"GOOD\", \"REVOKED\", \"UNKNOWN\" or \"UNDEFINED\""],
+      "validTime": ["time", "Time at which the status is valid"]
+    }
+  },
+  "CertificateShortInfo": {
+    "doc": "A certificate of the cache or of a storage, in short",
+    "fields": {
+      "certId": ["string", "Certificate identifier"],
+      "serialNumber": ["hex", "Unique certificate number in the CA"],
+      "issuer": ["string{}", "Description of the certificate issuer"],
+      "subject": ["string{}", "Description of the certificate owner"],
+      "validity": ["Validity", "Certificate validity period"],
+      "subjectKeyIdentifier": ["hex", "Key identifier of the certificate owner"],
+      "authorityKeyIdentifier": ["hex", "Key identifier of the certificate issuer"],
+      "keyUsage": ["KeyUsage", "Key usage"],
+      "extendedKeyUsage": ["string[]", "Extended key usage identifiers"],
+      "isCa": ["bool?", "A certificate of a CA"],
+      "isTsp": ["bool?", "A certificate of a TSP-service"],
+      "isOcsp": ["bool?", "A certificate of an OCSP-service"],
+      "isCmp": ["bool?", "A certificate of a CMP-service"],
+      "extKeyUsage": ["string[]?", "The same as extendedKeyUsage: the old name"],
+      "statusByCRL": ["CertStatusInfo?", "Known certificate status by CRL"],
+      "statusByOCSP": ["CertStatusInfo?", "Known certificate status by OCSP"],
+      "keyAlgo": ["KeyAlgo", "Key algorithm identifier"]
+    }
+  },
+  "CertsList": {
+    "doc": "A part of the list of the certificates",
+    "fields": {
+      "certIds": ["string[]", "Certificate identifiers"],
+      "certInfos": ["CertificateShortInfo[]?", "Information about the certificates, if it is asked for"],
+      "count": ["int", "How many certificates match the request"],
+      "offset": ["int", "Index of the first certificate"],
+      "pageSize": ["int", "Maximum number of certificates"]
+    }
+  },
+  "AddedCert": {
+    "doc": "Result of adding one certificate",
+    "fields": {
+      "errorCode": ["int", "0 - added; otherwise the certificate is not added and there is no certId"],
+      "certId": ["string?", "Identifier in the certificate cache"],
+      "isUnique": ["bool", "The certificate was not there before"]
+    }
+  },
+  "SearchCertsResult": {
+    "doc": "Result of the search of the certificates of a key",
+    "fields": {
+      "added": ["AddedCert[]", "The certificates of the answer, they are in the certificate cache; empty - not found"],
+      "url": ["string?", "The server that has the certificate"],
+      "notAnswered": ["string[]?", "Not found: the servers that did not answer or whose answer cannot be used"]
+    }
+  },
+  "CrlShortInfo": {
+    "doc": "A CRL used for the status of a certificate",
+    "fields": {
+      "url": ["string?", "CRL storage URL"],
+      "crlId": ["string", "CRL identifier in the CRL cache"],
+      "statusSignature": ["VerifyStatus", "Status of the CRL's electronic signature: \"VALID\", \"INVALID\", \"FAILED\""]
+    }
+  },
+  "ValidateByCrlInfo": {
+    "doc": "Revocation status by CRL",
+    "fields": {
+      "status": ["CertStatus", "Certificate status: \"UNDEFINED\", \"GOOD\", \"REVOKED\", \"UNKNOWN\""],
+      "revocationReason": ["string?", "Revocation reason. Possible values: \"UNDEFINED\", \"UNSPECIFIED\", \"KEY_COMPROMISE\", \"CA_COMPROMISE\", \"AFFILIATION_CHANGED\", \"SUPERSEDED\", \"CESSATION_OF_OPERATION\", \"CERTIFICATE_HOLD\", \"REMOVE_FROM_CRL\", \"PRIVILEGE_WITHDRAWN\", \"AA_COMPROMISE\""],
+      "revocationTime": ["time?", "Revocation time"],
+      "full": ["CrlShortInfo", "Information about the full CRL"],
+      "delta": ["CrlShortInfo?", "Information about the delta CRL"]
+    }
+  },
+  "ValidateByOcspInfo": {
+    "doc": "The answer of an OCSP responder about a certificate",
+    "fields": {
+      "requestBytes": ["bytes?", "OCSP request (CERT_STATUS_BY_OCSP only)"],
+      "bytes": ["bytes?", "OCSP response (CERT_STATUS_BY_OCSP only)"],
+      "ocspNoCheck": ["bool", "The certificate is of an OCSP responder with the extension ocsp-no-check: its status is not asked for"],
+      "revocationNotChecked": ["string?", "Why the status is not asked for: \"ocspNoCheck\" or \"noRevocationAvailable\"; absent if it is asked for"],
+      "status": ["CertStatus?", "Certificate status: \"UNDEFINED\", \"GOOD\", \"REVOKED\", \"UNKNOWN\""],
+      "revocationReason": ["string?", "Revocation reason"],
+      "revocationTime": ["time?", "Revocation time"],
+      "responseStatus": ["string?", "OCSP response status: \"UNDEFINED\", \"SUCCESSFUL\", \"MALFORMED_REQUEST\", \"INTERNAL_ERROR\", \"TRY_LATER\", \"SIG_REQUIRED\", \"UNAUTHORIZED\""],
+      "responderId": ["hex|string{}?", "Responder: the SHA-1 hash of its key or its name"],
+      "statusSignature": ["VerifyStatus?", "Status of the OCSP response's electronic signature: \"VALID\", \"INVALID\", \"FAILED\""],
+      "producedAt": ["time?", "OCSP response creation time"],
+      "thisUpdate": ["time?", "Creation time of the current OCSP record"],
+      "nextUpdate": ["time?", "Creation time of the next OCSP record"],
+      "certIds": ["string[]?", "Certificates of the response"],
+      "certId": ["string?", "Certificate the response is signed with"],
+      "signedBySubject": ["bool?", "The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only)"]
+    }
+  },
+  "CertValidation": {
+    "doc": "Result of the validation of a certificate",
+    "fields": {
+      "validateTime": ["time", "Validation check time value"],
+      "subjectCertId": ["string", "User certificate identifier"],
+      "validity": ["Validity", "User certificate validity period"],
+      "expired": ["bool", "The certificate has expired"],
+      "selfSigned": ["bool", "The certificate is self-signed"],
+      "trusted": ["bool", "The certificate is trusted"],
+      "statusSignature": ["VerifyStatus", "Status of the certificate's electronic signature: \"VALID\", \"INVALID\", \"FAILED\""],
+      "issuerCertId": ["string?", "Issuer certificate identifier"],
+      "validateByCRL": ["ValidateByCrlInfo?", "Result of checking the user certificate using CRL"],
+      "validateByOCSP": ["ValidateByOcspInfo?", "Result of checking the user certificate using OCSP"]
+    }
+  },
+  "QcStatements": {
+    "doc": "A statement of the extension qcStatements",
+    "fields": {
+      "statementId": ["string", "Identifier of the statement (OID)"],
+      "statementInfo": ["string?", "Value of the statement, in text"]
+    }
+  },
+  "OtherName": {
+    "doc": "otherName of GeneralName",
+    "fields": {
+      "typeId": ["string", "Type of the name (OID)"],
+      "value": ["bytes?", "The value (DER)"]
+    }
+  },
+  "GeneralNames": {
+    "doc": "An element of GeneralNames: one of the fields",
+    "fields": {
+      "dns": ["string?", "dNSName"],
+      "email": ["string?", "rfc822Name"],
+      "uri": ["string?", "uniformResourceIdentifier"],
+      "otherName": ["OtherName?", "otherName"],
+      "bytes": ["bytes?", "A name of another kind (DER)"]
+    }
+  },
+  "PolicyQualifier": {
+    "doc": "A qualifier of a certificate policy",
+    "fields": {
+      "policyQualifierId": ["string", "Identifier of the qualifier (OID)"],
+      "qualifier": ["bytes?", "The value (DER)"],
+      "cps": ["string?", "The address of the certification practice statement"]
+    }
+  },
+  "CertificatePolicy": {
+    "doc": "A certificate policy",
+    "fields": {
+      "policyIdentifier": ["string", "Identifier of the policy (OID)"],
+      "policyQualifiers": ["PolicyQualifier[]?", "Qualifiers of the policy"]
+    }
+  },
+  "Attribute": {
+    "doc": "An attribute of the extension subjectDirectoryAttributes",
+    "fields": {
+      "type": ["string", "Attribute type (OID)"],
+      "value": ["string?", "Value, if it is a string; otherwise it is in bytes"],
+      "bytes": ["bytes?", "The value (DER)"],
+      "friendlyName": ["string?", "\"DRFO\", \"EDRPOU\", \"EDDR\""]
+    }
+  },
+  "AttributeInfo": {
+    "doc": "An attribute",
+    "fields": {
+      "type": ["string", "Attribute type (OID)"],
+      "bytes": ["bytes?", "Attribute value (DER)"]
+    }
+  },
+  "CaInfoAccessDescriptor": {
+    "doc": "An element of authorityInfoAccess or subjectInfoAccess: one of the fields",
+    "fields": {
+      "ocsp": ["string?", "Address of the OCSP responder"],
+      "caIssuers": ["string?", "Address of the certificates of the issuer"],
+      "timeStamping": ["string?", "Address of the time-stamping service"],
+      "accessMethod": ["string?", "An access of another kind: its method (OID) and location (DER)"],
+      "accessLocation": ["bytes?", "Location that is not a URI (DER of GeneralName)"]
+    }
+  },
+  "DecodedExtensionValue": {
+    "doc": "Decoded value of an extension: the fields of the extension",
+    "fields": {
+      "digitalSignature": ["bool?", "keyUsage: the bit digitalSignature"],
+      "contentCommitment": ["bool?", "keyUsage: the bit nonRepudiation (contentCommitment)"],
+      "keyEncipherment": ["bool?", "keyUsage: the bit keyEncipherment"],
+      "dataEncipherment": ["bool?", "keyUsage: the bit dataEncipherment"],
+      "keyAgreement": ["bool?", "keyUsage: the bit keyAgreement"],
+      "keyCertSign": ["bool?", "keyUsage: the bit keyCertSign"],
+      "crlSign": ["bool?", "keyUsage: the bit cRLSign"],
+      "encipherOnly": ["bool?", "keyUsage: the bit encipherOnly"],
+      "decipherOnly": ["bool?", "keyUsage: the bit decipherOnly"],
+      "keyIdentifier": ["hex?", "Key identifier (subjectKeyIdentifier, authorityKeyIdentifier)"],
+      "authorityCertSerialNumber": ["hex?", "Serial number of the certificate of the issuer (authorityKeyIdentifier)"],
+      "cA": ["bool?", "A CA certificate (basicConstraints)"],
+      "pathLenConstraint": ["int?", "Longest chain below the CA (basicConstraints)"],
+      "keyPurposeId": ["string[]?", "Key purposes, OIDs (extendedKeyUsage)"],
+      "qcStatements": ["QcStatements[]?", "Statements of a qualified certificate"],
+      "generalNames": ["GeneralNames[]?", "Alternative names (subjectAltName, issuerAltName)"],
+      "certificatePolicies": ["CertificatePolicy[]?", "Certificate policies"],
+      "distributionPoints": ["string[]?", "Addresses of CRLs (cRLDistributionPoints, freshestCRL)"],
+      "accessDescriptions": ["CaInfoAccessDescriptor[]?", "Addresses of services (authorityInfoAccess, subjectInfoAccess)"],
+      "attributes": ["Attribute[]?", "Attributes (subjectDirectoryAttributes)"],
+      "DRFO": ["string?", "Taxpayer number of the person (subjectDirectoryAttributes)"],
+      "EDRPOU": ["string?", "Code of the organization (subjectDirectoryAttributes)"],
+      "EDDR": ["string?", "Number in the demographic register (subjectDirectoryAttributes)"]
+    }
+  },
+  "DecodedExtension": {
+    "doc": "A decoded extension",
+    "fields": {
+      "id": ["string", "Extension name"],
+      "value": ["DecodedExtensionValue?", "Extension value"]
+    }
+  },
+  "Extension": {
+    "doc": "An extension of a certificate",
+    "fields": {
+      "extnId": ["string", "Extension identifier"],
+      "critical": ["bool?", "The extension is critical"],
+      "extnValue": ["bytes", "Encoded extension value"],
+      "decoded": ["DecodedExtension?", "Decoded extension value"]
+    }
+  },
+  "KeyUsage": {
+    "doc": "Key usage: the bits that are set",
+    "fields": {
+      "digitalSignature": ["bool?", "The bit digitalSignature"],
+      "contentCommitment": ["bool?", "The bit nonRepudiation (contentCommitment)"],
+      "keyEncipherment": ["bool?", "The bit keyEncipherment"],
+      "dataEncipherment": ["bool?", "The bit dataEncipherment"],
+      "keyAgreement": ["bool?", "The bit keyAgreement"],
+      "keyCertSign": ["bool?", "The bit keyCertSign"],
+      "crlSign": ["bool?", "The bit cRLSign"],
+      "encipherOnly": ["bool?", "The bit encipherOnly"],
+      "decipherOnly": ["bool?", "The bit decipherOnly"]
+    }
+  },
+  "CmProviderModule": {
+    "doc": "A PKCS #11 module of the provider PKCS11",
+    "fields": {
+      "name": ["string", "Name of the module from the configuration"],
+      "loaded": ["bool", "The module is loaded"],
+      "description": ["string?", "Short description of the provider"],
+      "manufacturer": ["string?", "Name of the provider manufacturer"],
+      "libVersion": ["string?", "Provider library version in the major.minor.build format"],
+      "cryptokiVersion": ["string?", "Version of PKCS #11 of the module"]
+    }
+  },
+  "CmProvider": {
+    "doc": "A storage provider",
+    "fields": {
+      "id": ["string", "Provider identifier. A unique value, for example: \"PKCS12\", \"TOKEN\""],
+      "apiVersion": ["string", "Provider API version in the major.minor.build format"],
+      "libVersion": ["string", "Provider library version in the major.minor.build format"],
+      "description": ["string", "Short description of the provider"],
+      "manufacturer": ["string", "Name of the provider manufacturer"],
+      "supportListStorages": ["bool", "Support of the \"STORAGES\" method"],
+      "flags": ["int?", "Provider capability flags"],
+      "modules": ["CmProviderModule[]?", "The libraries the provider works through"]
+    }
+  },
+  "RevokedCertInfo": {
+    "doc": "A certificate of a CRL",
+    "fields": {
+      "userCertificate": ["hex", "Serial number of the revoked certificate"],
+      "revocationDate": ["time", "Revocation time"],
+      "crlReason": ["string?", "Revocation reason Possible values: \"UNDEFINED\", \"UNSPECIFIED\", \"KEY_COMPROMISE\", \"CA_COMPROMISE\", \"AFFILIATION_CHANGED\", \"SUPERSEDED\", \"CESSATION_OF_OPERATION\", \"CERTIFICATE_HOLD\", \"REMOVE_FROM_CRL\", \"PRIVILEGE_WITHDRAWN\", \"AA_COMPROMISE\""],
+      "invalidityDate": ["time?", "Invalidity time"]
+    }
+  },
+  "CrlInfo": {
+    "doc": "A certificate revocation list",
+    "fields": {
+      "crlId": ["string?", "CRL identifier, if it is asked by it or is in the cache"],
+      "issuer": ["string{}", "Issuer description"],
+      "thisUpdate": ["time", "Creation time of the current CRL"],
+      "nextUpdate": ["time", "Creation time of the next CRL"],
+      "countRevokedCerts": ["int", "Number of revoked certificates"],
+      "authorityKeyId": ["hex", "CA key identifier"],
+      "crlNumber": ["hex?", "CRL issue sequence number"],
+      "deltaCrlIndicator": ["hex?", "Number of the full CRL issue"],
+      "revokedCerts": ["RevokedCertInfo[]?", "Revoked certificates"],
+      "distributionPoints": ["string[]?", "The addresses of the full CRL"],
+      "freshestCRL": ["string[]?", "Delta CRL storage URLs"]
+    }
+  },
+  "AddedCrl": {
+    "doc": "Result of adding a CRL",
+    "fields": {
+      "crlId": ["string", "CRL identifier"],
+      "isUnique": ["bool", "The CRL was not in the cache"]
+    }
+  },
+  "CrlsList": {
+    "doc": "A part of the list of the CRLs of the cache",
+    "fields": {
+      "crlIds": ["string[]", "CRL identifiers"],
+      "crlInfos": ["CrlInfo[]?", "Information about the CRLs, if it is asked for"],
+      "count": ["int", "How many CRLs the cache has"],
+      "offset": ["int", "Index of the first CRL"],
+      "pageSize": ["int", "Maximum number of CRLs"]
+    }
+  },
+  "MechanismInfo": {
+    "doc": "A mechanism of a storage: the key algorithm with its parameters and signature algorithms",
+    "fields": {
+      "id": ["KeyAlgo", "The key algorithm or, in a key wrap mechanism, the wrap algorithm (OID)"],
+      "name": ["string", "Name of the mechanism"],
+      "keyParam": ["KeyParameter[]?", "The curves or the lengths of RSA keys"],
+      "signAlgo": ["SignAlgo[]?", "Signature algorithms of such a key"],
+      "keyAlgo": ["KeyAlgo[]?", "A key wrap mechanism: the algorithms of the keys it is used with"],
+      "dhKdf": ["string[]?", "A key wrap mechanism: the key derivation functions it is used with (OID)"]
+    }
+  },
+  "ExtensionRequest": {
+    "doc": "Extensions requested for a certificate",
+    "fields": {
+      "extendedKeyUsage": ["string[]?", "Key purposes (OID)"],
+      "subjectKeyIdentifier": ["hex?", "Key identifier"],
+      "pkaBytes": ["bytes?", "The attestation of the key (DER)"],
+      "extensions": ["Extension[]?", "Extensions"]
+    }
+  },
+  "VerifyCsrInfo": {
+    "doc": "A certificate request and the result of its verification",
+    "fields": {
+      "version": ["int", "Certificate request version"],
+      "subject": ["string{}?", "Description of the key owner"],
+      "attributes": ["AttributeInfo[]?", "Attributes of the request"],
+      "keyId": ["hex?", "Key identifier, calculated on the public key value with the corresponding digest algorithm"],
+      "keyId2": ["hex?", "Key identifier keyId2 (based on Kupyna-256)"],
+      "statusSignature": ["VerifyStatus?", "Electronic signature status: \"VALID\", \"INVALID\", \"FAILED\""],
+      "signatureInfo": ["SignatureInfo?", "Signature of the request"],
+      "subjectPublicKeyInfo": ["SubjectPublicKeyInfo?", "Public key parameters"],
+      "extensionRequest": ["ExtensionRequest?", "Certificate request extensions"]
+    }
+  },
+  "DigestInfo": {
+    "doc": "Result of hashing",
+    "fields": {
+      "hashAlgo": ["HashAlgo", "Hashing algorithm that was used"],
+      "signAlgo": ["SignAlgo?", "Signature algorithm from the request, if it signs a message representative"],
+      "bytes": ["bytes", "The hash or the message representative"],
+      "messageRepresentative": ["bool", "bytes is the message representative, not a hash"]
+    }
+  },
+  "EncryptResult": {
+    "doc": "Encrypted data",
+    "fields": {
+      "bytes": ["bytes?", "The encrypted data (CMS EnvelopedData), if they are not written to the output"],
+      "size": ["int?", "How many octets are written to the output"]
+    }
+  },
+  "DecryptedContent": {
+    "doc": "Decrypted data",
+    "fields": {
+      "bytes": ["bytes?", "The data, if they are decrypted and not written to the output"],
+      "size": ["int?", "How many octets are written to the output"],
+      "type": ["string", "Data type identifier"]
+    }
+  },
+  "EncryptedContent": {
+    "doc": "The encrypted data, their algorithm (OID) and its parameters",
+    "fields": {
+      "bytes": ["bytes?", "Encrypted data, with returnEncryptedContent"],
+      "algorithm": ["string?", "Encryption algorithm identifier"],
+      "parameters": ["bytes?", "Encryption parameters"],
+      "dataEncryptionKey": ["bytes?", "Encryption key, with returnEncryptionKey"]
+    }
+  },
+  "RecipientKey": {
+    "doc": "The key of a recipient: by the issuer and the serial number of the certificate or by the key identifier",
+    "fields": {
+      "issuer": ["string{}?", "Description of the certificate issuer"],
+      "issuerBytes": ["bytes?", "The name of the issuer (DER)"],
+      "serialNumber": ["hex?", "Serial number of the recipient certificate"],
+      "keyId": ["hex?", "Recipient key identifier"],
+      "certId": ["string?", "The certificate of the recipient, if it is in the cache"]
+    }
+  },
+  "DecryptedData": {
+    "doc": "Result of the decryption",
+    "fields": {
+      "content": ["DecryptedContent", "Decrypted data"],
+      "encryptedContent": ["EncryptedContent?", "Encryption parameters and encrypted data"],
+      "recipientKeys": ["RecipientKey[]?", "Recipients"],
+      "recipientKeyId": ["hex?", "The key the data are decrypted by"],
+      "originatorCertIds": ["string[]?", "The certificates of the originator in the encrypted data"],
+      "originatorCertId": ["string?", "Certificate of the originator"],
+      "unprotectedAttrs": ["AttributeInfo[]?", "Unprotected attributes"],
+      "expectedCerts": ["ExpectedCertInfo[]?", "The certificates that are missing"]
+    }
+  },
+  "CertCacheInfo": {
+    "doc": "State of the certificate cache",
+    "fields": {
+      "countTrustedCerts": ["int", "Number of trusted certificates in the certificate cache"],
+      "countCerts": ["int", "Total number of certificates in the certificate cache"]
+    }
+  },
+  "CrlCacheInfo": {
+    "doc": "State of the CRL cache",
+    "fields": {
+      "countCrls": ["int", "Number of CRLs in the CRL cache"],
+      "useDeltaCrl": ["bool", "Delta CRL is used"]
+    }
+  },
+  "TrustListUpdateInfo": {
+    "doc": "An address of a trusted list and the last request to it (INIT, LIST_TRUST_LISTS)",
+    "fields": {
+      "url": ["string", "Address of the trusted list"],
+      "checkTime": ["time?", "Time of the last request to the address (UTC); absent until the address is asked"],
+      "state": ["string?", "The last request: \"UPDATED\" - the list is downloaded and accepted, \"NOT_MODIFIED\" - the server has the list that is accepted, \"FAILED\" - no answer or the list of the answer is not accepted; absent until the address is asked"],
+      "errorCode": ["int?", "Error code of \"FAILED\": CONNECTION_ERROR, HTTP_STATUS_NOT_OK or the error of ADD_TRUST_LIST"],
+      "error": ["string?", "Error name of \"FAILED\""],
+      "listId": ["string?", "Identifier of the trusted list accepted from this address; absent until a list is accepted"]
+    }
+  },
+  "TrustListCacheInfo": {
+    "doc": "State of the trusted lists",
+    "fields": {
+      "countLists": ["int?", "Number of trusted lists applied from the directory; absent without the directory"],
+      "countRefusedLists": ["int?", "Number of trusted lists of the directory that are not accepted; absent without the directory"],
+      "countListsNextUpdatePassed": ["int?", "The accepted lists whose next update time is passed; absent without the directory"],
+      "updates": ["TrustListUpdateInfo[]?", "The addresses of the trusted lists (trustListCache.trustListUrls) and the last request to each of them; absent without the addresses"]
+    }
+  },
+  "FailedCmProvider": {
+    "doc": "A provider that is not loaded",
+    "fields": {
+      "lib": ["string", "Provider library name"],
+      "errorCode": ["int", "Load error code"],
+      "error": ["string", "Error name"]
+    }
+  },
+  "CmProvidersInfo": {
+    "doc": "Storage providers of the initialization",
+    "fields": {
+      "requested": ["int", "How many providers INIT asks for"],
+      "loaded": ["int", "Number of successfully loaded providers"],
+      "failed": ["FailedCmProvider[]", "Providers that are not loaded: it is not an error of INIT"]
+    }
+  },
+  "InitResponse": {
+    "doc": "The result of INIT: the parameters the library works with",
+    "fields": {
+      "countCmProviders": ["int?", "Number of loaded storage providers"],
+      "cmProviders": ["CmProvidersInfo?", "Storage providers; absent for the shared memory"],
+      "certCache": ["CertCacheInfo", "Information about the certificate cache state"],
+      "crlCache": ["CrlCacheInfo", "Information about the CRL cache state"],
+      "trustListCache": ["TrustListCacheInfo?", "Trusted lists; present with their directory or their addresses"],
+      "ocsp": ["OcspParams?", "OCSP parameters"],
+      "tsp": ["TspParams?", "TSP parameters"],
+      "proxy": ["ProxyParams?", "Proxy server"],
+      "offline": ["bool", "The network is not used"],
+      "validationByCrl": ["bool", "VERIFY and AUGMENT_CMS use CRLs only"],
+      "timeStampOrderTolerance": ["int", "The accuracy (seconds) of a time-stamp token without the accuracy field"],
+      "trustListOcspResponders": ["bool", "An OCSP responder of a trusted list is accepted for the CA"],
+      "validationPolicy": ["string", "FULL-ETSI: the name of the policy of the validations that do not set one; \"custom\" - given by values"]
+    }
+  },
+  "Key": {
+    "doc": "A key of a storage",
+    "fields": {
+      "id": ["string", "Key identifier"],
+      "keyId2": ["hex?", "Key identifier keyId2 (based on Kupyna-256)"],
+      "mechanismId": ["KeyAlgo", "Key algorithm (OID)"],
+      "parameterId": ["KeyParameter", "Curve (OID) or length of an RSA key in bits"],
+      "label": ["string?", "Text label of the key"],
+      "application": ["string?", "Text label of the application"],
+      "certId": ["string?", "Certificate identifier in the certificate cache"],
+      "presence": ["KeyPresence?", "The confirmation the key needs before each operation: \"BUTTON\" - the button of the storage has to be held; \"BUTTON_EACH\" - a new press of the button for every operation; \"CONFIRM\" - a confirmation is needed, the storage does not tell how"],
+      "pivSlot": ["string?", "The PIV slot the key is in: \"9A\", \"9C\", \"9D\" or \"9E\""],
+      "signAlgo": ["SignAlgo[]?", "The algorithms the key signs with (OID)"],
+      "publicKey": ["bytes?", "Public key; only when it is asked for"],
+      "certificate": ["bytes?", "Certificate of the key, if it is in the cache (SELECT_KEY)"]
+    }
+  },
+  "KeyState": {
+    "doc": "State of the selected key",
+    "fields": {
+      "presence": ["KeyPresence?", "Confirmation the key needs"],
+      "buttonPressed": ["bool?", "The button of the storage is pressed"],
+      "ready": ["bool", "The key will perform the operation now: for \"BUTTON\" - the button is pressed; for \"BUTTON_EACH\" - the button is pressed and this press is not yet used by an operation"]
+    }
+  },
+  "ExportedKey": {
+    "doc": "An exported key: PKCS #8 EncryptedPrivateKeyInfo and the algorithms (OID) it is encrypted with",
+    "fields": {
+      "bytes": ["bytes", "PrivateKeyInfo or, with a password, EncryptedPrivateKeyInfo"],
+      "cipher": ["CipherAlgo?", "Encryption algorithm, with a password"],
+      "kdf": ["string?", "Function of PBKDF2 (OID), with a password"],
+      "iterations": ["int?", "Number of iterations, with a password"]
+    }
+  },
+  "KeyStorage": {
+    "doc": "A key storage: a file or a device",
+    "fields": {
+      "id": ["string", "Storage identifier"],
+      "manufacturer": ["string", "Storage manufacturer"],
+      "model": ["string", "Storage model"],
+      "description": ["string", "Storage description"],
+      "serial": ["string", "Storage serial number"],
+      "label": ["string", "Storage text label"],
+      "passwordCountLow": ["bool", "The previous password entry attempt was incorrect, the number of password entry attempts has been reduced"],
+      "passwordFinalTry": ["bool", "Last password entry attempt"],
+      "passwordLocked": ["bool", "Password is locked"],
+      "passwordToBeChanged": ["bool", "The password must be changed"],
+      "passwordAttemptsLeft": ["int", "Number of attempts remaining before the password is locked. 255 - not limited or not known"],
+      "passwordMinLen": ["int", "Minimum password length"],
+      "passwordMaxLen": ["int", "Maximum password length"],
+      "module": ["string?", "The PKCS #11 module of the token"],
+      "flags": ["string?", "The flags of the token (CK_TOKEN_INFO), hexadecimal"],
+      "maxSessionCount": ["int?", "Maximum number of sessions. Depends on the provider"],
+      "sessionCount": ["int?", "Current number of sessions. Depends on the provider"],
+      "maxRwSessionCount": ["int?", "Maximum number of read-write sessions. Depends on the provider"],
+      "rwSessionCount": ["int?", "Current number of read-write sessions. Depends on the provider"],
+      "totalPublicMemory": ["int?", "Total amount of public memory. Depends on the provider"],
+      "freePublicMemory": ["int?", "Free amount of public memory. Depends on the provider"],
+      "totalPrivateMemory": ["int?", "Total amount of private memory. Depends on the provider"],
+      "freePrivateMemory": ["int?", "Free amount of private memory. Depends on the provider"],
+      "hardwareVersion": ["string?", "Hardware version. Depends on the provider"],
+      "firmwareVersion": ["string?", "Firmware version. Depends on the provider"],
+      "utcTime": ["string?", "Clock of the device as it gives it (YYYYMMDDhhmmss00); empty - no clock"]
+    }
+  },
+  "KeyStorageInfo": {
+    "doc": "The result of OPEN",
+    "fields": {
+      "id": ["string", "Storage identifier"],
+      "description": ["string", "Storage description"],
+      "manufacturer": ["string", "Storage manufacturer"],
+      "model": ["string", "Storage model"],
+      "serial": ["string", "Storage serial number"],
+      "label": ["string", "User-defined text description of the storage"],
+      "module": ["string?", "The PKCS #11 module of the token"],
+      "mechanisms": ["MechanismInfo[]?", "The mechanisms available for use"],
+      "certsNotRead": ["int?", "Number of certificates of the storage that are not read"],
+      "piv": ["bool", "The storage has PIV slots"]
+    }
+  },
+  "ModifyCmsResult": {
+    "doc": "Result of the change of signed data",
+    "fields": {
+      "version": ["int", "SignedData version"],
+      "digestAlgorithms": ["string[]", "Hash algorithm identifiers"],
+      "content": ["SignContent?", "Content, with returnContent"],
+      "signatureInfos": ["SignatureInfoEx[]", "Basic information for each signature"],
+      "certificates": ["bytes[]?", "Certificates, with returnCerts"],
+      "crls": ["bytes[]?", "CRLs, with returnCrls"],
+      "bytes": ["bytes?", "Changed signed data"]
+    }
+  },
+  "SignContent": {
+    "doc": "Content of signed data",
+    "fields": {
+      "type": ["string?", "Content type (OID)"],
+      "bytes": ["bytes?", "Content"]
+    }
+  },
+  "SignatureInfoEx": {
+    "doc": "A signature of signed data",
+    "fields": {
+      "version": ["int", "SignerInfo version"],
+      "serialNumber": ["hex?", "Serial number of the certificate of the signer"],
+      "issuerBytes": ["bytes?", "Issuer of the certificate of the signer (DER)"],
+      "issuer": ["string{}?", "Issuer of the certificate of the signer"],
+      "keyId": ["hex?", "Key identifier of the signer"],
+      "signAlgo": ["SignAlgo?", "Signature algorithm identifier"],
+      "digestAlgo": ["HashAlgo?", "Hash algorithm identifier"],
+      "contentType": ["string?", "Content type identifier"],
+      "messageDigest": ["bytes?", "Message (content) digest value"],
+      "bytes": ["bytes?", "DER-encoded SignerInfo structure"]
+    }
+  },
+  "ErrorDetails": {
+    "doc": "What the library tells of an error besides its code",
+    "fields": {
+      "expectedCerts": ["ExpectedCertInfo[]?", "The certificates that are missing"],
+      "expectedCrls": ["ExpectedCrlInfo[]?", "The CRLs that are missing"],
+      "detail": ["string?", "ADD_TRUST_LIST: why the list is not accepted"],
+      "xmlError": ["string?", "ADD_TRUST_LIST: the error of parsing the XML"],
+      "xmlErrorOffset": ["int?", "ADD_TRUST_LIST: at what octet it is found"]
+    }
+  },
+  "SelfTestAlgorithm": {
+    "doc": "State of the self-test of an algorithm",
+    "fields": {
+      "name": ["string", "Name of the algorithm"],
+      "state": ["string", "\"PASSED\", \"FAILED\" or \"NOT_RUN\""]
+    }
+  },
+  "SelfTestResult": {
+    "doc": "State of the self-tests",
+    "fields": {
+      "algorithms": ["SelfTestAlgorithm[]", "Self-tests"],
+      "passed": ["bool", "The self-tests of all the algorithms are run and passed"]
+    }
+  },
+  "SignedDocument": {
+    "doc": "A signature",
+    "fields": {
+      "id": ["string?", "SIGN: the identifier of the data in the request"],
+      "bytes": ["bytes", "Signature data"],
+      "contentType": ["string?", "Content type identifier"],
+      "messageDigest": ["bytes?", "Message digest value"],
+      "warnings": ["string[]?", "Remarks, e.g. the CRL of an OCSP responder not embedded (size limit)"],
+      "signingTime": ["time?", "Host time (untrusted)"],
+      "contentTimeStamp": ["time?", "Content timestamp value"],
+      "signatureTimeStamp": ["time?", "Signature timestamp value"],
+      "archiveTimeStamp": ["time?", "Archive timestamp value"],
+      "signatureId": ["string?", "XAdES: value of the attribute Id of the signature"]
+    }
+  },
+  "SignResult": {
+    "doc": "Result of signing",
+    "fields": {
+      "digestAlgo": ["HashAlgo", "Identifier of the digest algorithm that was used"],
+      "signerCertId": ["string?", "Certificate of the signer; absent - signed without a certificate"],
+      "signatures": ["SignedDocument[]", "In the order of the data"]
+    }
+  },
+  "TrustServiceStatus": {
+    "doc": "A status of a trust service in time",
+    "fields": {
+      "status": ["string", "The last part of the status identifier: \"granted\", \"withdrawn\", \"recognisedatnationallevel\""],
+      "from": ["time?", "Time the status started (UTC)"],
+      "to": ["time?", "Absent for the current status"]
+    }
+  },
+  "TrustService": {
+    "doc": "A service of a trusted list a certificate is the certificate of",
+    "fields": {
+      "listId": ["string", "Identifier of the trusted list"],
+      "type": ["string", "The part of the type identifier after \"/Svctype/\": \"CA/QC\", \"TSA/QTST\", \"Certstatus/OCSP/QC\""],
+      "tspName": ["string?", "Name of the trust service provider"],
+      "tspId": ["string?", "The registration identifier of the provider from TSPTradeName (ETSI TS 119 612, 5.4.2): \"NTRUA-36865753\""],
+      "serviceName": ["string?", "Name of the service"],
+      "forESignatures": ["bool", "The service is for electronic signatures"],
+      "forESeals": ["bool", "The service is for electronic seals"],
+      "statuses": ["TrustServiceStatus[]?", "The first is the current status, then the previous ones"]
+    }
+  },
+  "TrustListInfo": {
+    "doc": "The result of ADD_TRUST_LIST",
+    "fields": {
+      "listId": ["string", "Identifier of the trusted list: its first distribution point (DistributionPoints), or the territory and the type of the list if there is none"],
+      "type": ["string?", "Type of the trusted list: the last part of the TSLType identifier"],
+      "territory": ["string?", "Scheme territory (SchemeTerritory)"],
+      "schemeName": ["string?", "The name of the scheme: in English if the list has it, else the first one"],
+      "schemeOperatorName": ["string?", "Name of the scheme operator"],
+      "sequenceNumber": ["int", "Sequence number of the trusted list (TSLSequenceNumber)"],
+      "listIssueDateTime": ["time?", "Issue time of the trusted list (UTC)"],
+      "nextUpdate": ["time?", "Time of the next update (UTC)"],
+      "signerCertId": ["string?", "Identifier of the certificate the trusted list is signed with"],
+      "countProviders": ["int", "Number of trust service providers"],
+      "countServices": ["int", "Number of services"],
+      "countCerts": ["int", "Number of certificates of the services"],
+      "countAddedCerts": ["int", "Number of certificates that were not in the certificate cache"],
+      "countTrustedCerts": ["int", "Number of certificates of the trusted list that are trusted at this time"],
+      "countSkippedCerts": ["int", "Number of certificates the library did not parse (for example, x.509 version 1); their services are not taken into account"],
+      "stored": ["bool", "The list is saved in the directory of trusted lists"],
+      "warnings": ["string[]?", "Remarks on the certificate that signs the list (ETSI TS 119 612, 5.7.1) and on the list itself"]
+    }
+  },
+  "AcceptedTrustList": {
+    "doc": "An accepted trusted list (LIST_TRUST_LISTS)",
+    "fields": {
+      "listId": ["string", "Identifier of the list"],
+      "type": ["string?", "Type of the list"],
+      "territory": ["string?", "Scheme territory"],
+      "schemeName": ["string?", "The name of the scheme: in English if the list has it, else the first one"],
+      "schemeOperatorName": ["string?", "Name of the scheme operator"],
+      "sequenceNumber": ["int", "Sequence number of the list"],
+      "listIssueDateTime": ["time?", "Issue time of the list"],
+      "nextUpdate": ["time?", "Next update time"],
+      "nextUpdatePassed": ["bool", "The next update time of the list is passed: the list is to be obtained again"],
+      "signerCertId": ["string?", "Identifier of the certificate that signs the list"],
+      "countCerts": ["int", "Number of the certificates of the services of the list"],
+      "countTrustedCerts": ["int", "Number of the certificates trusted by the list when it was accepted"],
+      "stored": ["bool", "The list is kept in the directory of trusted lists"]
+    }
+  },
+  "SignaturePolicy": {
+    "doc": "Signature policy",
+    "fields": {
+      "sigPolicyId": ["string", "Signature policy identifier"]
+    }
+  },
+  "TimeStampInfo": {
+    "doc": "A time-stamp",
+    "fields": {
+      "genTime": ["time", "Timestamp value"],
+      "policyId": ["string", "TSP policy identifier"],
+      "hashAlgo": ["HashAlgo", "Hash algorithm identifier"],
+      "hashedMessage": ["bytes", "Hash from the time-stamp"],
+      "statusDigest": ["VerifyStatus", "Timestamp value status: \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "statusSignature": ["VerifyStatus", "Timestamp signature verification status: \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "statusCertificate": ["VerifyStatus?", "Status of the TSA certificate at the time of the time-stamp: \"VALID\" - the time-stamp is used, \"INVALID\", \"INDETERMINATE\" - it is not used. Absent for the validation type STRUCT and for a time-stamp that is not valid itself"],
+      "signerCertId": ["string", "Identifier of the timestamp signer's certificate"]
+    }
+  },
+  "HashInfo": {
+    "doc": "A hash value with its algorithm",
+    "fields": {
+      "hashAlgo": ["HashAlgo?", "Hash algorithm identifier"],
+      "hashAlgoParams": ["bytes?", "Parameters of the hash algorithm (DER)"],
+      "hashValue": ["bytes?", "Hash value"]
+    }
+  },
+  "CertRefInfo": {
+    "doc": "A reference to a certificate",
+    "fields": {
+      "certHash": ["HashInfo?", "Information about the certificate hash"],
+      "issuer": ["string{}?", "Issuer of the certificate"],
+      "serialNumber": ["hex?", "Certificate serial number"],
+      "status": ["VerifyStatus?", "Status of the match between the certificate hash and the certificate"]
+    }
+  },
+  "CrlIdentifier": {
+    "doc": "Identifier of a CRL",
+    "fields": {
+      "crlIssuer": ["string{}?", "Issuer of the CRL"],
+      "crlIssuedTime": ["time", "CRL issue time"],
+      "crlNumber": ["hex?", "CRL number"]
+    }
+  },
+  "CrlId": {
+    "doc": "A reference to a CRL",
+    "fields": {
+      "crlHash": ["HashInfo?", "Information about the CRL hash"],
+      "crlIdentifier": ["CrlIdentifier?", "CRL identifier"]
+    }
+  },
+  "OcspIdentifier": {
+    "doc": "Identifier of an OCSP response",
+    "fields": {
+      "responderId": ["hex|string{}", "Responder: the SHA-1 hash of its key or its name"],
+      "producedAt": ["time", "OCSP response creation time"]
+    }
+  },
+  "OcspId": {
+    "doc": "A reference to an OCSP response",
+    "fields": {
+      "ocspIdentifier": ["OcspIdentifier", "OCSP response identifier"],
+      "ocspHash": ["HashInfo?", "Information about the OCSP response hash"]
+    }
+  },
+  "RevocationRefInfo": {
+    "doc": "References to revocation data",
+    "fields": {
+      "crlIds": ["CrlId[]?", "CRL references"],
+      "ocspIds": ["OcspId[]?", "References to OCSP responses"],
+      "otherRev": ["AttributeInfo?", "References of another kind"]
+    }
+  },
+  "ChainCrlInfo": {
+    "doc": "The CRL that tells the status of a certificate of the chain",
+    "fields": {
+      "crlId": ["string", "CRL identifier in the CRL cache"],
+      "CN": ["string", "The name of the issuer of the CRL"],
+      "issuerCertId": ["string?", "Identifier of the issuer certificate"],
+      "statusSignature": ["VerifyStatus", "CRL electronic signature status: \"UNDEFINED\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID WITHOUT KEYUSAGE\", \"VALID\""],
+      "status": ["CertStatus", "\"GOOD\", \"REVOKED\", \"UNKNOWN\" or \"UNDEFINED\""],
+      "revocationReason": ["string?", "Revocation reason. The following values are possible: \"UNSPECIFIED\", \"KEY_COMPROMISE\", \"CA_COMPROMISE\", \"AFFILIATION_CHANGED\", \"SUPERSEDED\", \"CESSATION_OF_OPERATION\", \"CERTIFICATE_HOLD\", \"REMOVE_FROM_CRL\", \"PRIVILEGE_WITHDRAWN\", \"AA_COMPROMISE\""],
+      "thisUpdate": ["time", "Creation time of the current CRL"],
+      "nextUpdate": ["time", "Creation time of the next CRL"],
+      "revocationTime": ["time?", "Revocation time"],
+      "crlNumber": ["hex?", "Sequence number of the CRL issue"],
+      "deltaCrlIndicator": ["hex?", "Number of the full CRL issue"]
+    }
+  },
+  "ChainOcspInfo": {
+    "doc": "The OCSP response that tells the status of a certificate of the chain",
+    "fields": {
+      "source": ["string", "Where the response is from: \"SIGNATURE\", \"CACHE\""],
+      "responseStatus": ["string", "OCSP response status: \"UNDEFINED\", \"SUCCESSFUL\", \"MALFORMED_REQUEST\", \"INTERNAL_ERROR\", \"TRY_LATER\", \"SIG_REQUIRED\", \"UNAUTHORIZED\""],
+      "statusSignature": ["VerifyStatus", "OCSP response electronic signature status: \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "signerCertId": ["string?", "The certificate that signs the response"],
+      "responderByTrustList": ["bool", "The responder is recognized by a trusted list, not by the key of the CA"],
+      "responderNotAuthorized": ["bool", "The responder is not authorized for the CA of the certificate"],
+      "status": ["CertStatus", "\"GOOD\", \"REVOKED\", \"UNKNOWN\" or \"UNDEFINED\""],
+      "revocationReason": ["string?", "Revocation reason. The following values are possible: \"UNSPECIFIED\", \"KEY_COMPROMISE\", \"CA_COMPROMISE\", \"AFFILIATION_CHANGED\", \"SUPERSEDED\", \"CESSATION_OF_OPERATION\", \"CERTIFICATE_HOLD\", \"REMOVE_FROM_CRL\", \"PRIVILEGE_WITHDRAWN\", \"AA_COMPROMISE\""],
+      "producedAt": ["time", "OCSP response creation time"],
+      "thisUpdate": ["time", "Creation time of the current OCSP record"],
+      "nextUpdate": ["time?", "Creation time of the next OCSP record"],
+      "revocationTime": ["time?", "Revocation time"]
+    }
+  },
+  "CertChainInfo": {
+    "doc": "A certificate of the chain and the result of its validation",
+    "fields": {
+      "subjectCertId": ["string", "Certificate identifier"],
+      "CN": ["string", "Name of the certificate owner (commonName)"],
+      "entity": ["string", "Purpose: \"UNDEFINED\", \"SIGNER\", \"INTERMEDIATE\", \"CRL\", \"OCSP\", \"TSP\", \"CA\", \"ROOT\""],
+      "source": ["string", "Source: \"UNDEFINED\", \"SIGNATURE\", \"STORE\""],
+      "validity": ["Validity", "Certificate validity period"],
+      "expired": ["bool", "The certificate has expired"],
+      "selfSigned": ["bool", "The certificate is self-signed"],
+      "trusted": ["bool", "The certificate is trusted"],
+      "issuerCertId": ["string", "Identifier of the issuer certificate"],
+      "statusSignature": ["VerifyStatus", "Certificate electronic signature status: \"UNDEFINED\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID WITHOUT KEYUSAGE\", \"VALID\""],
+      "statusValidation": ["string", "Certificate validation status: \"UNDEFINED\", \"NONE\", \"VALID\", \"INVALID\", \"EXPIRED\""],
+      "validateByCRL": ["ChainCrlInfo?", "Status by CRL, if it was used"],
+      "validateByOCSP": ["ChainOcspInfo?", "Status by OCSP, if it was used"]
+    }
+  },
+  "ExpectedCertInfo": {
+    "doc": "A certificate that is needed and is not in the cache",
+    "fields": {
+      "entity": ["string", "Purpose: \"UNDEFINED\", \"SIGNER\", \"INTERMEDIATE\", \"CRL\", \"OCSP\", \"TSP\", \"CA\", \"ROOT\""],
+      "issuer": ["string{}?", "Issuer of the certificate"],
+      "serialNumber": ["hex?", "Certificate serial number"],
+      "issuerBytes": ["bytes?", "The name of the issuer (DER)"],
+      "keyId": ["hex?", "Key identifier"],
+      "responderId": ["hex|string{}?", "The certificate of an OCSP responder: the name or the key identifier of the responder"]
+    }
+  },
+  "CrlFullInfo": {
+    "doc": "The full CRL a delta CRL is needed for",
+    "fields": {
+      "crlNumber": ["hex", "Sequence number of the CRL issue"],
+      "thisUpdate": ["time", "Creation time of the current CRL"],
+      "nextUpdate": ["time", "Creation time of the next CRL"]
+    }
+  },
+  "ExpectedCrlInfo": {
+    "doc": "A CRL that is needed and is not in the cache",
+    "fields": {
+      "authorityKeyId": ["hex", "Issuer key identifier"],
+      "issuer": ["string{}?", "Issuer of the CRL"],
+      "url": ["string?", "CRL storage URL"],
+      "full": ["CrlFullInfo?", "Information about the full CRL"]
+    }
+  },
+  "SignatureData": {
+    "doc": "A signature and the result of its validation",
+    "fields": {
+      "signerCertId": ["string", "Identifier of the signer's certificate"],
+      "signatureFormat": ["SignatureFormat", "Signature format"],
+      "status": ["SignatureStatus", "Signed data status: \"UNDEFINED\", \"INDETERMINATE\", \"TOTAL-FAILED\", \"TOTAL-VALID\""],
+      "validSignatures": ["bool", "All cryptographic signatures related to the signature format structure are valid"],
+      "validDigests": ["bool", "All hashes related to the signature format structure are valid"],
+      "bestSignatureTime": ["time", "Best signature time"],
+      "signAlgo": ["SignAlgo", "Signature algorithm identifier"],
+      "digestAlgo": ["HashAlgo", "Data hash algorithm identifier"],
+      "statusSignature": ["VerifyStatus", "Electronic signature status: \"UNDEFINED\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID WITHOUT KEYUSAGE\", \"VALID\""],
+      "statusMessageDigest": ["VerifyStatus", "Data digest status: \"UNDEFINED\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "signingTime": ["time?", "Local signing time"],
+      "signaturePolicy": ["SignaturePolicy?", "Signature policy"],
+      "statusEssCert": ["VerifyStatus", "Status of the signer certificate identification (optional): \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "contentTS": ["TimeStampInfo?", "Content timestamp (of several valid ones - the latest)"],
+      "contentTimeStamps": ["TimeStampInfo[]?", "All the content time-stamps, if there is more than one"],
+      "signatureTS": ["TimeStampInfo?", "Signature timestamp (of several valid ones - the earliest)"],
+      "signatureTimeStamps": ["TimeStampInfo[]?", "All the signature time-stamps, if there is more than one"],
+      "archiveTS": ["TimeStampInfo?", "Archive timestamp (the first)"],
+      "archiveTimeStamps": ["TimeStampInfo[]?", "All the archive time-stamps, if there is more than one; archiveTS is the first"],
+      "statusCertificateRefs": ["VerifyStatus?", "Status of the references to all certificates in the certificateRefs attribute (present in the signature formats \"CAdES-C\", \"CAdES-XL\" and \"CAdES-A\"): \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "certificateRefs": ["CertRefInfo[]?", "References to all certificates in the certificateRefs attribute"],
+      "certValues": ["string[]?", "Identifiers of certificates present in the certValues attribute (present in the signature formats \"CAdES-XL\" and \"CAdES-A\")"],
+      "revocationRefs": ["RevocationRefInfo[]?", "References to all revocation elements in the revocationRefs attribute (present in the signature formats \"CAdES-C\", \"CAdES-XL\" and \"CAdES-A\")"],
+      "signedAttributes": ["AttributeInfo[]?", "Attributes stored in the signedAttributes field"],
+      "unsignedAttributes": ["AttributeInfo[]?", "Attributes stored in the unsignedAttributes field"],
+      "references": ["XadesReference[]?", "XAdES: what is signed"],
+      "certificateChain": ["CertChainInfo[]?", "Certificate chain validation results"],
+      "expectedCerts": ["ExpectedCertInfo[]?", "Information about a certificate required for signature validation"],
+      "expectedCrls": ["ExpectedCrlInfo[]?", "Information about a CRL file required for signature validation"],
+      "warnings": ["string[]?", "Warnings about the verification result"],
+      "reportError": ["string?", "The report on this signature is not complete: the error"]
+    }
+  },
+  "XadesReference": {
+    "doc": "What an XAdES signature signs (VERIFY): the document, an element of it or external data",
+    "fields": {
+      "uri": ["string?", "URI of the reference"],
+      "scope": ["string", "What the reference names: \"DOCUMENT\", \"ELEMENT\" or \"EXTERNAL\"; \"NONE\" - the transforms leave nothing of the document, it is not signed"],
+      "element": ["string?", "The name of the signed element (ELEMENT)"],
+      "type": ["string?", "Type of the reference (URI)"],
+      "mimeType": ["string?", "MIME type (DataObjectFormat)"],
+      "description": ["string?", "Description (DataObjectFormat)"],
+      "digestAlgo": ["HashAlgo", "Hash algorithm"],
+      "digestValue": ["bytes?", "Hash from the signature"],
+      "status": ["VerifyStatus", "Status of the hash of the data"],
+      "inManifest": ["bool?", "The data are named by a signed ds:Manifest, not by the signature itself"],
+      "bytes": ["bytes?", "The signed octets, after the transforms (not for external data)"],
+      "sameDataAs": ["int?", "Instead of bytes: the index of the item of references (the first one is 0) that has the same data"]
+    }
+  },
+  "ContentInfo": {
+    "doc": "Signed content",
+    "fields": {
+      "type": ["string", "Content type (OID)"],
+      "bytes": ["bytes?", "Content; absent if the signature has none or it is not asked for"]
+    }
+  },
+  "ValidationResult": {
+    "doc": "Result of the validation. STRUCT, CHAIN and FULL: signatureInfos; FULL-ETSI: signatureValidationReports and signatureValidationObjects; a RAW signature: statusSignature",
+    "fields": {
+      "content": ["ContentInfo?", "Signed content, if it is in the signature"],
+      "certIds": ["string[]?", "Identifiers of certificates present in the signed data"],
+      "signatureInfos": ["SignatureData[]?", "Information for each signature"],
+      "signatureValidationReports": ["SignatureValidationReport[]?", "FULL-ETSI: a report on each signature"],
+      "signatureValidationObjects": ["ValidationObject[]?", "FULL-ETSI: certificates, revocation data and time-stamps the reports refer to"],
+      "statusSignature": ["VerifyStatus?", "A RAW signature: its status"]
+    }
+  },
+  "DigestAlgAndValue": {
+    "doc": "A digest",
+    "fields": {
+      "digestMethod": ["string", "Hash algorithm identifier"],
+      "digestValue": ["bytes?", "Hash value"]
+    }
+  },
+  "SignatureIdentifier": {
+    "doc": "Identifier of a signature (ETSI TS 119 102-2)",
+    "fields": {
+      "digestAlgAndValue": ["DigestAlgAndValue?", "The hash of the signed attributes"],
+      "signatureValue": ["bytes?", "The signature value"],
+      "hashOnly": ["bool", "Only the hash of the data to be signed was processed (always false)"],
+      "docHashOnly": ["bool", "The hash of the signed data was given instead of the data"]
+    }
+  },
+  "CertificateChainRefs": {
+    "doc": "Certificate chain: identifiers of the validation objects",
+    "fields": {
+      "signingCertificate": ["string", "The certificate of the signer"],
+      "intermediateCertificates": ["string[]?", "The certificates of the CAs"],
+      "trustAnchor": ["string?", "The trust anchor"]
+    }
+  },
+  "RevocationStatusInformation": {
+    "doc": "Revocation of a certificate",
+    "fields": {
+      "validationObjectId": ["string", "The revoked certificate"],
+      "revocationTime": ["time", "Revocation time"],
+      "revocationReason": ["string?", "Revocation reason. Possible values: \"UNDEFINED\", \"UNSPECIFIED\", \"KEY_COMPROMISE\", \"CA_COMPROMISE\", \"AFFILIATION_CHANGED\", \"SUPERSEDED\", \"CESSATION_OF_OPERATION\", \"CERTIFICATE_HOLD\", \"REMOVE_FROM_CRL\", \"PRIVILEGE_WITHDRAWN\", \"AA_COMPROMISE\""]
+    }
+  },
+  "CryptoInformation": {
+    "doc": "A cryptographic algorithm that is not reliable any more (ETSI TS 119 102-2, 4.3.12.7)",
+    "fields": {
+      "validationObjectId": ["string?", "The certificate the algorithm is of; absent - the signature itself"],
+      "algorithm": ["string", "URI of the algorithm (ETSI TS 119 312)"],
+      "keySize": ["int?", "Size of the key, bits"],
+      "secureAlgorithm": ["bool", "The algorithm is reliable: false"],
+      "notAfter": ["time", "The algorithm was considered reliable up to this time"]
+    }
+  },
+  "TypedData": {
+    "doc": "A value with its type",
+    "fields": {
+      "type": ["string", "Type"],
+      "value": ["string", "Value"]
+    }
+  },
+  "AdditionalValidationReportData": {
+    "doc": "Additional data of the report",
+    "fields": {
+      "reportData": ["TypedData[]?", "The values"]
+    }
+  },
+  "ValidationReportData": {
+    "doc": "Either the certificate chain (TrustAnchor, CertificateChain) or the data of one reason of the status",
+    "fields": {
+      "trustAnchor": ["string?", "Identifier of the trusted root certificate"],
+      "certificateChain": ["CertificateChainRefs?", "Chain of the signing certificate"],
+      "relatedValidationObject": ["string?", "Identifier of the certificate the reason is about"],
+      "revocationStatusInformation": ["RevocationStatusInformation?", "The revocation that is the reason"],
+      "cryptoInformation": ["CryptoInformation?", "The algorithm that is the reason"],
+      "additionalValidationReportData": ["AdditionalValidationReportData?", "Other values: \"mainIndication\", \"subIndication\", \"info\""]
+    }
+  },
+  "ValidationStatus": {
+    "doc": "Indication and sub-indications (ETSI EN 319 102-1, 5.1.3)",
+    "fields": {
+      "mainIndication": ["string", "A signature: \"TOTAL-PASSED\", \"TOTAL-FAILED\", \"INDETERMINATE\"; a constraint or a validation object: \"PASSED\", \"FAILED\", \"INDETERMINATE\""],
+      "subIndications": ["string[]?", "The reasons of a status that is not a success (ETSI EN 319 102-1, table 6): \"FORMAT_FAILURE\", \"HASH_FAILURE\", \"SIG_CRYPTO_FAILURE\", \"REVOKED\", \"EXPIRED\", \"NOT_YET_VALID\", \"CHAIN_CONSTRAINTS_FAILURE\", \"CERTIFICATE_CHAIN_GENERAL_FAILURE\", \"NO_SIGNING_CERTIFICATE_FOUND\", \"NO_CERTIFICATE_CHAIN_FOUND\", \"NO_CERTIFICATE_CHAIN_FOUND_NO_POE\", \"REVOKED_NO_POE\", \"REVOKED_CA_NO_POE\", \"OUT_OF_BOUNDS_NO_POE\", \"REVOCATION_OUT_OF_BOUNDS_NO_POE\", \"TRY_LATER\", \"TIMESTAMP_ORDER_FAILURE\", \"SIG_CONSTRAINTS_FAILURE\", \"CRYPTO_CONSTRAINTS_FAILURE\", \"CRYPTO_CONSTRAINTS_FAILURE_NO_POE\", \"SIGNED_DATA_NOT_FOUND\", \"CUSTOM\""],
+      "associatedValidationReportData": ["ValidationReportData[]?", "The data of the status"]
+    }
+  },
+  "SignatureValidationProcess": {
+    "doc": "The validation process",
+    "fields": {
+      "signatureValidationProcessId": ["string", "\"Basic\", \"LTVM\" or \"LTA\" (ETSI EN 319 102-1, 5.3, 5.5, 5.6)"]
+    }
+  },
+  "ProofOfExistence": {
+    "doc": "A proof of existence",
+    "fields": {
+      "poeTime": ["time", "The object existed at this time"],
+      "typeOfProof": ["string?", "How it is proven (URI of ETSI TS 119 102-2)"],
+      "poeObject": ["string?", "The identifier of the time-stamp that proves the time"]
+    }
+  },
+  "ValidationTimeInfo": {
+    "doc": "Validation time and best signature time",
+    "fields": {
+      "validationTime": ["time", "The validation time"],
+      "bestSignatureTime": ["ProofOfExistence?", "Best signature time"]
+    }
+  },
+  "SignersDocument": {
+    "doc": "The signed document",
+    "fields": {
+      "digestAlgAndValue": ["DigestAlgAndValue?", "Hash of the signed attributes"]
+    }
+  },
+  "SignerInformation": {
+    "doc": "The signer",
+    "fields": {
+      "signerCertificate": ["string", "The certificate of the signer"],
+      "signer": ["string?", "Name of the signer"]
+    }
+  },
+  "SignatureQuality": {
+    "doc": "The quality of a signature that passed, by a trusted list; without a list (Basis \"certificate\") the statements of the signing certificate are not confirmed",
+    "fields": {
+      "signatureQualityInformation": ["string[]?", "\"QESig\", \"AdESig-QC\", \"AdESig-QC-old\", \"AdESig\" or the same with \"Seal\""],
+      "basis": ["string?", "\"trustedList\" or \"certificate\""],
+      "confirmedByTrustedList": ["bool?", "For the basis \"trustedList\": the list confirms what the certificate states"],
+      "notConfirmedReason": ["string?", "Why the list does not confirm it: \"NO_QUALIFIED_SERVICE\", \"SERVICE_WITHDRAWN\", \"LIST_OF_ANOTHER_COUNTRY\", \"ANOTHER_PROVIDER\", \"SEVERAL_PROVIDERS\", \"LEGISLATION_OF_ANOTHER_COUNTRY\", \"SERVICE_NOT_UNDERSTOOD\", \"CERTIFICATE_NOT_QUALIFIED\", \"QUALIFICATION_NOT_DETERMINED\""],
+      "notConfirmedTime": ["time?", "The time the reason is about: the best signature time or the time the certificate was issued at"],
+      "warnings": ["string[]?", "Remarks on the trusted lists of the CAs of the chain: \"LIST_NEXT_UPDATE_PASSED\", \"LIST_VERSION_NOT_KNOWN\""],
+      "trustService": ["TrustService?", "The service of the trusted list (listId, type, tspName, serviceName)"],
+      "qualifiers": ["string[]?", "What the trusted list says about this certificate (ETSI TS 119 612, 5.5.9.2.3): \"NotQualified\", \"QCWithQSCD\", \"QCNoQSCD\"..."],
+      "qcStatements": ["string[]?", "Identifiers of the statements of the qcStatements extension of the signing certificate"]
+    }
+  },
+  "SignatureValidationPolicy": {
+    "doc": "The policy the signature is validated by",
+    "fields": {
+      "policyName": ["string", "Name of the policy"],
+      "basedOn": ["string?", "The policy of the library it is based on"]
+    }
+  },
+  "ConstraintStatus": {
+    "doc": "Whether a constraint is applied",
+    "fields": {
+      "status": ["string", "\"applied\" or \"disabled\""]
+    }
+  },
+  "ValidationConstraint": {
+    "doc": "A constraint of the policy and the result of its check",
+    "fields": {
+      "validationConstraintIdentifier": ["string", "Identifier of the constraint (see the table below)"],
+      "validationConstraintParameter": ["TypedData?", "The value the policy gives to the constraint: \"type\" (\"value\"), \"value\" (String)"],
+      "constraintStatus": ["ConstraintStatus?", "The \"status\" field: \"applied\" or \"disabled\" (not applied)"],
+      "level": ["string?", "\"fail\" - the result defines the status of the signature; \"warning\" - the result is a remark"],
+      "validationStatus": ["ValidationStatus?", "The result of the constraint"]
+    }
+  },
+  "ValidationConstraintsEvaluationReport": {
+    "doc": "The policy and its constraints",
+    "fields": {
+      "signatureValidationPolicy": ["SignatureValidationPolicy?", "The validation policy: \"policyName\" (String) - \"UkraineDefault\", \"EtsiStrict\" or \"custom\"; \"basedOn\" (String) - for \"custom\""],
+      "validationConstraints": ["ValidationConstraint[]?", "The result of every constraint"]
+    }
+  },
+  "PastValidationItem": {
+    "doc": "The past validation of a signature or a time-stamp (ETSI EN 319 102-1, 5.6.2.4)",
+    "fields": {
+      "id": ["string?", "Identifier of the time-stamp; absent for the signature"],
+      "status": ["string", "\"PASSED\" or \"NO_POE\""],
+      "reason": ["string?", "Why it did not pass"],
+      "controlTimeReason": ["string?", "Why the control time is not the current time"],
+      "controlTime": ["time?", "Control time"],
+      "poe": ["ProofOfExistence?", "Proof of existence of the object"]
+    }
+  },
+  "PastValidation": {
+    "doc": "Past validation (ETSI EN 319 102-1, 5.6)",
+    "fields": {
+      "signature": ["PastValidationItem", "The signature"],
+      "timeStamps": ["PastValidationItem[]?", "Time-stamps"]
+    }
+  },
+  "SignatureValidationReport": {
+    "doc": "Report on one signature (ETSI TS 119 102-2)",
+    "fields": {
+      "signerInfoIndex": ["int", "Index of the signer (the first one is 0)"],
+      "reportError": ["string?", "The report on this signature is not complete: the error"],
+      "signatureIdentifier": ["SignatureIdentifier?", "Identification of the signature"],
+      "signatureValidationStatus": ["ValidationStatus", "Indication for the signature"],
+      "signatureValidationProcess": ["SignatureValidationProcess?", "Validation process"],
+      "validationTimeInfo": ["ValidationTimeInfo?", "The validation time and the best signature time"],
+      "pastValidation": ["PastValidation?", "Past validation, if it was needed"],
+      "signersDocument": ["SignersDocument?", "Hash of the signed document"],
+      "signerInformation": ["SignerInformation?", "The signer"],
+      "signatureQuality": ["SignatureQuality?", "Quality of the signature"],
+      "validationConstraintsEvaluationReport": ["ValidationConstraintsEvaluationReport?", "The validation policy and the result of every constraint"],
+      "signatureFormat": ["SignatureFormat", "Signature format"],
+      "signAlgo": ["SignAlgo", "Signature algorithm identifier"],
+      "signingTime": ["time?", "Local signing time"],
+      "timeStamps": ["string[]?", "Time-stamps of the signature: identifiers in signatureValidationObjects"],
+      "certificates": ["CertChainInfo[]?", "The certificates used, with the data on their status"],
+      "expectedCerts": ["ExpectedCertInfo[]?", "The certificates missing for the validation"],
+      "expectedCrls": ["ExpectedCrlInfo[]?", "The CRLs missing for the validation"],
+      "references": ["XadesReference[]?", "XAdES: what is signed"],
+      "warnings": ["string[]?", "Warnings about the verification result, the same as of the other validation types"],
+      "signedAttributes": ["AttributeInfo[]?", "Signed attributes"],
+      "unsignedAttributes": ["AttributeInfo[]?", "Unsigned attributes"]
+    }
+  },
+  "ValidationObject": {
+    "doc": "An object used in the validation: a certificate or a time-stamp (with the report of its own validation)",
+    "fields": {
+      "id": ["string", "Identifier of the object in the report: for a certificate - its identifier in the cache (Base64), for a time-stamp - \"TS-&lt;signer index&gt;-&lt;type&gt;[-&lt;number&gt;]\""],
+      "objectType": ["string", "\"certificate\" or \"timestamp\""],
+      "CN": ["string?", "Name of the certificate owner (commonName)"],
+      "validity": ["Validity?", "Certificate validity period"],
+      "selfSigned": ["bool?", "The certificate is self-signed"],
+      "trusted": ["bool?", "The certificate is trusted"],
+      "issuerCertId": ["string?", "Identifier of the issuer certificate"],
+      "revocationNotChecked": ["string?", "Why the status of the signer of revocation data was not looked for: \"ocspNoCheck\", \"noRevocationAvailable\" or \"trustedList\"; null - it was"],
+      "timeStampType": ["string?", "\"CONTENT\", \"SIGNATURE\", \"ARCHIVE\" or \"ARCHIVE-V2\""],
+      "timeStampQualification": ["string?", "For a time-stamp whose service a trusted list names by the certificate of the service or of a CA of its chain: \"QTSA\" or \"TSA\""],
+      "poeProvisioning": ["ProofOfExistence?", "For a time-stamp: \"poeTime\" (Time) - the time of the time-stamp"],
+      "validationReport": ["ValidationObjectReport?", "A time-stamp: its indication"],
+      "genTime": ["time?", "Timestamp value"],
+      "policyId": ["string?", "TSP policy identifier"],
+      "hashAlgo": ["HashAlgo?", "Hash algorithm identifier"],
+      "hashedMessage": ["bytes?", "The hash of the data that is time-stamped"],
+      "statusDigest": ["VerifyStatus?", "Timestamp value status: \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "statusSignature": ["VerifyStatus?", "Timestamp signature verification status: \"UNDEFINED\", \"NOT PRESENT\", \"INDETERMINATE\", \"FAILED\", \"INVALID\", \"VALID\""],
+      "statusCertificate": ["VerifyStatus?", "Status of the TSA certificate at the time of the time-stamp: \"VALID\" - the time-stamp is used, \"INVALID\", \"INDETERMINATE\" - it is not used. Absent for the validation type STRUCT and for a time-stamp that is not valid itself"],
+      "signerCertId": ["string?", "Identifier of the timestamp signer's certificate"]
+    }
+  },
+  "ValidationObjectReport": {
+    "doc": "Report on a validation object",
+    "fields": {
+      "signatureValidationStatus": ["ValidationStatus?", "Indication for the object"]
+    }
+  },
+  "VersionInfo": {
+    "doc": "Version of the library",
+    "fields": {
+      "name": ["string", "Library name"],
+      "version": ["string", "Library version number"],
+      "uapkicVersion": ["string", "The version of the cryptographic part of the library"],
+      "uapkifVersion": ["string", "Version number of the uapkif part"]
+    }
+  },
+  "Validity": {
+    "doc": "Validity period of a certificate",
+    "fields": {
+      "notBefore": ["time", "Date from which the certificate becomes valid"],
+      "notAfter": ["time", "Date from which the certificate ceases to be valid"]
+    }
+  },
+  "SubjectPublicKeyInfo": {
+    "doc": "Public key",
+    "fields": {
+      "bytes": ["bytes", "DER-encoded subjectPublicKeyInfo field"],
+      "algorithm": ["string", "Public key algorithm identifier"],
+      "parameters": ["bytes?", "Public key algorithm parameters"],
+      "publicKey": ["bytes", "Public key value"]
+    }
+  },
+  "SignatureInfo": {
+    "doc": "A signature with its algorithm",
+    "fields": {
+      "algorithm": ["string", "Signature algorithm identifier"],
+      "parameters": ["bytes?", "Signature algorithm parameters"],
+      "signature": ["bytes", "Signature value"]
+    }
+  },
+  "AugmentResult": {
+    "doc": "The result of AUGMENT_CMS and AUGMENT_XADES: the augmented signature (null if not augmented) and the result of the validation of the augmented signatures (for the formats B-LT and B-LTA)",
+    "fields": {
+      "bytes": ["bytes?", "The augmented signature"],
+      "signatureInfos": ["SignatureData[]?", "Validation of the augmented signatures"],
+      "signatureTimeStamp": ["time?", "Signature timestamp value"],
+      "archiveTimeStamp": ["time?", "Archive timestamp value"],
+      "warnings": ["string[]?", "Remarks, e.g. the CRL of an OCSP responder not embedded (size limit)"],
+      "errorCode": ["int?", "0, or the error when the signature is not augmented and signatureInfos tell why"]
+    }
+  },
+  "OcspParams": {
+    "doc": "OCSP parameters",
+    "fields": {
+      "nonceLen": ["int?", "Length of the nonce: 0 (no nonce) or 8..64"],
+      "cacheTime": ["int?", "Seconds a response without nextUpdate is taken from the cache (default 1800)"],
+      "maxFreshness": ["int?", "Maximum freshness (seconds) of a response without nextUpdate for VERIFY (default 7200)"],
+      "responderCrlEmbedMaxSize": ["int?", "The largest CRL (bytes) of an OCSP responder embedded into CAdES-B-LT/B-LTA (default 10240)"]
+    }
+  },
+  "TspParams": {
+    "doc": "TSP parameters",
+    "fields": {
+      "url": ["string[]?", "Addresses of the time-stamping services"],
+      "certReq": ["bool?", "Ask for the certificate of the service in the time-stamp; false by default"],
+      "forced": ["bool?", "Use these addresses, not the address from the certificate of the signer"],
+      "nonceLen": ["int?", "Length of the nonce: 0 (no nonce) or 4..32"],
+      "policyId": ["string?", "Policy of the time-stamping service (OID)"]
+    }
+  },
+  "ProxyParams": {
+    "doc": "Proxy server",
+    "fields": {
+      "url": ["string?", "URL of the PROXY service. If the value is absent or is an empty string, the PROXY service is not used"],
+      "credentials": ["string?", "Authentication parameters for the PROXY service"]
+    }
+  },
+  "CertCacheParams": {
+    "doc": "Certificate cache",
+    "fields": {
+      "path": ["string?", "Directory of the cache; without it the cache is only in memory"],
+      "trustedCerts": ["bytes[]?", "Trusted certificates"]
+    }
+  },
+  "CrlCacheParams": {
+    "doc": "CRL cache",
+    "fields": {
+      "path": ["string?", "Directory of the cache; without it the cache is only in memory"],
+      "useDeltaCrl": ["bool?", "Use delta CRLs; true by default"]
+    }
+  },
+  "TrustListCacheParams": {
+    "doc": "Trusted lists",
+    "fields": {
+      "path": ["string?", "Directory of the accepted trusted lists"],
+      "trustListSignerCerts": ["bytes[]?", "Certificates that sign trusted lists: a list is accepted only if it is signed by one of them"],
+      "trustListUrls": ["string[]?", "Addresses (http:// or https://) the library itself downloads trusted lists from and keeps them up to date; they need trustListSignerCerts"]
+    }
+  },
+  "PfxParams": {
+    "doc": "How a new PKCS #12 file is encrypted: all the fields or none",
+    "fields": {
+      "bagCipher": ["CipherAlgo", "Encryption of the keys; AES256_CBC by default"],
+      "bagKdf": ["string", "Function of PBKDF2 (OID); HMAC-SHA-512 by default"],
+      "macAlgo": ["HashAlgo", "Hash of the MAC; SHA512 by default"],
+      "iterations": ["int", "Number of iterations; 10000 by default"]
+    }
+  },
+  "Pkcs11Module": {
+    "doc": "A PKCS #11 library",
+    "fields": {
+      "name": ["string", "File name of the library or the full path"],
+      "ekuDevice": ["bool?", "Certificate requests have the key purpose of a key in a device"],
+      "pka": ["bool?", "Certificate requests have the attestation of the key"]
+    }
+  },
+  "CmProviderConfig": {
+    "doc": "Parameters of a storage provider",
+    "fields": {
+      "createPfx": ["PfxParams?", "PKCS12: how new files are encrypted"],
+      "modules": ["Pkcs11Module[]?", "PKCS11: the libraries"],
+      "subjectKeyId": ["bool?", "PKCS11: add the extension subjectKeyIdentifier to the certificate requests of a token"]
+    }
+  },
+  "CmProviderParams": {
+    "doc": "A storage provider",
+    "fields": {
+      "lib": ["string", "\"cm-pkcs12\" (files) or \"cm-pkcs11\" (devices), both built in, or the name of a library of a provider"],
+      "config": ["CmProviderConfig?", "Parameters of the provider"]
+    }
+  },
+  "CmProvidersParams": {
+    "doc": "Storage providers",
+    "fields": {
+      "dir": ["string?", "Directory of the libraries of providers that are not built in"],
+      "allowedProviders": ["CmProviderParams[]?", "The providers"]
+    }
+  },
+  "OpenParams": {
+    "doc": "Additional parameters of a storage",
+    "fields": {
+      "createPfx": ["PfxParams?", "PKCS12, mode CREATE: how the file is encrypted"],
+      "bytes": ["bytes?", "PKCS12: content of the file for the storage \"file://memory\" (mode RO)"],
+      "deviceType": ["string?", "Type of the device; depends on the provider"]
+    }
+  },
+  "KeyFlags": {
+    "doc": "Purpose of a key",
+    "fields": {
+      "keyAgreement": ["bool?", "The key is for key agreement and decryption; false by default"]
+    }
+  },
+  "CsrPublicKey": {
+    "doc": "Public key: bytes or algorithm, parameters and publicKey",
+    "fields": {
+      "bytes": ["bytes?", "SubjectPublicKeyInfo (DER)"],
+      "algorithm": ["string?", "Algorithm (OID)"],
+      "parameters": ["bytes?", "Parameters (DER)"],
+      "publicKey": ["bytes?", "The key"]
+    }
+  },
+  "TwoPassTbs": {
+    "doc": "What a key signs",
+    "fields": {
+      "bytes": ["bytes", "Data to be signed: signed attributes or CertificationRequestInfo"],
+      "digestBytes": ["bytes?", "Their hash"],
+      "contentType": ["string?", "CMS: content type (OID)"],
+      "signingTime": ["time?", "CMS: signing time"]
+    }
+  },
+  "XadesTbs": {
+    "doc": "What a key signs in XAdES",
+    "fields": {
+      "bytes": ["bytes", "The document with the signature that has no value yet"],
+      "signatureId": ["string", "Value of the attribute Id of the signature"],
+      "signedInfo": ["bytes", "Data to be signed: canonical ds:SignedInfo"],
+      "digestBytes": ["bytes", "Their hash"],
+      "digestAlgo": ["HashAlgo", "Algorithm of this hash"],
+      "signingTime": ["time", "Signing time"],
+      "contentTimeStamp": ["time?", "Content time-stamp"]
+    }
+  },
+  "XadesData": {
+    "doc": "A document of an XAdES signature",
+    "fields": {
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "uri": ["string?", "URI of the document in the signature"],
+      "mimeType": ["string?", "MIME type"],
+      "isDigest": ["bool?", "bytes is the hash of the document; false by default"],
+      "digestAlgo": ["HashAlgo?", "Verification: hash algorithm of bytes with isDigest; by default it is told by the length of the hash"]
+    }
+  },
+  "SignaturePolicyParams": {
+    "doc": "Signature policy",
+    "fields": {
+      "sigPolicyId": ["string", "Identifier of the policy (OID)"],
+      "digestAlgo": ["HashAlgo?", "XAdES: hash algorithm of the policy document"],
+      "digestValue": ["bytes?", "XAdES: hash of the policy document"]
+    }
+  },
+  "SignParams": {
+    "doc": "Parameters of signing",
+    "fields": {
+      "signatureFormat": ["SignatureFormat", "Format"],
+      "signAlgo": ["SignAlgo?", "Signature algorithm; by the key by default"],
+      "digestAlgo": ["HashAlgo?", "Hash algorithm of the content; by the signature algorithm by default"],
+      "detachedData": ["bool?", "CMS, CAdES: the content is not in the signature; true by default"],
+      "includeCert": ["bool?", "CMS, CAdES: add the certificate of the signer; false by default"],
+      "includeTime": ["bool?", "CMS, CAdES: add the time of the computer; false by default"],
+      "includeContentTS": ["bool?", "Add a content time-stamp; false by default"],
+      "signaturePolicy": ["SignaturePolicyParams?", "Signature policy"],
+      "packaging": ["XadesPackaging?", "XAdES: place of the signature; ENVELOPED by default"],
+      "envelopedSignatureTransform": ["bool?", "XAdES, ENVELOPED: exclude the signature by the enveloped-signature transform, not by XPath Filter 2.0; false by default"]
+    }
+  },
+  "DataToSign": {
+    "doc": "Data to be signed",
+    "fields": {
+      "id": ["string?", "Identifier of the data, returned with the signature"],
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "type": ["string?", "CMS, CAdES: content type (OID); data by default"],
+      "isDigest": ["bool?", "bytes is the hash of the data; false by default"],
+      "signedAttributes": ["AttributeInfo[]?", "CMS, CAdES: signed attributes"],
+      "unsignedAttributes": ["AttributeInfo[]?", "CMS, CAdES: unsigned attributes"],
+      "uri": ["string?", "XAdES: URI of the data in the signature"],
+      "mimeType": ["string?", "XAdES: MIME type of the data"],
+      "references": ["XadesData[]?", "XAdES: several documents under one signature, in place of the data above"]
+    }
+  },
+  "SignOptions": {
+    "doc": "Options of signing",
+    "fields": {
+      "ignoreCertStatus": ["bool?", "Do not check the certificate of the signer; false by default"],
+      "checkTrustedRoot": ["bool?", "The chain of the signer has to end with a trusted certificate; false by default"],
+      "revocationFreshness": ["int?", "Freshness of the data on the status of the certificates for the time of the signature time-stamp obtained in the call, seconds, 0-86400 (SIGN and the second pass of BUILD_CMS_2PASS and BUILD_XADES_2PASS); not checked by default"]
+    }
+  },
+  "ModifyCmsAdd": {
+    "doc": "What is added",
+    "fields": {
+      "bytes": ["bytes?", "CMS signature or SignerInfo"],
+      "isSignerInfo": ["bool?", "Bytes is SignerInfo"],
+      "signIndex": ["int?", "Place of the signature"],
+      "content": ["bytes?", "Content"],
+      "certificates": ["bytes[]?", "Certificates"],
+      "crls": ["bytes[]?", "CRLs"]
+    }
+  },
+  "ModifyCmsRemove": {
+    "doc": "What is removed",
+    "fields": {
+      "content": ["bool?", "Content"],
+      "signIndex": ["int?", "Signature with this index"],
+      "certificates": ["bool?", "All certificates"],
+      "crls": ["bool?", "All CRLs"]
+    }
+  },
+  "ModifyCmsOptions": {
+    "doc": "What is returned",
+    "fields": {
+      "returnContent": ["bool?", "Content"],
+      "returnCerts": ["bool?", "Certificates"],
+      "returnCrls": ["bool?", "CRLs"],
+      "returnEncodedSignerInfo": ["bool?", "SignerInfo of each signature"]
+    }
+  },
+  "SignedData": {
+    "doc": "A signature and, if it is detached, the data",
+    "fields": {
+      "bytes": ["bytes", "The signature: CMS, an XML document or a RAW signature"],
+      "content": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "isDigest": ["bool?", "content is the hash of the data; false by default"],
+      "digestAlgo": ["HashAlgo?", "Hash algorithm of the content with isDigest; by default it is told by the length of the hash"],
+      "references": ["XadesData[]?", "XAdES: the documents"]
+    }
+  },
+  "RawSignParams": {
+    "doc": "A RAW signature",
+    "fields": {
+      "signatureFormat": ["SignatureFormat?", "RAW"],
+      "signAlgo": ["SignAlgo", "Signature algorithm"],
+      "digestAlgo": ["HashAlgo?", "RSASSA-PSS: hash algorithm"]
+    }
+  },
+  "SignerPublicKey": {
+    "doc": "Public key of the signer: one of the fields",
+    "fields": {
+      "certificate": ["bytes?", "Certificate"],
+      "certId": ["string?", "Certificate in the cache"],
+      "spki": ["bytes?", "SubjectPublicKeyInfo (DER)"]
+    }
+  },
+  "VerifyOptions": {
+    "doc": "Options of the validation",
+    "fields": {
+      "validationType": ["ValidationType?", "STRUCT by default"],
+      "validationPolicy": ["ValidationPolicy?", "FULL-ETSI: the policy"],
+      "verifySignerInfoIndex": ["int?", "Validate only the signature with this index; all by default"],
+      "proofOfExistenceTime": ["time?", "FULL-ETSI: the application attests that the signature with all its objects existed at this time"],
+      "onlyCrl": ["bool?", "Use only CRLs"],
+      "checkCriticalExtensions": ["bool?", "A certificate with an unknown critical extension is unusable; false by default"],
+      "caRemovesExpiredCerts": ["bool?", "The CAs remove expired certificates from the revocation data; false by default"]
+    }
+  },
+  "ValidationPolicy": {
+    "doc": "Validation policy of FULL-ETSI: a policy of the library with changes",
+    "fields": {
+      "basedOn": ["ValidationPolicyName?", "\"UkraineDefault\" (default) or \"EtsiStrict\""],
+      "revocationFreshness": ["int?", "Freshness of the data on the status of a certificate, seconds, 0-86400"],
+      "tsaExtendedKeyUsage": ["string?", "\"allowAdditional\" or \"strict\": key purposes of a time-stamping certificate besides id-kp-timeStamping"],
+      "tsaTrust": ["string?", "\"timeStampTime\" (RFC 3161, section 4) or \"proofOfExistence\" (ETSI EN 319 102-1): the time a TSA must be trusted at"],
+      "pastValidation": ["string?", "\"bestSignatureTime\" or \"proofOfExistence\": the past validation of ETSI EN 319 102-1, 5.6"],
+      "certificatePathModel": ["string?", "\"shell\" or \"chain\": the model of the certification path in the past validation"],
+      "timeStampDelay": ["int?", "Time-stamp delay, minutes: the claimed signing time plus the delay must be after the time of the signature time-stamp; 0 - not specified"],
+      "cryptographicConstraints": ["string?", "\"off\", \"warning\" or \"fail\": the constraints on cryptographic algorithms"],
+      "cryptographicAlgorithms": ["CryptoAlgorithm[]?", "Changes to the constraints of the library"],
+      "signerKeyUsage": ["string?", "\"digitalSignatureOrNonRepudiation\" or \"nonRepudiation\""],
+      "caRemovesExpiredCerts": ["bool?", "The CAs remove the expired certificates from the revocation data"],
+      "checkCriticalExtensions": ["bool?", "A certificate with an unknown critical extension is unusable; false - a remark"]
+    }
+  },
+  "CryptoAlgorithm": {
+    "doc": "A cryptographic constraint",
+    "fields": {
+      "algorithm": ["string", "Name of a hash or key algorithm, e.g. \"SHA1\", \"RSA\""],
+      "keySizeBelow": ["int?", "The constraint is for shorter keys (bits); absent for a key algorithm - for all its keys"],
+      "reliableUntil": ["string", "Date YYYY-MM-DD; an empty string - no limit"]
+    }
+  },
+  "AugmentOptions": {
+    "doc": "Options of the augmentation",
+    "fields": {
+      "revocationFreshness": ["int?", "Freshness of the revocation data, seconds, 0-86400; 7200 by default"],
+      "onlyCrl": ["bool?", "Use only CRLs"],
+      "checkCriticalExtensions": ["bool?", "As in VERIFY"],
+      "caRemovesExpiredCerts": ["bool?", "As in VERIFY"]
+    }
+  },
+  "ContentToEncrypt": {
+    "doc": "Data to be encrypted",
+    "fields": {
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "type": ["string?", "Content type (OID); data by default"],
+      "encryptionAlgo": ["CipherAlgo?", "Encryption algorithm; by the key of the first recipient by default"],
+      "encryptionAlgoParams": ["bytes?", "Its parameters (DER); random by default"],
+      "dataEncryptionKey": ["bytes?", "Encryption key; random by default"]
+    }
+  },
+  "EncryptRecipient": {
+    "doc": "A recipient",
+    "fields": {
+      "certId": ["string", "Certificate of the recipient in the cache"],
+      "kdfAlgo": ["string?", "Key derivation function (OID)"],
+      "keyWrapAlgo": ["string?", "Key wrap algorithm (OID)"],
+      "keyEncryptionAlgo": ["string?", "RSA: \"1.2.840.113549.1.1.7\" (OAEP, by default) or \"1.2.840.113549.1.1.1\" (PKCS #1 v1.5)"],
+      "digestAlgo": ["HashAlgo?", "RSA OAEP: hash algorithm; SHA256 by default"]
+    }
+  },
+  "DataOutput": {
+    "doc": "Where the result is written: a file or memory",
+    "fields": {
+      "file": ["string?", "File; an existing one is replaced"],
+      "ptr": ["address?", "Address in the memory of the process"],
+      "size": ["int?", "Size of this memory"]
+    }
+  },
+  "DecryptOptions": {
+    "doc": "Options of the decryption",
+    "fields": {
+      "noDecrypt": ["bool?", "Only the information about the recipients"],
+      "returnEncryptedContent": ["bool?", "Return the encrypted data"],
+      "returnEncryptionKey": ["bool?", "Return the encryption key"]
+    }
+  },
+  "Asn1Item": {
+    "doc": "A value for ASN1_ENCODE: tag and value or integer",
+    "fields": {
+      "id": ["string?", "Identifier of the value, returned with the result"],
+      "tag": ["string", "Type: \"BOOLEAN\", \"INTEGER\", \"BIT_STRING\", \"OCTET_STRING\", \"NULL\", \"OID\", \"ENUMERATED\", \"UTF8_STRING\", \"PRINTABLE_STRING\", \"IA5_STRING\", \"BMP_STRING\", \"UTC_TIME\", \"GENERALIZED_TIME\", \"SEQUENCE\", \"SET\""],
+      "value": ["any?", "Value: a string, a boolean"],
+      "integer": ["int?", "Value of a small integer"]
+    }
+  },
+  "Asn1Data": {
+    "doc": "DER for ASN1_DECODE",
+    "fields": {
+      "id": ["string?", "Identifier, returned with the result"],
+      "bytes": ["bytes", "DER"]
+    }
+  },
+  "Asn1DecodedItem": {
+    "doc": "A decoded value",
+    "fields": {
+      "id": ["string?", "Identifier from the request"],
+      "tag": ["any?", "Type: a name or, for a type without a name, a number"],
+      "value": ["any?", "Value: a string, a boolean; Base64 for binary data"],
+      "integer": ["int?", "Value of a small integer"],
+      "bytes": ["bytes?", "Value of a binary type"],
+      "error": ["bool?", "The data are not decoded"]
+    }
+  },
+  "Asn1EncodedItem": {
+    "doc": "An encoded value",
+    "fields": {
+      "id": ["string?", "Identifier from the request"],
+      "bytes": ["bytes?", "DER"],
+      "error": ["bool?", "The value is not encoded"]
+    }
+  }
+},
+"methods": {
+  "VERSION": {
+    "name": "version",
+    "doc": "Version of the library",
+    "scope": "memory",
+    "parameters": {},
+    "result": "VersionInfo"
+  },
+  "SELF_TEST": {
+    "name": "selfTest",
+    "doc": "Self-tests of the cryptographic algorithms",
+    "scope": "memory",
+    "parameters": {
+      "run": ["bool?", "false - only return the state; true by default"]
+    },
+    "result": "SelfTestResult"
+  },
+  "INIT": {
+    "name": "init",
+    "doc": "Initializes the library: caches, services and storage providers. Without parameters - a cache in memory and no storage providers",
+    "scope": "memory",
+    "parameters": {
+      "configFile": ["string?", "File with all the other parameters"],
+      "cmProviders": ["CmProvidersParams?", "Storage providers"],
+      "certCache": ["CertCacheParams?", "Certificate cache"],
+      "crlCache": ["CrlCacheParams?", "CRL cache"],
+      "trustListCache": ["TrustListCacheParams?", "Trusted lists"],
+      "ocsp": ["OcspParams?", "OCSP parameters"],
+      "tsp": ["TspParams?", "TSP parameters"],
+      "proxy": ["ProxyParams?", "Proxy server"],
+      "offline": ["bool?", "Do not use the network; false by default"],
+      "validationByCrl": ["bool?", "VERIFY and AUGMENT_CMS use CRLs only; false by default"],
+      "skipSelfTest": ["bool?", "Do not run the self-tests: an algorithm is tested before its first use; false by default"],
+      "timeStampOrderTolerance": ["int?", "Accuracy (seconds) of a time-stamp that does not give it; 0 by default"],
+      "trustListOcspResponders": ["bool?", "Accept an OCSP responder that a trusted list has for the CA"],
+      "validationPolicy": ["ValidationPolicy?", "FULL-ETSI: the policy of the validations that do not set one"]
+    },
+    "result": "InitResponse"
+  },
+  "DEINIT": {
+    "name": "deinit",
+    "doc": "Frees everything INIT has made",
+    "scope": "memory",
+    "parameters": {}
+  },
+  "PROVIDERS": {
+    "name": "listProviders",
+    "doc": "Storage providers",
+    "parameters": {},
+    "result": "providers: CmProvider[]"
+  },
+  "STORAGES": {
+    "name": "listStorages",
+    "doc": "Storages of a provider",
+    "parameters": {
+      "provider": ["string", "Identifier of the provider, e.g. \"PKCS11\""]
+    },
+    "result": "storages: KeyStorage[]"
+  },
+  "STORAGE_INFO": {
+    "name": "storageInfo",
+    "doc": "Information about a storage",
+    "parameters": {
+      "provider": ["string", "Identifier of the provider"],
+      "storage": ["string", "Identifier of the storage"]
+    },
+    "result": "KeyStorage"
+  },
+  "OPEN": {
+    "name": "openStorage",
+    "doc": "Opens a key storage",
+    "parameters": {
+      "provider": ["string", "\"PKCS12\" (files) or \"PKCS11\" (devices)"],
+      "storage": ["string", "File name, \"file://memory\" or serial number of the device"],
+      "password": ["string?", "Password"],
+      "mode": ["StorageMode?", "RW by default"],
+      "username": ["string?", "User; depends on the provider"],
+      "openParams": ["OpenParams?", "Additional parameters"]
+    },
+    "result": "KeyStorageInfo"
+  },
+  "CLOSE": {
+    "name": "closeStorage",
+    "doc": "Closes the storage",
+    "parameters": {}
+  },
+  "KEYS": {
+    "name": "listKeys",
+    "doc": "Keys of the storage",
+    "parameters": {
+      "returnPublicKey": ["bool?", "Return the public keys; false by default"]
+    },
+    "result": "keys: Key[]"
+  },
+  "SELECT_KEY": {
+    "name": "selectKey",
+    "doc": "Selects the key for the next operations: by its identifier or by its certificate",
+    "parameters": {
+      "id": ["hex?", "Key identifier"],
+      "certId": ["string?", "Certificate in the cache"]
+    },
+    "result": "Key"
+  },
+  "KEY_STATE": {
+    "name": "keyState",
+    "doc": "State of the selected key",
+    "parameters": {},
+    "result": "KeyState"
+  },
+  "CREATE_KEY": {
+    "name": "createKey",
+    "doc": "Creates a key and selects it",
+    "parameters": {
+      "mechanismId": ["KeyAlgo", "Key algorithm"],
+      "parameterId": ["KeyParameter?", "Curve or length of an RSA key"],
+      "label": ["string?", "Label"],
+      "application": ["string?", "Label of the application"],
+      "pivSlot": ["string?", "PIV slot: \"9A\", \"9C\", \"9D\" or \"9E\""],
+      "flags": ["KeyFlags?", "Purpose of the key"]
+    },
+    "result": "id: hex"
+  },
+  "EXPORT_KEY": {
+    "name": "exportKey",
+    "doc": "Selected key as PKCS #8; with a password it is encrypted",
+    "parameters": {
+      "password": ["string?", "Password"],
+      "cipher": ["CipherAlgo?", "Encryption algorithm"],
+      "kdf": ["string?", "Function of PBKDF2 (OID)"],
+      "iterations": ["int?", "Number of iterations; 10000 by default, at least 1000"]
+    },
+    "result": "ExportedKey"
+  },
+  "IMPORT_KEY": {
+    "name": "importKey",
+    "doc": "Writes a key (PKCS #8) to the storage and selects it",
+    "parameters": {
+      "bytes": ["bytes", "PrivateKeyInfo or EncryptedPrivateKeyInfo"],
+      "password": ["string?", "Password of an encrypted key"],
+      "label": ["string?", "Label"],
+      "flags": ["KeyFlags?", "Purpose of the key"]
+    },
+    "result": "id: hex"
+  },
+  "DELETE_KEY": {
+    "name": "deleteKey",
+    "doc": "Deletes a key",
+    "parameters": {
+      "id": ["hex", "Key identifier"]
+    }
+  },
+  "GET_CSR": {
+    "name": "getCsr",
+    "doc": "Certificate request signed by the selected key",
+    "parameters": {
+      "signAlgo": ["SignAlgo?", "Signature algorithm; by the key by default"],
+      "signAlgoParams": ["bytes?", "Its parameters (DER)"],
+      "subject": ["bytes?", "Subject (DER of Name)"],
+      "attributes": ["bytes?", "Requested extensions (DER of Extensions)"],
+      "ignoreProviderGetCsr": ["bool?", "Do not use the function of the storage provider"]
+    },
+    "result": "bytes: bytes"
+  },
+  "BUILD_CSR_2PASS.step1": {
+    "name": "buildCsrStep1",
+    "doc": "Certificate request for a key outside the library, first pass: what the key signs",
+    "parameters": {
+      "subject": ["bytes?", "Subject (DER of Name)"],
+      "subjectPublicKeyInfo": ["CsrPublicKey", "Public key"],
+      "extensionRequest": ["ExtensionRequest?", "Requested extensions"],
+      "digestAlgo": ["HashAlgo?", "Hash algorithm of digestBytes of the result"]
+    },
+    "result": "TwoPassTbs"
+  },
+  "BUILD_CSR_2PASS.step2": {
+    "name": "buildCsrStep2",
+    "doc": "Certificate request for a key outside the library, second pass: the result with the signature",
+    "parameters": {
+      "bytes": ["bytes", "What was signed: bytes of the first pass"],
+      "signAlgo": ["SignAlgo", "Signature algorithm"],
+      "signAlgoParams": ["bytes?", "Its parameters (DER)"],
+      "signBytes": ["bytes", "Signature"]
+    },
+    "result": "bytes: bytes"
+  },
+  "VERIFY_CSR": {
+    "name": "verifyCsr",
+    "doc": "Verifies a certificate request",
+    "parameters": {
+      "bytes": ["bytes", "Certificate request"]
+    },
+    "result": "VerifyCsrInfo"
+  },
+  "CHANGE_PASSWORD": {
+    "name": "changePassword",
+    "doc": "Changes the password of the storage",
+    "parameters": {
+      "newPassword": ["string", "New password"]
+    }
+  },
+  "INIT_KEY_USAGE": {
+    "name": "initKeyUsage",
+    "doc": "Prepares the selected key for use; most storages do not need it",
+    "parameters": "any"
+  },
+  "SIGN": {
+    "name": "sign",
+    "doc": "Signs with the selected key",
+    "parameters": {
+      "signParams": ["SignParams", "Parameters of the signatures"],
+      "dataTbs": ["DataToSign[]", "Data: a signature is made for each element"],
+      "options": ["SignOptions?", "Options"]
+    },
+    "result": "SignResult"
+  },
+  "BUILD_CMS_2PASS.step1": {
+    "name": "buildCmsStep1",
+    "doc": "CMS or CAdES signature by a key outside the library, first pass: what the key signs",
+    "parameters": {
+      "digestAlgo": ["HashAlgo?", "Hash algorithm"],
+      "digestAlgoParams": ["bytes?", "Its parameters (DER)"],
+      "contentType": ["string?", "Content type (OID); data by default"],
+      "messageDigest": ["bytes", "Hash of the content"],
+      "includeTime": ["bool?", "Add the time of the computer; false by default"],
+      "signingTime": ["time?", "Add this signing time"],
+      "certId": ["string?", "Certificate of the signer in the cache"],
+      "includeSigningCert": ["bool?", "Add signing-certificate-v2, mandatory for CAdES; false by default"],
+      "includeContentTS": ["bool?", "Add a content time-stamp; false by default"],
+      "signedAttributes": ["AttributeInfo[]?", "Other signed attributes"]
+    },
+    "result": "TwoPassTbs"
+  },
+  "BUILD_CMS_2PASS.step2": {
+    "name": "buildCmsStep2",
+    "doc": "CMS or CAdES signature by a key outside the library, second pass: the result with the signature",
+    "parameters": {
+      "bytes": ["bytes", "Signed attributes: bytes of the first pass"],
+      "signatureFormat": ["SignatureFormat", "Format of the result"],
+      "signAlgo": ["SignAlgo", "Signature algorithm"],
+      "signAlgoParams": ["bytes?", "Its parameters (DER)"],
+      "signBytes": ["bytes", "Signature"],
+      "digestAlgo": ["HashAlgo", "Hash algorithm"],
+      "digestAlgoParams": ["bytes?", "Its parameters (DER)"],
+      "certId": ["string?", "Certificate of the signer in the cache; mandatory for CAdES"],
+      "keyId": ["hex?", "CMS: key identifier"],
+      "contentBytes": ["bytes?", "Content, if it goes into the signature"],
+      "includeCert": ["bool?", "Add the certificate of the signer; false by default"],
+      "unsignedAttributes": ["AttributeInfo[]?", "Unsigned attributes"],
+      "options": ["SignOptions?", "Options"]
+    },
+    "result": "bytes: bytes"
+  },
+  "BUILD_XADES_2PASS.step1": {
+    "name": "buildXadesStep1",
+    "doc": "XAdES signature by a key outside the library, first pass: what the key signs",
+    "parameters": {
+      "certId": ["string", "Certificate of the signer in the cache"],
+      "signAlgo": ["SignAlgo", "Signature algorithm"],
+      "packaging": ["XadesPackaging?", "Place of the signature; ENVELOPED by default"],
+      "digestAlgo": ["HashAlgo?", "Hash algorithm of the references"],
+      "signingTime": ["time?", "Signing time; the time of the computer by default"],
+      "envelopedSignatureTransform": ["bool?", "ENVELOPED: exclude the signature by the enveloped-signature transform, not by XPath Filter 2.0; false by default"],
+      "includeContentTS": ["bool?", "Add a content time-stamp; false by default"],
+      "signaturePolicy": ["SignaturePolicyParams?", "Signature policy"],
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "uri": ["string?", "URI of the data in the signature"],
+      "mimeType": ["string?", "MIME type of the data"],
+      "isDigest": ["bool?", "bytes is the hash of the data; false by default"],
+      "references": ["XadesData[]?", "Several documents under one signature, in place of the data above"]
+    },
+    "result": "XadesTbs"
+  },
+  "BUILD_XADES_2PASS.step2": {
+    "name": "buildXadesStep2",
+    "doc": "XAdES signature by a key outside the library, second pass: the result with the signature",
+    "parameters": {
+      "signatureFormat": ["SignatureFormat?", "Format of the result; XAdES-B-B by default"],
+      "bytes": ["bytes", "Document of the first pass"],
+      "signatureId": ["string", "signatureId of the first pass"],
+      "signBytes": ["bytes", "Signature"],
+      "content": ["bytes?", "DETACHED: the data"],
+      "file": ["string?", "DETACHED: the data, a file"],
+      "references": ["XadesData[]?", "DETACHED: the documents"],
+      "options": ["SignOptions?", "Options"]
+    },
+    "result": "SignedDocument"
+  },
+  "AUGMENT_CMS": {
+    "name": "augmentCms",
+    "doc": "Adds time-stamps and validation data to a CAdES signature",
+    "parameters": {
+      "signature": ["SignedData", "The signature"],
+      "signatureFormat": ["SignatureFormat", "CAdES-T, CAdES-B-LT, CAdES-B-LTA or CAdES-A"],
+      "signerInfoIndex": ["int?", "Augment only the signature with this index; all by default"],
+      "options": ["AugmentOptions?", "Options"]
+    },
+    "result": "AugmentResult"
+  },
+  "AUGMENT_XADES": {
+    "name": "augmentXades",
+    "doc": "Adds time-stamps and validation data to an XAdES signature",
+    "parameters": {
+      "signature": ["SignedData", "The document with the signature"],
+      "signatureFormat": ["SignatureFormat", "XAdES-B-T, XAdES-B-LT or XAdES-B-LTA"],
+      "signerInfoIndex": ["int?", "Augment only the signature with this index; all by default"],
+      "options": ["AugmentOptions?", "Options"]
+    },
+    "result": "AugmentResult"
+  },
+  "MODIFY_CMS": {
+    "name": "modifyCms",
+    "doc": "Adds to and removes from CMS signed data",
+    "parameters": {
+      "bytes": ["bytes", "CMS signed data"],
+      "add": ["ModifyCmsAdd?", "What to add"],
+      "options": ["ModifyCmsOptions?", "What to return"],
+      "remove": ["ModifyCmsRemove?", "What to remove"]
+    },
+    "result": "ModifyCmsResult"
+  },
+  "VERIFY": {
+    "name": "verify",
+    "doc": "Validates a signature: CMS, CAdES, XAdES or, with signParams and signerPubkey, RAW",
+    "parameters": {
+      "signature": ["SignedData", "The signature"],
+      "options": ["VerifyOptions?", "Options"],
+      "signParams": ["RawSignParams?", "A RAW signature: its algorithm"],
+      "signerPubkey": ["SignerPublicKey?", "A RAW signature: public key of the signer"],
+      "returnContent": ["bool?", "Return the content of the signature; true by default"]
+    },
+    "result": "ValidationResult"
+  },
+  "ENCRYPT": {
+    "name": "encrypt",
+    "doc": "Encrypts data for the recipients (CMS EnvelopedData)",
+    "parameters": {
+      "content": ["ContentToEncrypt", "Data"],
+      "recipientInfos": ["EncryptRecipient[]", "Recipients"],
+      "originatorCertIds": ["string[]?", "Certificates of the sender in the cache"],
+      "unprotectedAttrs": ["AttributeInfo[]?", "Unprotected attributes"],
+      "output": ["DataOutput?", "Where to write the result; in bytes of the result by default"]
+    },
+    "result": "EncryptResult"
+  },
+  "DECRYPT": {
+    "name": "decrypt",
+    "doc": "Decrypts data with the selected key",
+    "parameters": {
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"],
+      "output": ["DataOutput?", "Where to write the data; in content of the result by default"],
+      "options": ["DecryptOptions?", "Options"]
+    },
+    "result": "DecryptedData"
+  },
+  "ADD_CERT": {
+    "name": "addCert",
+    "doc": "Adds certificates to the cache or to the storage",
+    "scope": "memory",
+    "parameters": {
+      "certificates": ["bytes[]?", "Certificates"],
+      "bundle": ["bytes?", "A bundle of certificates (CMS)"],
+      "permanent": ["bool?", "Write to the directory of the cache; false by default"],
+      "storage": ["bool?", "Add to the opened storage; false by default"]
+    },
+    "result": "added: AddedCert[]"
+  },
+  "SEARCH_CERTS": {
+    "name": "searchCerts",
+    "doc": "Finds the certificates of a key on the CMP servers of CAs and adds them to the cache. All the servers are asked at once; if none of them answers, the error is CONNECTION_ERROR",
+    "scope": "memory",
+    "parameters": {
+      "urls": ["string[]", "Addresses of the CMP servers"],
+      "keyIds": ["hex[]", "Identifiers of one key, from 1 to 4 (id and keyId2 of a key)"],
+      "permanent": ["bool?", "Write to the directory of the cache; false by default"]
+    },
+    "result": "SearchCertsResult"
+  },
+  "CERT_INFO": {
+    "name": "certInfo",
+    "doc": "Decodes a certificate",
+    "scope": "memory",
+    "parameters": {
+      "bytes": ["bytes?", "Certificate"],
+      "certId": ["string?", "Certificate in the cache"]
+    },
+    "result": "Certificate"
+  },
+  "GET_CERT": {
+    "name": "getCert",
+    "doc": "Certificate from the cache",
+    "scope": "memory",
+    "parameters": {
+      "certId": ["string", "Certificate in the cache"]
+    },
+    "result": "bytes: bytes"
+  },
+  "LIST_CERTS": {
+    "name": "listCerts",
+    "doc": "Certificates of the cache or of the storage",
+    "scope": "memory",
+    "parameters": {
+      "showCertInfos": ["bool?", "Return information about each certificate; false by default"],
+      "storage": ["bool?", "Certificates of the opened storage; false by default"],
+      "subjectKeyIdentifiers": ["hex[]?", "Only certificates of these keys"],
+      "publicKeyBytes": ["bytes?", "Only certificates of this public key"],
+      "offset": ["int?", "Index of the first certificate; 0 by default"],
+      "pageSize": ["int?", "Greatest number of certificates; all by default"]
+    },
+    "result": "CertsList"
+  },
+  "REMOVE_CERT": {
+    "name": "removeCert",
+    "doc": "Removes a certificate. Without bytes and certId - all the temporary certificates",
+    "scope": "memory",
+    "parameters": {
+      "bytes": ["bytes?", "Certificate"],
+      "certId": ["string?", "Certificate in the cache"],
+      "permanent": ["bool?", "Also from the directory of the cache; false by default"],
+      "storage": ["bool?", "From the opened storage; false by default"]
+    }
+  },
+  "VERIFY_CERT": {
+    "name": "verifyCert",
+    "doc": "Validates a certificate",
+    "parameters": {
+      "bytes": ["bytes?", "Certificate"],
+      "certId": ["string?", "Certificate in the cache"],
+      "validationType": ["CertValidationType?", "Check the revocation status by CRL or by OCSP; not checked by default"],
+      "validateTime": ["time?", "Time of the validation; now by default"],
+      "checkTrustedRoot": ["bool?", "The chain has to end with a trusted certificate; false by default"]
+    },
+    "result": "CertValidation"
+  },
+  "GENERATE_CERTBUNDLE": {
+    "name": "generateCertBundle",
+    "doc": "Bundle of certificates and CRLs (CMS)",
+    "parameters": {
+      "certificates": ["bytes[]?", "Certificates"],
+      "crls": ["bytes[]?", "CRLs"]
+    },
+    "result": "bytes: bytes"
+  },
+  "CERT_STATUS_BY_OCSP": {
+    "name": "certStatusByOcsp",
+    "doc": "Asks an OCSP responder about a certificate",
+    "parameters": {
+      "url": ["string?", "Address of the responder; from the certificate of the issuer by default"],
+      "serialNumber": ["hex", "Serial number of the certificate"],
+      "hashAlgo": ["HashAlgo?", "Hash algorithm of the request"],
+      "issuerCertId": ["string?", "Certificate of the issuer in the cache"],
+      "issuerBytes": ["bytes?", "Name of the issuer (DER)"],
+      "issuerNameHash": ["hex?", "Hash of the name of the issuer"],
+      "issuerKeyHash": ["hex?", "Hash of the public key of the issuer"],
+      "nonceLen": ["int?", "Length of the nonce; no nonce by default"]
+    },
+    "result": "ValidateByOcspInfo"
+  },
+  "ADD_TRUST_LIST": {
+    "name": "addTrustList",
+    "doc": "Accepts a trusted list (ETSI TS 119 612)",
+    "scope": "memory",
+    "parameters": {
+      "bytes": ["bytes?", "The list"],
+      "text": ["string?", "The list as text"]
+    },
+    "result": "TrustListInfo"
+  },
+  "LIST_TRUST_LISTS": {
+    "name": "listTrustLists",
+    "doc": "Accepted trusted lists",
+    "scope": "memory",
+    "parameters": {},
+    "result": "trustLists: AcceptedTrustList[]"
+  },
+  "LIST_TRUST_LISTS/updates": {
+    "name": "listTrustListUpdates",
+    "doc": "The addresses of the trusted lists (INIT, trustListCache.trustListUrls) and the last request to each of them",
+    "scope": "memory",
+    "parameters": {},
+    "result": "updates: TrustListUpdateInfo[]"
+  },
+  "REMOVE_TRUST_LIST": {
+    "name": "removeTrustList",
+    "doc": "Removes an accepted trusted list: its certificates are not trusted by it any more, its file is deleted",
+    "scope": "memory",
+    "parameters": {
+      "listId": ["string", "Identifier of the list (listId of LIST_TRUST_LISTS)"]
+    }
+  },
+  "ADD_CRL": {
+    "name": "addCrl",
+    "doc": "Adds a CRL to the cache",
+    "scope": "memory",
+    "parameters": {
+      "bytes": ["bytes", "CRL"],
+      "permanent": ["bool?", "Write to the directory of the cache; false by default"]
+    },
+    "result": "AddedCrl"
+  },
+  "CRL_INFO": {
+    "name": "crlInfo",
+    "doc": "Decodes a CRL",
+    "scope": "memory",
+    "parameters": {
+      "bytes": ["bytes?", "CRL"],
+      "crlId": ["string?", "CRL in the cache"],
+      "showRevokedCerts": ["bool?", "Return the revoked certificates; true by default"]
+    },
+    "result": "CrlInfo"
+  },
+  "LIST_CRLS": {
+    "name": "listCrls",
+    "doc": "CRLs of the cache",
+    "scope": "memory",
+    "parameters": {
+      "showCrlInfos": ["bool?", "Return information about each CRL; false by default"],
+      "offset": ["int?", "Index of the first CRL; 0 by default"],
+      "pageSize": ["int?", "Greatest number of CRLs; all by default"]
+    },
+    "result": "CrlsList"
+  },
+  "REMOVE_CRL": {
+    "name": "removeCrl",
+    "doc": "Removes a CRL. Without crlId - all the temporary CRLs",
+    "scope": "memory",
+    "parameters": {
+      "crlId": ["string?", "CRL in the cache"],
+      "permanent": ["bool?", "Also from the directory of the cache; false by default"]
+    }
+  },
+  "RANDOM_BYTES": {
+    "name": "randomBytes",
+    "doc": "Random bytes",
+    "parameters": {
+      "length": ["int", "Number of bytes"]
+    },
+    "result": "bytes: bytes"
+  },
+  "DIGEST": {
+    "name": "digest",
+    "doc": "Hash of data. signAlgo in place of hashAlgo gives what a key of this algorithm signs",
+    "parameters": {
+      "hashAlgo": ["HashAlgo?", "Hash algorithm"],
+      "signAlgo": ["SignAlgo?", "Signature algorithm"],
+      "signerPubkey": ["SignerPublicKey?", "ML-DSA, DSTU 9212: public key of the signer, needed for the message representative"],
+      "bytes": ["bytes?", "The data"],
+      "file": ["string?", "The data: a file"],
+      "ptr": ["address?", "The data: an address in the memory of the process, with size"],
+      "size": ["int?", "The data: number of bytes at ptr"]
+    },
+    "result": "DigestInfo"
+  },
+  "ASN1_DECODE": {
+    "name": "asn1Decode",
+    "doc": "Decodes DER values",
+    "parameters": {
+      "items": ["Asn1Data[]", "Values"]
+    },
+    "result": "decoded: Asn1DecodedItem[]"
+  },
+  "ASN1_ENCODE": {
+    "name": "asn1Encode",
+    "doc": "Encodes values in DER",
+    "parameters": {
+      "items": ["Asn1Item[]", "Values"]
+    },
+    "result": "encoded: Asn1EncodedItem[]"
+  }
+}
+}

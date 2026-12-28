@@ -43,7 +43,7 @@ int uapki_list_crls (Context& context, JSON_Object* joParams, JSON_Object* joRes
 {
     int ret = RET_OK;
     LibraryConfig* lib_config = context.config();
-    Crl::CrlStore* crl_store = context.crlStore();
+    Crl::CrlStore* crl_store = context.sessionCrlStore();
     const bool show_crlinfos = ParsonHelper::jsonObjectGetBoolean(joParams, "showCrlInfos", false);
     Pagination pagination;
 

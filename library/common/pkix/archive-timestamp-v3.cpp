@@ -26,6 +26,7 @@
  */
 
 #include "archive-timestamp-v3.h"
+#include <algorithm>
 #include "der-helper.h"
 #include "macros-internal.h"
 #include "oid-utils.h"
@@ -86,14 +87,15 @@ static int hash_data (
         const HashAlg hashAlg,
         const uint8_t* data,
         const size_t len,
-        vector<vector<uint8_t>>& hashes
+        ValueHashes& hashes
 )
 {
     SmartBA sba_data, sba_hash;
     if (!sba_data.set(ba_alloc_from_uint8(data, len))) return RET_UAPKI_GENERAL_ERROR;
     const int ret = ::hash(hashAlg, sba_data.get(), &sba_hash);
     if (ret != RET_OK) return ret;
-    hashes.push_back(vector<uint8_t>(sba_hash.buf(), sba_hash.buf() + sba_hash.size()));
+    hashes.list.push_back(vector<uint8_t>(sba_hash.buf(), sba_hash.buf() + sba_hash.size()));
+    hashes.all.insert(hashes.list.back());
     return RET_OK;
 }
 
@@ -103,24 +105,35 @@ static int hash_all (
         const VectorBA& certs,
         const VectorBA& crls,
         const SignerInfo_t* signerInfo,
-        vector<vector<uint8_t>> hashes[3]
+        HashCache& cache,
+        const ValueHashes* hashes[3]
 )
 {
     int ret = RET_OK;
-    vector<vector<uint8_t>> attr_octets;
+    ValueHashes& hashes_certs = (*cache.certs)[hashAlg];
+    ValueHashes& hashes_crls = (*cache.crls)[hashAlg];
+    ValueHashes& hashes_attrs = cache.attrs[indexType][hashAlg];
+    if (cache.attrOctets.count(indexType) == 0) {
+        vector<vector<uint8_t>> attr_octets;
+        if (!unsigned_attr_octets(indexType, signerInfo, attr_octets)) {
+            SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+        }
+        cache.attrOctets[indexType].swap(attr_octets);
+    }
 
-    for (const auto& it : certs) {
-        DO(hash_data(hashAlg, ba_get_buf_const(it), ba_get_len(it), hashes[0]));
+    for (size_t i = hashes_certs.list.size(); i < certs.size(); i++) {
+        DO(hash_data(hashAlg, ba_get_buf_const(certs[i]), ba_get_len(certs[i]), hashes_certs));
     }
-    for (const auto& it : crls) {
-        DO(hash_data(hashAlg, ba_get_buf_const(it), ba_get_len(it), hashes[1]));
+    for (size_t i = hashes_crls.list.size(); i < crls.size(); i++) {
+        DO(hash_data(hashAlg, ba_get_buf_const(crls[i]), ba_get_len(crls[i]), hashes_crls));
     }
-    if (!unsigned_attr_octets(indexType, signerInfo, attr_octets)) {
-        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    for (size_t i = hashes_attrs.list.size(); i < cache.attrOctets[indexType].size(); i++) {
+        const vector<uint8_t>& octets = cache.attrOctets[indexType][i];
+        DO(hash_data(hashAlg, octets.data(), octets.size(), hashes_attrs));
     }
-    for (const auto& it : attr_octets) {
-        DO(hash_data(hashAlg, it.data(), it.size(), hashes[2]));
-    }
+    hashes[0] = &hashes_certs;
+    hashes[1] = &hashes_crls;
+    hashes[2] = &hashes_attrs;
 
 cleanup:
     return ret;
@@ -159,10 +172,11 @@ int buildHashIndex (
 
     int ret = RET_OK;
     SmartBA sba_aid;
-    vector<vector<uint8_t>> hashes[3];
+    HashCache cache;
+    const ValueHashes* hashes[3] = { nullptr, nullptr, nullptr };
     vector<uint8_t> body;
 
-    DO(hash_all(indexType, hash_alg, certs, crls, signerInfo, hashes));
+    DO(hash_all(indexType, hash_alg, certs, crls, signerInfo, cache, hashes));
 
     //  hashIndAlgorithm: DEFAULT sha256 in ATSHashIndex (TS 101 733), DER - absent if it is the default
     if ((indexType == IndexType::EN_319_122) || (hash_alg != HASH_ALG_SHA256)) {
@@ -170,7 +184,7 @@ int buildHashIndex (
         body.assign(sba_aid.buf(), sba_aid.buf() + sba_aid.size());
     }
     for (size_t i = 0; i < 3; i++) {
-        const vector<uint8_t> part = seq_of_octet_strings(hashes[i]);
+        const vector<uint8_t> part = seq_of_octet_strings(hashes[i]->list);
         body.insert(body.end(), part.begin(), part.end());
     }
 
@@ -183,12 +197,66 @@ cleanup:
     return ret;
 }
 
+//  The hash algorithm and the three parts of an index: of the certificates, the crls, the unsigned attributes
+static int parse_hash_index (
+        const IndexType indexType,
+        const ByteArray* baHashIndex,
+        HashAlg& hashAlg,
+        vector<vector<uint8_t>>& parts
+)
+{
+    int ret = RET_OK;
+    AlgorithmIdentifier_t* aid = nullptr;
+    UapkiNS::AlgorithmIdentifier hash_aid;
+
+    if (!Der::children(ba_get_buf_const(baHashIndex), ba_get_len(baHashIndex), parts)) {
+        SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
+    }
+    //  ATSHashIndex (TS 101 733) without hashIndAlgorithm: sha256 (DEFAULT)
+    if ((indexType == IndexType::TS_101_733) && (parts.size() == 3)) {
+        hashAlg = HASH_ALG_SHA256;
+        parts.insert(parts.begin(), vector<uint8_t>());
+    }
+    else {
+        if ((parts.size() != 4) || (parts[0][0] != 0x30)) {
+            SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
+        }
+        CHECK_NOT_NULL(aid = (AlgorithmIdentifier_t*)asn_decode_with_alloc(get_AlgorithmIdentifier_desc(), parts[0].data(), parts[0].size()));
+        DO(Util::algorithmIdentifierFromAsn1(*aid, hash_aid));
+        hashAlg = hash_from_oid(hash_aid.algorithm.c_str());
+    }
+    if (hashAlg == HASH_ALG_UNDEFINED) {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+
+cleanup:
+    asn_free(get_AlgorithmIdentifier_desc(), aid);
+    return ret;
+}
+
+//  SEQUENCE OF OCTET STRING
+static int hashes_of_index_part (
+        const vector<uint8_t>& part,
+        vector<vector<uint8_t>>& hashes
+)
+{
+    vector<vector<uint8_t>> octet_strings;
+    if (part.empty() || !Der::children(part.data(), part.size(), octet_strings)) return RET_UAPKI_INVALID_ATTRIBUTE;
+    for (const auto& it : octet_strings) {
+        size_t lh = 0, lb = 0;
+        if ((it[0] != 0x04) || !Der::read(it.data(), it.size(), lh, lb)) return RET_UAPKI_INVALID_ATTRIBUTE;
+        hashes.push_back(vector<uint8_t>(it.begin() + lh, it.end()));
+    }
+    return RET_OK;
+}
+
 int checkHashIndex (
         const IndexType indexType,
         const ByteArray* baHashIndex,
         const VectorBA& certs,
         const VectorBA& crls,
         const SignerInfo_t* signerInfo,
+        HashCache& cache,
         bool& isValid
 )
 {
@@ -196,111 +264,80 @@ int checkHashIndex (
     if (!baHashIndex || !signerInfo) return RET_UAPKI_INVALID_PARAMETER;
 
     int ret = RET_OK;
-    AlgorithmIdentifier_t* aid = nullptr;
-    UapkiNS::AlgorithmIdentifier hash_aid;
     HashAlg hash_alg = HASH_ALG_UNDEFINED;
-    vector<vector<uint8_t>> parts, actual[3];
+    vector<vector<uint8_t>> parts;
+    const ValueHashes* actual[3] = { nullptr, nullptr, nullptr };
 
-    if (!Der::children(ba_get_buf_const(baHashIndex), ba_get_len(baHashIndex), parts)) {
-        SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-    }
-    //  ATSHashIndex (TS 101 733) without hashIndAlgorithm: sha256 (DEFAULT)
-    if ((indexType == IndexType::TS_101_733) && (parts.size() == 3)) {
-        hash_alg = HASH_ALG_SHA256;
-        parts.insert(parts.begin(), vector<uint8_t>());
-    }
-    else {
-        if ((parts.size() != 4) || (parts[0][0] != 0x30)) {
-            SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-        }
-        CHECK_NOT_NULL(aid = (AlgorithmIdentifier_t*)asn_decode_with_alloc(get_AlgorithmIdentifier_desc(), parts[0].data(), parts[0].size()));
-        DO(Util::algorithmIdentifierFromAsn1(*aid, hash_aid));
-        hash_alg = hash_from_oid(hash_aid.algorithm.c_str());
-    }
-    if (hash_alg == HASH_ALG_UNDEFINED) {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-
-    DO(hash_all(indexType, hash_alg, certs, crls, signerInfo, actual));
+    DO(parse_hash_index(indexType, baHashIndex, hash_alg, parts));
+    DO(hash_all(indexType, hash_alg, certs, crls, signerInfo, cache, actual));
 
     for (size_t i = 0; i < 3; i++) {
-        vector<vector<uint8_t>> octet_strings;
-        if ((parts[i + 1].empty()) || !Der::children(parts[i + 1].data(), parts[i + 1].size(), octet_strings)) {
-            SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-        }
-        for (const auto& it : octet_strings) {
-            size_t lh = 0, lb = 0;
-            if ((it[0] != 0x04) || !Der::read(it.data(), it.size(), lh, lb)) {
-                SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-            }
-            const vector<uint8_t> hash_value(it.begin() + lh, it.end());
-            bool found = false;
-            for (const auto& it_actual : actual[i]) {
-                found = (it_actual == hash_value);
-                if (found) break;
-            }
+        vector<vector<uint8_t>> hashes;
+        DO(hashes_of_index_part(parts[i + 1], hashes));
+        for (const auto& it : hashes) {
             //  A reference whose original value is not found: the index is invalid
-            if (!found) goto cleanup;
+            if (actual[i]->all.count(it) == 0) goto cleanup;
         }
     }
     isValid = true;
 
 cleanup:
-    asn_free(get_AlgorithmIdentifier_desc(), aid);
     return ret;
 }
 
-int indexHasCert (
+string hashAlgoOfIndex (
         const IndexType indexType,
-        const ByteArray* baHashIndex,
-        const ByteArray* baCertEncoded,
-        bool& hasCert
+        const ByteArray* baHashIndex
 )
 {
-    hasCert = false;
-    if (!baHashIndex || !baCertEncoded) return RET_UAPKI_INVALID_PARAMETER;
+    HashAlg hash_alg = HASH_ALG_UNDEFINED;
+    vector<vector<uint8_t>> parts;
+    const bool ok = (parse_hash_index(indexType, baHashIndex, hash_alg, parts) == RET_OK);
+    return ok ? string(hash_to_oid(hash_alg)) : string();
+}
+
+int indexCovers (
+        const IndexType indexType,
+        const ByteArray* baHashIndex,
+        const VectorBA& certs,
+        const VectorBA& crls,
+        const SignerInfo_t* signerInfo,
+        const ByteArray* baData,
+        HashCache& cache,
+        bool& isCovered
+)
+{
+    isCovered = false;
+    if (!baHashIndex || !signerInfo || !baData) return RET_UAPKI_INVALID_PARAMETER;
 
     int ret = RET_OK;
-    AlgorithmIdentifier_t* aid = nullptr;
-    UapkiNS::AlgorithmIdentifier hash_aid;
     HashAlg hash_alg = HASH_ALG_UNDEFINED;
-    vector<vector<uint8_t>> parts, octet_strings, actual;
+    vector<vector<uint8_t>> parts;
+    const ValueHashes* actual[3] = { nullptr, nullptr, nullptr };
+    vector<pair<const uint8_t*, size_t>> values[3];
+    const uint8_t* data = ba_get_buf_const(baData);
+    const uint8_t* data_end = data + ba_get_len(baData);
 
-    if (!Der::children(ba_get_buf_const(baHashIndex), ba_get_len(baHashIndex), parts)) {
-        SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-    }
-    if ((indexType == IndexType::TS_101_733) && (parts.size() == 3)) {
-        hash_alg = HASH_ALG_SHA256;
-        parts.insert(parts.begin(), vector<uint8_t>());
-    }
-    else {
-        if ((parts.size() != 4) || (parts[0][0] != 0x30)) {
-            SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-        }
-        CHECK_NOT_NULL(aid = (AlgorithmIdentifier_t*)asn_decode_with_alloc(get_AlgorithmIdentifier_desc(), parts[0].data(), parts[0].size()));
-        DO(Util::algorithmIdentifierFromAsn1(*aid, hash_aid));
-        hash_alg = hash_from_oid(hash_aid.algorithm.c_str());
-    }
-    if (hash_alg == HASH_ALG_UNDEFINED) {
-        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-    }
-    DO(hash_data(hash_alg, ba_get_buf_const(baCertEncoded), ba_get_len(baCertEncoded), actual));
-    if (parts[1].empty() || !Der::children(parts[1].data(), parts[1].size(), octet_strings)) {
-        SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-    }
-    for (const auto& it : octet_strings) {
-        size_t lh = 0, lb = 0;
-        if ((it[0] != 0x04) || !Der::read(it.data(), it.size(), lh, lb)) {
-            SET_ERROR(RET_UAPKI_INVALID_ATTRIBUTE);
-        }
-        if (vector<uint8_t>(it.begin() + lh, it.end()) == actual[0]) {
-            hasCert = true;
-            break;
+    DO(parse_hash_index(indexType, baHashIndex, hash_alg, parts));
+    DO(hash_all(indexType, hash_alg, certs, crls, signerInfo, cache, actual));
+    for (const auto& it : certs) values[0].push_back({ ba_get_buf_const(it), ba_get_len(it) });
+    for (const auto& it : crls) values[1].push_back({ ba_get_buf_const(it), ba_get_len(it) });
+    for (const auto& it : cache.attrOctets[indexType]) values[2].push_back({ it.data(), it.size() });
+
+    //  A value of the signature that contains the data and whose hash is in the index
+    for (size_t i = 0; !isCovered && (i < 3); i++) {
+        vector<vector<uint8_t>> hashes;
+        for (size_t k = 0; !isCovered && (k < values[i].size()); k++) {
+            const uint8_t* buf_end = values[i][k].first + values[i][k].second;
+            if (std::search(values[i][k].first, buf_end, data, data_end) == buf_end) continue;
+            if (hashes.empty()) {
+                DO(hashes_of_index_part(parts[i + 1], hashes));
+            }
+            isCovered = (std::find(hashes.begin(), hashes.end(), actual[i]->list[k]) != hashes.end());
         }
     }
 
 cleanup:
-    asn_free(get_AlgorithmIdentifier_desc(), aid);
     return ret;
 }
 

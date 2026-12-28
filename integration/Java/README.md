@@ -7,8 +7,7 @@ and behaviour, in Java style.
 - Package `com.specinfosystems.uapki`, Maven coordinates `com.specinfosystems:uapki:3.0.0`
 - Java 17 or later
 - Dependencies: [JNA](https://github.com/java-native-access/jna) 5.17.0, [Gson](https://github.com/google/gson) 2.14.0
-- The native library `uapki` 3.0 or later (and `uapkic`, `uapkif`, the key storage providers such as `cm-pkcs12`)
-  is **not** included in the jar, see [Native libraries](#native-libraries)
+- The native library `uapki` 3.0 or later is **not** included in the jar, see [Native library](#native-library)
 
 ## Build
 
@@ -17,13 +16,12 @@ and behaviour, in Java style.
 ./gradlew publish -Pmaven_repo=<url> -PrepoUsername=<user> -PrepoPassword=<password>
 ```
 
-The tests that call the native library need the environment variables `UAPKI_CM_PROVIDERS` (directory with
-`cm-pkcs12`) and `UAPKI_TEST_DATA` (`library/test/data`); without them these tests are skipped. The test data is
-not modified (the certificates and the key storage are copied into a temporary directory):
+The tests that call the native library need the environment variable `UAPKI_TEST_DATA` (`library/test/data`);
+without it these tests are skipped. The test data is not modified (the certificates and the key storage are copied
+into a temporary directory):
 
 ```sh
-UAPKI_CM_PROVIDERS=/path/to/build/lib UAPKI_TEST_DATA=../../library/test/data \
-    ./gradlew test -Djna.library.path=/path/to/build/lib
+UAPKI_TEST_DATA=../../library/test/data ./gradlew test -Djna.library.path=/path/to/build/lib
 ```
 
 ## Usage
@@ -36,8 +34,7 @@ import com.specinfosystems.uapki.*;
 
 Config config = new Config()
         .setCmProviders(new CmProvidersParams()
-                .setDir("/opt/uapki/lib/")      // the library appends the file name: keep the trailing separator
-                .setAllowedProviders(List.of(new CmProviderParams("cm-pkcs12"))))
+                .setAllowedProviders(List.of(new CmProviderParams("cm-pkcs12"))))   // built into uapki
         .setCertCache(new CertCacheParams().setPath("/var/lib/app/certs/"))
         .setCrlCache(new CrlCacheParams().setPath("/var/lib/app/crls/"));
 
@@ -102,19 +99,19 @@ memory: a session whose shared memory is closed rejects calls.
 `Uapki.global()` is the global library instance (the `process` function), as in 2.x. It is never freed and works
 with older native libraries too.
 
-## Native libraries
+## Native library
 
-The native libraries are loaded from the filesystem by JNA with the library name `uapki` (`uapki.dll`,
+The native library is loaded from the filesystem by JNA with the library name `uapki` (`uapki.dll`,
 `libuapki.so`, `libuapki.dylib`). JNA searches:
 
 1. the system property `jna.library.path` (e.g. `java -Djna.library.path=/opt/uapki/lib ...`);
 2. the system paths: `PATH` on Windows, `LD_LIBRARY_PATH` and the linker configuration on Linux,
    `DYLD_LIBRARY_PATH` on macOS.
 
-`uapki` depends on `uapkic` and `uapkif`: keep them in the same directory (on Linux they must also be found by the
-dynamic linker, e.g. via RPATH or `LD_LIBRARY_PATH`). The key storage providers
-(`cm-pkcs12`, `cm-pkcs11`, ...) are loaded by `uapki` from the directory given in the INIT configuration
-(`cmProviders.dir`), not by JNA.
+`uapki` is the only library of the project that is needed: the cryptographic and ASN.1 parts (`uapkic`, `uapkif`)
+and the key storage providers `cm-pkcs12` and `cm-pkcs11` are inside it. PKCS #11 libraries (by the built-in
+`cm-pkcs11`) and other key storage providers (from the directory `cmProviders.dir` of the INIT configuration: the
+library appends the file name, keep the trailing separator) are loaded by `uapki` itself, not by JNA.
 
 On Windows make sure that an older `uapki.dll` (for example from `C:\Program Files\UAPKI`) on `PATH` does not
 shadow the one you want: set `jna.library.path`, and check `Uapki.global().getVersion()`.
@@ -140,8 +137,8 @@ Main methods: `init`, `deinit`, `getVersion`, `getKeyStorages`, `openKeyStorage`
 `deleteKey`, `generateKey`, `getCertInfo`, `getCertsShortInfoList`, `getCerts`, `getCert`, `removeCert`,
 `importCerts`, `importCert`, `importCertBundle`, `verifyCert`, `getCertByOcsp`, `getCrlInfo`, `importCrl`,
 `removeCrl`, `getAllCrls`, `getCsr`, `verifyCsr`, `getDigest`, `getFileDigest`, `getRandomBytes`, `encrypt`,
-`decrypt`, `modifyCms`, `sign`, `signDetached`, `signFilesDetached`, `verify`, `verifyDetached`, `process` and the
-static `cmp`/`cmpAsync` (certificates from the CMP servers of a CA by key identifiers).
+`decrypt`, `modifyCms`, `sign`, `signDetached`, `signFilesDetached`, `verify`, `verifyDetached`, `process` and
+`searchCerts` (certificates from the CMP servers of CAs by key identifiers).
 
 ### Files and large data
 
@@ -192,7 +189,7 @@ entirely; it is not source compatible.
 |---|---|
 | `new Library()` - loaded the natives extracted from the jar resources, global state | `new Uapki()` (session, `close()` it) or `Uapki.global()`; the natives come from the filesystem (`jna.library.path`, `PATH`, `LD_LIBRARY_PATH`) |
 | Maven `com.sit:uapki` | `com.specinfosystems:uapki:3.0.0` |
-| `lib.init(Init.Parameters)` | `uapki.init(Config)` or `uapki.init(String json)`; cm providers directory in `cmProviders.dir` |
+| `lib.init(Init.Parameters)` | `uapki.init(Config)` or `uapki.init(String json)`; the directory of external cm providers in `cmProviders.dir` |
 | `lib.version()`, `getName()` | `uapki.getVersion()` |
 | `lib.getProviders()` | `uapki.getUapkiInfo().providers()` |
 | `lib.getStorages(providerId)` | `uapki.getKeyStorages()` |

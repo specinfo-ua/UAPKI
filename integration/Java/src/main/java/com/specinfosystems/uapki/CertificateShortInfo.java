@@ -48,7 +48,9 @@ public record CertificateShortInfo(
         Boolean isTsp,
         Boolean isOcsp,
         Boolean isCmp,
-        @SerializedName("keyAlgo") String keyAlgoRaw) {
+        @SerializedName("keyAlgo") String keyAlgoRaw,
+        @SerializedName("statusByCRL") CertStatusInfo statusByCrl,
+        @SerializedName("statusByOCSP") CertStatusInfo statusByOcsp) {
 
     public CertificateShortInfo {
         certId = Util.str(certId);

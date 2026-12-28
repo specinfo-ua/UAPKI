@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -73,6 +73,7 @@
 #define RET_UAPKI_STORAGE_ALREADY_OPENED                              (UAPKI_ERROR_NAME_CODE | 0x0000001C)
 #define RET_UAPKI_INVALID_SESSION                                     (UAPKI_ERROR_NAME_CODE | 0x0000001D)
 #define RET_UAPKI_INVALID_SHARED_MEMORY                               (UAPKI_ERROR_NAME_CODE | 0x0000001E)
+#define RET_UAPKI_BUFFER_TOO_SMALL                                    (UAPKI_ERROR_NAME_CODE | 0x0000001F)
 
 
 #define RET_UAPKI_FILE_OPEN_ERROR                                     (UAPKI_ERROR_NAME_CODE | 0x00000020)
@@ -133,5 +134,6 @@
 #define RET_UAPKI_TRUST_LIST_SIGNER_NOT_TRUSTED                       (UAPKI_ERROR_NAME_CODE | 0x0000007A)
 #define RET_UAPKI_TRUST_LIST_OBSOLETE                                 (UAPKI_ERROR_NAME_CODE | 0x0000007B)
 #define RET_UAPKI_CERT_TRUSTED_NOT_REMOVABLE                          (UAPKI_ERROR_NAME_CODE | 0x0000007C)
+#define RET_UAPKI_TRUST_LIST_NOT_FOUND                                (UAPKI_ERROR_NAME_CODE | 0x0000007D)
 
 #endif

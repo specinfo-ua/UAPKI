@@ -1,0 +1,73 @@
+name: PHP integration test
+
+on:
+  push:
+    #  every branch: tests must run after each commit pushed
+    paths:
+      - 'library/**'
+      - 'integration/PHP/**'
+      - 'integration/api/**'
+      - '.github/workflows/php-test.yml'
+  pull_request:
+    paths:
+      - 'library/**'
+      - 'integration/PHP/**'
+      - 'integration/api/**'
+      - '.github/workflows/php-test.yml'
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      #  The oldest version of composer.json; the test on Windows is with the newest
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: ffi
+
+      - name: The generated files are up to date
+        run: python3 integration/api/generate.py --check
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make
+
+      - name: Configure
+        run: cmake -S library -B build-native -DUAPKI_DISABLE_COPY=ON
+
+      - name: Build native libraries
+        run: cmake --build build-native --target uapki -j"$(nproc)"
+
+      - name: Test
+        working-directory: integration/PHP
+        env:
+          UAPKI_TEST_DATA: ${{ github.workspace }}/library/test/data
+          UAPKI_LIBRARY: ${{ github.workspace }}/build-native/uapki/libuapki.so
+        run: php tests/run.php
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.6'
+          extensions: ffi
+
+      - name: Configure
+        run: cmake -A x64 -S library -B build-native -DUAPKI_DISABLE_COPY=ON
+
+      - name: Build native libraries
+        run: cmake --build build-native --config Release --target uapki
+
+      - name: Test
+        working-directory: integration/PHP
+        env:
+          UAPKI_TEST_DATA: ${{ github.workspace }}\library\test\data
+          UAPKI_LIBRARY: ${{ github.workspace }}\build-native\Release\uapki.dll
+        run: php tests/run.php

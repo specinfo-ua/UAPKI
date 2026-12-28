@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -45,15 +45,25 @@ typedef enum {
     SIGN_UNDEFINED = 0,
     SIGN_DSTU4145 = 1,
     SIGN_ECDSA = 2,
-    SIGN_ECKCDSA = 3,
-    SIGN_ECGDSA = 4,
-    SIGN_ECRDSA = 5,
     SIGN_SM2DSA = 6,
     SIGN_RSA_PKCS_1_5 = 7,
-    SIGN_RSA_PSS = 8
+    SIGN_RSA_PSS = 8,
+    SIGN_ML_DSA = 9,
+    SIGN_DSTU9212 = 10,
+    SIGN_EDDSA = 11,
+    SIGN_SLH_DSA = 12
 } SignAlg;
 
 
+//  true for a signature algorithm that signs the message itself, not its hash (ML-DSA and SLH-DSA in the pure mode), and for
+//  SM2, the hash of which begins with a value of the public key of the signer
+bool signature_signs_message (const char* oid);
+//  SLH-DSA (RFC 9909): the parameter set (SlhdsaParams) the identifier names, 0 for another identifier
+int slhdsa_params_from_oid (const char* oid);
+//  true for a key of key encapsulation: ML-KEM (RFC 9935) and DSTU 8961 "Skelya"
+bool key_is_kem (const char* oid);
+//  true for a key of X25519 or X448 (RFC 8410)
+bool key_is_xdh (const char* oid);
 const char* ecid_to_oid (EcParamsId ecid);
 EcParamsId ecid_from_oid (const char* oid);
 EcParamsId ecid_from_OID (const OBJECT_IDENTIFIER_t* oid);

@@ -112,6 +112,24 @@ if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE bcrypt)
 endif()
 
+#  The same sources for the library uapki, which holds them inside and exports nothing of them (UAPKI_BUILTIN_LIBS,
+#  uapki/CMakeLists.txt). The library uapkic itself stays for the tests of the algorithms
+add_library(uapkic-objects OBJECT ${UAPKIC_SOURCES})
+target_include_directories(uapkic-objects PUBLIC
+    ${PATH_PRJ}
+    ${PATH_PRJ}/include
+    ${CMAKE_CURRENT_BINARY_DIR}
+)
+target_compile_definitions(uapkic-objects PUBLIC UAPKIC_STATIC)
+target_compile_definitions(uapkic-objects PRIVATE UAPKIC_LIBRARY UAPKIC_VERSION_STRING="${PROJECT_VERSION}${UAPKI_VERSION_SUFFIX}" UAPKIC_SELF_TEST)
+set_target_properties(uapkic-objects PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
+)
+if(WIN32)
+    target_compile_definitions(uapkic-objects PRIVATE NOCRYPT)
+endif()
+
 if(NOT UAPKI_DISABLE_COPY)
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:uapkic> ../out/

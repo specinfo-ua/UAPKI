@@ -88,7 +88,11 @@ int ftimeToMtime (
     tm_data.tm_min = two_digits_to_int(&fTime[14]);
     tm_data.tm_sec = two_digits_to_int(&fTime[17]);
     msTime = asn_tm2msec(&tm_data, 0);
-    return RET_OK;
+
+    //  A time that does not exist (2030-02-31) becomes another one
+    string s_time = fTime;
+    s_time[10] = ' ';
+    return (mtimeToFtime(msTime) == s_time) ? RET_OK : RET_UAPKI_INVALID_PARAMETER;
 }
 
 int ftimeToStime (
@@ -168,6 +172,67 @@ string tmToFtime (
     strftime((char*)rv_ftime.data(), 23, "%Y-%m-%d %H:%M:%S", &tmData);
     rv_ftime.resize(19);
     return rv_ftime;
+}
+
+int xsdToMtime (
+        const string& xsdTime,
+        uint64_t& msTime
+)
+{
+    static const char* FORMAT = "dddd-dd-ddTdd:dd:dd";
+    static const size_t LEN = 19;
+    if (xsdTime.size() < LEN) return RET_UAPKI_INVALID_PARAMETER;
+    for (size_t i = 0; i < LEN; i++) {
+        const bool is_digit = (xsdTime[i] >= '0') && (xsdTime[i] <= '9');
+        if ((FORMAT[i] == 'd') ? !is_digit : (xsdTime[i] != FORMAT[i])) return RET_UAPKI_INVALID_PARAMETER;
+    }
+    int64_t y = two_digits_to_int(&xsdTime[0]) * 100 + two_digits_to_int(&xsdTime[2]);
+    const int64_t mo = two_digits_to_int(&xsdTime[5]), d = two_digits_to_int(&xsdTime[8]);
+    const int64_t h = two_digits_to_int(&xsdTime[11]), mi = two_digits_to_int(&xsdTime[14]), s = two_digits_to_int(&xsdTime[17]);
+    if ((y < 1970) || (mo < 1) || (mo > 12) || (d < 1) || (h > 23) || (mi > 59) || (s > 59)) return RET_UAPKI_INVALID_PARAMETER;
+    static const int64_t DAYS[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    const bool is_leap = ((y % 4) == 0) && (((y % 100) != 0) || ((y % 400) == 0));
+    if (d > DAYS[mo - 1] + (((mo == 2) && is_leap) ? 1 : 0)) return RET_UAPKI_INVALID_PARAMETER;
+
+    //  A fraction of a second is dropped
+    size_t pos = LEN;
+    if ((pos < xsdTime.size()) && (xsdTime[pos] == '.')) {
+        const size_t end = xsdTime.find_first_not_of("0123456789", pos + 1);
+        if (end == pos + 1) return RET_UAPKI_INVALID_PARAMETER;
+        pos = (end == string::npos) ? xsdTime.size() : end;
+    }
+    int64_t offset = 0;
+    const string zone = xsdTime.substr(pos);
+    if (!zone.empty() && (zone != "Z")) {
+        if (
+            (zone.size() != 6) || ((zone[0] != '+') && (zone[0] != '-')) || (zone[3] != ':') ||
+            (string("1234567890").find(zone[1]) == string::npos) || (string("1234567890").find(zone[2]) == string::npos) ||
+            (string("1234567890").find(zone[4]) == string::npos) || (string("1234567890").find(zone[5]) == string::npos)
+        ) return RET_UAPKI_INVALID_PARAMETER;
+        offset = (int64_t)(two_digits_to_int(&zone[1]) * 60 + two_digits_to_int(&zone[4])) * 60;
+        if (zone[0] == '-') offset = -offset;
+    }
+
+    //  Days from 1970-01-01 (the civil calendar)
+    y -= (mo <= 2) ? 1 : 0;
+    const int64_t era = y / 400;
+    const int64_t yoe = y - era * 400;
+    const int64_t doy = (153 * (mo + ((mo > 2) ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const int64_t days = era * 146097 + doe - 719468;
+    const int64_t seconds = ((days * 24 + h) * 60 + mi) * 60 + s - offset;
+    if (seconds < 0) return RET_UAPKI_INVALID_PARAMETER;
+    msTime = (uint64_t)seconds * 1000;
+    return RET_OK;
+}
+
+string mtimeToXsd (
+        const uint64_t msTime
+)
+{
+    string rv = mtimeToFtime(msTime);
+    if (rv.size() > 10) rv[10] = 'T';
+    return rv + "Z";
 }
 
 void msSleep (

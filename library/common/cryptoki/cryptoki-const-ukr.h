@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -39,6 +39,10 @@ namespace CKA {
     namespace UKR {
         constexpr CK_ATTRIBUTE_TYPE GOST_SBOX       = CKA_SBOX;
         constexpr CK_ATTRIBUTE_TYPE KEY_ATTESTATE   = CKA_SIS_KEY_ATTESTATE;
+        constexpr CK_ATTRIBUTE_TYPE KEY_PRESENCE_START  = CKA_SIS_KEY_PRESENCE_DETECTION_START;
+        constexpr CK_ATTRIBUTE_TYPE KEY_PRESENCE_FULL   = CKA_SIS_KEY_PRESENCE_DETECTION_FULL;
+        constexpr CK_ATTRIBUTE_TYPE BUTTON_STATUS       = CKA_SIS_BUTTON_STATUS;
+        constexpr CK_ATTRIBUTE_TYPE PIV_SLOT            = CKA_SIS_PIV_SLOT;
     }
 };  //  end namespace CKA::UKR
 

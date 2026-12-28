@@ -49,6 +49,8 @@ public partial class Uapki
         /// <summary>The part of the type identifier after "/Svctype/": "CA/QC", "TSA/QTST", "Certstatus/OCSP/QC"...</summary>
         public string Type { get; init; } = string.Empty;
         public string? TspName { get; init; }
+        /// <summary>The registration identifier of the provider from TSPTradeName (ETSI TS 119 612, 5.4.2): "NTRUA-36865753"</summary>
+        public string? TspId { get; init; }
         public string? ServiceName { get; init; }
         public bool ForESignatures { get; init; }
         public bool ForESeals { get; init; }
@@ -79,10 +81,6 @@ public partial class Uapki
         public bool Stored { get; init; }
         /// <summary>Remarks on the certificate that signs the list (ETSI TS 119 612, 5.7.1)</summary>
         public List<string>? Warnings { get; init; }
-        //  Of a refused list
-        public string? Detail { get; init; }
-        public string? XmlError { get; init; }
-        public long? XmlErrorOffset { get; init; }
     }
 
     /// <summary>An accepted trusted list (LIST_TRUST_LISTS)</summary>
@@ -106,41 +104,28 @@ public partial class Uapki
 
         /// <summary>ListIssueDateTime, UTC; null - absent</summary>
         [JsonIgnore]
-        public DateTime? ListIssueTime => string.IsNullOrEmpty(ListIssueDateTime) ? null : ConvertUtcTimeToDateTime(ListIssueDateTime);
+        public DateTime? ListIssueTime => string.IsNullOrEmpty(ListIssueDateTime) ? null : ConvertUtcTimeToDateTime(ListIssueDateTime!);
         /// <summary>NextUpdate, UTC; null - absent (a closed list)</summary>
         [JsonIgnore]
-        public DateTime? NextUpdateTime => string.IsNullOrEmpty(NextUpdate) ? null : ConvertUtcTimeToDateTime(NextUpdate);
+        public DateTime? NextUpdateTime => string.IsNullOrEmpty(NextUpdate) ? null : ConvertUtcTimeToDateTime(NextUpdate!);
     }
 
-    public class TrustListsInfo
+    private class TrustListsInfo
     {
         public List<AcceptedTrustList>? TrustLists { get; init; }
-    }
-
-    public class TrustListsResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public TrustListsInfo? Result { get; init; }
-    }
-
-    public class TrustListAddResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public TrustListInfo? Result { get; init; }
+        public List<TrustListUpdateInfo>? Updates { get; init; }
     }
 
     /// <summary>
     /// Adds a trusted list (ETSI TS 119 612, XML). The list is accepted if it is signed by one of the certificates of
-    /// Config.TrustListCache.TrustListSignerCerts and its sequence number is not less than the accepted one
+    /// Config.TrustListCache.TrustListSignerCerts and its sequence number is not less than the accepted one.
+    /// The exception of a refused list tells why in Details: Detail, XmlError and XmlErrorOffset
     /// </summary>
     public TrustListInfo AddTrustList(byte[] trustList)
     {
         CheckInit();
 
-        string cmd = Request("ADD_TRUST_LIST", p => p.WriteBase64String("bytes", trustList));
-        return TrustListResult(cmd);
+        return Call(Request("ADD_TRUST_LIST", p => p.WriteBase64String("bytes", trustList)), jsonCtx.TrustListInfo);
     }
 
     /// <summary>Adds a trusted list given as the text of the XML document</summary>
@@ -148,8 +133,7 @@ public partial class Uapki
     {
         CheckInit();
 
-        string cmd = Request("ADD_TRUST_LIST", p => p.WriteString("text", trustList));
-        return TrustListResult(cmd);
+        return Call(Request("ADD_TRUST_LIST", p => p.WriteString("text", trustList)), jsonCtx.TrustListInfo);
     }
 
     /// <summary>The accepted trusted lists: the last accepted version of every list</summary>
@@ -157,19 +141,29 @@ public partial class Uapki
     {
         CheckInit();
 
-        var ret = JsonSerializer.Deserialize(Process(Request("LIST_TRUST_LISTS")), jsonCtx.TrustListsResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        return ret.Result?.TrustLists ?? new List<AcceptedTrustList>();
+        return Call(Request("LIST_TRUST_LISTS"), jsonCtx.TrustListsInfo).TrustLists ?? new List<AcceptedTrustList>();
     }
 
-    private TrustListInfo TrustListResult(string cmd)
+    /// <summary>
+    /// The addresses of the trusted lists (Config.TrustListCache.TrustListUrls) and the last request to each of them
+    /// (the method LIST_TRUST_LISTS); empty without the addresses
+    /// </summary>
+    public List<TrustListUpdateInfo> ListTrustListUpdates()
     {
-        var ret = JsonSerializer.Deserialize(Process(cmd), jsonCtx.TrustListAddResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+        CheckInit();
 
-        return ret.Result ?? throw new UapkiException(0x1005);
+        return Call(Request("LIST_TRUST_LISTS"), jsonCtx.TrustListsInfo).Updates ?? new List<TrustListUpdateInfo>();
+    }
+
+    /// <summary>
+    /// Removes an accepted trusted list: the certificates are not trusted by it any more, its file in the directory of the
+    /// lists is deleted. For a list whose address in the settings is changed or removed
+    /// </summary>
+    /// <param name="listId">AcceptedTrustList.ListId</param>
+    public void RemoveTrustList(string listId)
+    {
+        CheckInit();
+
+        Call(Request("REMOVE_TRUST_LIST", p => p.WriteString("listId", listId)));
     }
 }

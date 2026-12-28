@@ -143,7 +143,7 @@ public final class DstuParameters {
             if (matches(a, DSTU4145_M431_PB_OID, DSTU4145_M431_PB_LE, DSTU4145_M431_PB_BE)) return KeyParameter.M431_PB;
         }
 
-        throw new UapkiException("Непідтримуваний параметр ключа");
+        throw new UapkiException(0x0407, "UNSUPPORTED_PARAMETER");
     }
 
     private static boolean matches(byte[] a, byte[]... candidates) {

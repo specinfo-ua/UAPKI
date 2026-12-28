@@ -241,10 +241,22 @@ int CertReqBuilder::encodeCertRequest (
         const ByteArray* signature
 )
 {
+    static const uint8_t DER_NULL[2] = { 0x05, 0x00 };
     int ret = RET_OK;
     X509Tbs_t* csr = nullptr;
+    SmartBA sba_null;
 
     if (m_TbsEncoded.empty() || !signAlgo || !signature) return RET_UAPKI_INVALID_PARAMETER;
+
+    //  RFC 4055, 5: the parameters of an RSA signature are NULL; only those of RSASSA-PSS have a value
+    if (
+        (ba_get_len(signAlgoParam) == 0) &&
+        OID_is_equal_oid(&m_TbsCsrInfo->subjectPKInfo.algorithm.algorithm, OID_RSA) &&
+        !oid_is_equal(signAlgo, OID_RSA_PSS)
+    ) {
+        if (!sba_null.set(ba_alloc_from_uint8(DER_NULL, sizeof(DER_NULL)))) return RET_UAPKI_GENERAL_ERROR;
+        signAlgoParam = sba_null.get();
+    }
 
     ASN_ALLOC_TYPE(csr, X509Tbs);
 

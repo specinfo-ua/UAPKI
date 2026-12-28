@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -36,6 +36,11 @@
 
 #ifdef  __cplusplus
 extern "C" {
+#endif
+
+/* Бібліотека працює лише на платформах з порядком байтів little-endian: на інших вона не перевіряється */
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+# error "uapkic: big-endian platforms are not supported"
 #endif
 
 #if defined(__LP64__) || defined(_WIN64)
@@ -101,15 +106,26 @@ WordArray *wa_copy_with_alloc(const WordArray *in);
 int wa_copy(const WordArray *in, WordArray *out);
 int wa_copy_part(const WordArray *in, size_t off, size_t len, WordArray *out);
 ByteArray *wa_to_ba(const WordArray *wa);
-void wa_change_len(WordArray *wa, size_t len);
+/* len байтів числа, старший перший */
+ByteArray *wa_to_be(const WordArray *wa, size_t len);
+/* Нові старші слова - нулі; звільнена пам'ять затирається */
+int wa_change_len(WordArray *wa, size_t len);
 void wa_free(WordArray *in);
 void wa_free_private(WordArray *in);
 int word_bit_len(word_t a);
-word_t generate_bits(size_t bits);
 WordArray *wa_alloc_from_uint8(const uint8_t *in, size_t in_len);
 int wa_to_uint8(WordArray *wa, uint8_t *in, size_t in_len);
 
-int wa_cmp(const WordArray *a, const WordArray *b);
+/* out = b, якщо choice = 1, або a, якщо choice = 0: без розгалужень */
+static inline void words_select(word_t choice, const word_t *a, const word_t *b, size_t n, word_t *out)
+{
+    const word_t mask = (word_t)0 - choice;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        out[i] = (a[i] & ~mask) | (b[i] & mask);
+    }
+}
 
 #ifdef  __cplusplus
 }

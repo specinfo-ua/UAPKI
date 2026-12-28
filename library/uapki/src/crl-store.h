@@ -30,25 +30,36 @@
 
 #include "cer-item.h"
 #include "crl-item.h"
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
 
 namespace UapkiNS {
 
+struct DocumentStore;
+
 namespace Crl {
 
 
 class CrlStore {
     std::mutex  m_Mutex;
-    std::unordered_map<std::string, std::shared_ptr<std::mutex>> m_DownloadMutexes;
+    CrlStore*   m_Base;         //  The store of a document: this one is of the session (see DocumentStore)
+    std::vector<std::shared_ptr<DocumentStore>>
+                m_Documents;    //  The recent documents of the session, held while the request works
+    static const size_t DOWNLOAD_MUTEXES = 64;
+    std::mutex  m_DownloadMutexes[DOWNLOAD_MUTEXES];    //  getDownloadMutex()
+    std::unordered_map<std::string, uint64_t>
+                m_UnreachableUris;  //  setUnreachable(), the time
     std::string m_Path;
     bool        m_UseDeltaCrl;
     std::vector<CrlItem*>
                 m_Items;
 
 public:
-    CrlStore (void);
+    CrlStore (
+        CrlStore* base = nullptr
+    );
     ~CrlStore (void);
 
     void setParams (
@@ -58,22 +69,39 @@ public:
 
 public:
     //  The group of functions that have lock_guard
+    //  isKnownCa - the CRL is of a CA the application knows or trusts: a permanent one is written to the disk, the older CRLs of the series
+    //  give way to it. Else (the CA is only in a document) it is only in memory: anybody can make a CRL with the name and the key
+    //  identifier of a CA
     int addCrl (
         const ByteArray* baEncoded,
         const bool permanent,
+        const bool isKnownCa,
         bool& isUnique,
         CrlItem** crlItem
     );
     int getCount (
         size_t& count
     );
-    //  The newest CRL of the issuer (authority key id) for the certificate cerSubject: of its
-    //  segment if the CRLs are segmented (see CrlItem::coversCert)
-    CrlItem* getCrl (
-        const ByteArray* baAuthorityKeyId,
+    //  The CRLs known for the certificate, the newest first: of the issuer, of the segment of the certificate if the CRLs
+    //  are segmented (see CrlItem::coversCert). isOwn - signed with the key that signed the certificate or obtained by the
+    //  addresses of a certificate of this key; else - with the other keys of the issuer
+    std::vector<CrlItem*> getCrls (
+        const Cert::CerItem* cerSubject,
         const Type crlType,
-        const std::vector<std::string>& urisDelta,
-        const Cert::CerItem* cerSubject = nullptr
+        const bool isOwn
+    );
+    //  The CRL is downloaded from this address of the certificate
+    void setObtainedFor (
+        CrlItem* crlItem,
+        const Cert::CerItem* cerSubject,
+        const std::string& uri
+    );
+    //  A CRL of a CA that is only in the documents is not in the cache of the session. It is not downloaded for every document again: the one
+    //  downloaded from the same address, if it meets the condition; false - none
+    bool findDownloaded (
+        const std::string& uri,
+        const std::function<bool(const CrlItem&)>& isUsable,
+        ByteArray** baEncoded
     );
     int getCrlByCrlId (
         const ByteArray* baCrlId,
@@ -89,11 +117,31 @@ public:
         const ByteArray* baCrlId,
         const bool permanent
     );
+    //  The size of the CRLs of this store itself, encoded
+    size_t getSize (void);
+    //  The recent documents: their CRLs are found by the identifier (CRL_INFO) and by the address (findDownloaded)
+    void setDocuments (
+        const std::vector<std::shared_ptr<DocumentStore>>& documents
+    );
+    //  The request is processed
+    void leaveSession (void);
 
 public:
-    std::shared_ptr<std::mutex> getDownloadMutex(const ByteArray* authorityKeyId);
+    //  One CRL of a key of a CA is downloaded at a time: the mutex of the key identifier, one of a fixed number
+    std::mutex& getDownloadMutex(const ByteArray* authorityKeyId);
+    //  An address of a CRL or of an OCSP responder that has not responded in the last minutes
+    void setUnreachable (
+        const std::string& uri
+    );
+    bool isUnreachable (
+        const std::string& uri
+    );
+    //  The time the address did not respond at, 0 - it is not known as such
+    uint64_t getUnreachableTime (
+        const std::string& uri
+    );
     bool useDeltaCrl (void) const {
-        return m_UseDeltaCrl;
+        return m_Base ? m_Base->useDeltaCrl() : m_UseDeltaCrl;
     }
 
 private:

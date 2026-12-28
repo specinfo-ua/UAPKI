@@ -30,10 +30,11 @@ package com.specinfosystems.uapki;
 /**
  * Розшифрований контент
  *
- * @param bytes дані
+ * @param bytes дані; null, якщо їх записано в output або не розшифровано
+ * @param size  скільки октетів записано в output
  * @param type  OID типу контенту
  */
-public record DecryptedContent(byte[] bytes, String type) {
+public record DecryptedContent(byte[] bytes, Long size, String type) {
 
     public DecryptedContent {
         type = Util.str(type);

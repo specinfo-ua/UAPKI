@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -44,7 +44,9 @@ typedef enum {
     SHA2_VARIANT_224 = 0,
     SHA2_VARIANT_256 = 1,
     SHA2_VARIANT_384 = 2,
-    SHA2_VARIANT_512 = 3
+    SHA2_VARIANT_512 = 3,
+    SHA2_VARIANT_512_224 = 4,   /* SHA-512/224 */
+    SHA2_VARIANT_512_256 = 5    /* SHA-512/256 */
 } Sha2Variant;
 
 /**
@@ -89,13 +91,6 @@ UAPKIC_EXPORT size_t sha2_get_block_size(const Sha2Ctx* ctx);
  * @param ctx контекст SHA2
  */
 UAPKIC_EXPORT void sha2_free(Sha2Ctx *ctx);
-
-/**
- * Виконує самотестування реалізації алгоритму SHA2.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int sha2_self_test(void);
 
 #ifdef __cplusplus
 }

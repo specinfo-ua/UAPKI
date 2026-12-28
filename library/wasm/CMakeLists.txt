@@ -11,9 +11,12 @@ message(STATUS "Project: ${PROJECT_NAME} (browser WASM bundle)")
 
 add_executable(${PROJECT_NAME} main-wasm.c)
 
-#  uapki carries the JSON API ('process'/'json_free'),
-#  cm-pkcs12 is linked statically (see common/loaders/cm-loader.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE uapki cm-pkcs12)
+#  uapki carries the JSON API ('process'/'json_free') and the provider cm-pkcs12, which is built into it
+#  (UAPKI_BUILTIN_PROVIDERS, see uapki/CMakeLists.txt): there is no dynamic loading in a browser
+if(NOT UAPKI_BUILTIN_PROVIDERS)
+    message(FATAL_ERROR "uapki-wasm needs UAPKI_BUILTIN_PROVIDERS=ON")
+endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE uapki)
 
 set_target_properties(${PROJECT_NAME} PROPERTIES
     OUTPUT_NAME "uapki"

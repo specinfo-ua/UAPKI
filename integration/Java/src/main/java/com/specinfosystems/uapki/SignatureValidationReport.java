@@ -35,9 +35,14 @@ import java.util.List;
 
 /**
  * Звіт валідації одного підпису (метод VERIFY, тип валідації "FULL-ETSI")
+ *
+ * @param reportError помилка, через яку звіт про цей підпис неповний, або null
+ * @param references  XAdES: що підписано
+ * @param warnings    зауваження до результату перевірки, ті самі, що й для інших типів валідації
  */
 public record SignatureValidationReport(
         int signerInfoIndex,
+        String reportError,
         SignatureIdentifier signatureIdentifier,
         ValidationStatus signatureValidationStatus,
         SignatureValidationProcess signatureValidationProcess,
@@ -47,6 +52,8 @@ public record SignatureValidationReport(
         SignatureQuality signatureQuality,
         ValidationConstraintsEvaluationReport validationConstraintsEvaluationReport,
         String signatureFormat,
+        List<XadesReference> references,
+        List<String> warnings,
         @SerializedName("signAlgo") String signAlgoOid,
         @SerializedName("signingTime") String signingTimeRaw,
         List<String> timeStamps,
@@ -54,7 +61,8 @@ public record SignatureValidationReport(
         List<ExpectedCertInfo> expectedCerts,
         List<ExpectedCrlInfo> expectedCrls,
         List<AttributeInfo> signedAttributes,
-        List<AttributeInfo> unsignedAttributes) {
+        List<AttributeInfo> unsignedAttributes,
+        PastValidation pastValidation) {
 
     public Instant signingTime() {
         return (signingTimeRaw == null) ? null : Uapki.convertUtcTimeToInstant(signingTimeRaw);
@@ -66,7 +74,7 @@ public record SignatureValidationReport(
     }
 
     /** Обмеження, що не пройдені і за політикою є зауваженнями */
-    public List<ValidationConstraint> warnings() {
+    public List<ValidationConstraint> warningConstraints() {
         List<ValidationConstraint> rv = new ArrayList<>();
         if (validationConstraintsEvaluationReport != null && validationConstraintsEvaluationReport.validationConstraints() != null) {
             for (ValidationConstraint item : validationConstraintsEvaluationReport.validationConstraints()) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -50,7 +50,7 @@ int uapki_remove_cert (
     Cert::CerStore* cer_store = context.cerStore();
     const bool permanent = ParsonHelper::jsonObjectGetBoolean(joParams, "permanent", false);
     const bool from_storage = ParsonHelper::jsonObjectGetBoolean(joParams, "storage", false);
-    SmartBA sba_certid, sba_encoded, sba_keyid;
+    SmartBA sba_certid, sba_encoded, sba_storagecertid;
     Cert::CerItem* cer_item = nullptr;
 
     if (!lib_config || !cer_store) return RET_UAPKI_GENERAL_ERROR;
@@ -66,7 +66,8 @@ int uapki_remove_cert (
             DO(cer_store->removeCert(cer_item, permanent));
         }
         else {
-            DO(cer_store->removeMarkedCerts());
+            DO(context.sessionCerStore()->removeMarkedCerts());
+            context.session().recentDocuments().clear();
         }
     }
     else {
@@ -82,21 +83,22 @@ int uapki_remove_cert (
         CmStorageProxy* storage = context.openedStorage();
         if (!storage) return RET_UAPKI_STORAGE_NOT_OPEN;
 
+        //  The storage deletes exactly the certificate with this identifier (SHA-256 of the DER encoding):
+        //  other certificates of the same key stay, and the certificate does not have to be in the cache
         if (sba_encoded.set(json_object_get_base64(joParams, "bytes"))) {
             DO(Cert::parseCert(sba_encoded.get(), &cer_item));
-            (void)sba_keyid.set(ba_copy_with_alloc(cer_item->getKeyId(), 0, 0));
+            (void)sba_storagecertid.set(ba_copy_with_alloc(cer_item->getCertId(), 0, 0));
             delete cer_item;
         }
-        else if (sba_certid.set(json_object_get_base64(joParams, "certId"))) {
-            DO(cer_store->getCertByCertId(sba_certid.get(), &cer_item));
-            (void)sba_keyid.set(ba_copy_with_alloc(cer_item->getKeyId(), 0, 0));
+        else {
+            (void)sba_storagecertid.set(json_object_get_base64(joParams, "certId"));
         }
 
-        if (sba_keyid.empty()) {
-            SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+        if (sba_storagecertid.empty()) {
+            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
         }
 
-        DO(storage->sessionDeleteCertificate(sba_keyid.get()));
+        DO(storage->sessionDeleteCertificate(sba_storagecertid.get()));
     }
 
 cleanup:

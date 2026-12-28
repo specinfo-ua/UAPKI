@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -38,7 +38,7 @@ extern "C" {
 * Зашифровує ключ за алгоритмом Dstu7624Wrap згідно з ТЕХНІЧНИМИ СПЕЦИФІКАЦІЯМИ до RFC 5652, затвердженими наказом Адміністрації Держспецзв'язку 27.10.2020 року N 687
 *
 * @param kek        ключ шифрування ключа
-* @param key        ключ, що шифрується
+* @param key        ключ, що шифрується, 256 бітів (іншу довжину формат не передбачає)
 * @param wraped_key зашифрований ключ
 *
 * @return код помилки
@@ -61,7 +61,7 @@ UAPKIC_EXPORT int key_unwrap_dstu7624(const ByteArray* kek, const ByteArray* wra
 *
 * @param sbox       ДКЕ
 * @param kek        ключ шифрування ключа
-* @param key        ключ, що шифрується
+* @param key        ключ, що шифрується, 256 бітів (іншу довжину формат не передбачає)
 * @param wraped_key зашифрований ключ
 *
 * @return код помилки
@@ -79,13 +79,6 @@ UAPKIC_EXPORT int key_wrap_gost28147(const ByteArray* sbox, const ByteArray* kek
 * @return код помилки
 */
 UAPKIC_EXPORT int key_unwrap_gost28147(const ByteArray* sbox, const ByteArray* kek, const ByteArray* wraped_key, ByteArray** key);
-
-/**
- * Виконує самотестування реалізації алгоритмів keywrap.
- *
- * @return код помилки або RET_OK, якщо самотестування пройдено
- */
-UAPKIC_EXPORT int key_wrap_self_test(void);
 
 #ifdef  __cplusplus
 }

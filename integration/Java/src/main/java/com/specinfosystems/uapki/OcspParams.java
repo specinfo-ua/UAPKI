@@ -38,10 +38,10 @@ public class OcspParams {
 
     public Integer getNonceLen() { return nonceLen; }
     public OcspParams setNonceLen(Integer nonceLen) { this.nonceLen = nonceLen; return this; }
-    /** Хвилини, протягом яких відповідь без nextUpdate береться з кешу (за замовчуванням 30) */
+    /** Секунди, протягом яких відповідь без nextUpdate береться з кешу (за замовчуванням 1800) */
     public Integer getCacheTime() { return cacheTime; }
     public OcspParams setCacheTime(Integer cacheTime) { this.cacheTime = cacheTime; return this; }
-    /** Максимальна свіжість (хвилини) відповіді без nextUpdate для VERIFY (за замовчуванням 120) */
+    /** Максимальна свіжість (секунди) відповіді без nextUpdate для VERIFY (за замовчуванням 7200) */
     public Integer getMaxFreshness() { return maxFreshness; }
     public OcspParams setMaxFreshness(Integer maxFreshness) { this.maxFreshness = maxFreshness; return this; }
     /** Найбільший розмір (байти) СВС OCSP-відповідача, що вкладається в CAdES-B-LT/B-LTA (за замовчуванням 10240) */

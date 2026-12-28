@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -33,6 +33,7 @@
 #include "parson-helper.h"
 #include "uapkif.h"
 #include "uapki-ns.h"
+#include "uapki-ns-verify.h"
 
 
 using namespace std;
@@ -42,27 +43,37 @@ using namespace UapkiNS;
 static int build_csr (
         CmStorageProxy& storage,
         const UapkiNS::AlgorithmIdentifier& aidSignAlgo,
+        const ByteArray* baSubject,
+        const ByteArray* baExtensions,
         ByteArray** baCsr
 )
 {
     int ret = RET_OK;
     CertReqBuilder certreq_builder;
-    SmartBA sba_keyalgo, sba_pubkey, sba_signvalue;
+    SmartBA sba_keyalgo, sba_pubkey;
+    VectorBA vba_signatures;
 
     DO(certreq_builder.init(1));
+    if (baSubject) {
+        DO(certreq_builder.setSubject(baSubject));
+    }
 
     DO(storage.keyGetPublicKey(&sba_keyalgo, &sba_pubkey));
     DO(certreq_builder.setSubjectPublicKeyInfo(sba_keyalgo.get(), sba_pubkey.get()));
+    if (baExtensions) {
+        DO(certreq_builder.addExtensions(baExtensions));
+    }
 
     DO(certreq_builder.encodeTbs());
-    DO(storage.keySignData(
+    DO(storage.keySign(
         aidSignAlgo.algorithm,
         aidSignAlgo.baParameters,
-        certreq_builder.getTbsEncoded(),
-        &sba_signvalue
+        SIGN_TYPE_DATA,
+        { certreq_builder.getTbsEncoded() },
+        vba_signatures
     ));
 
-    DO(certreq_builder.encodeCertRequest(aidSignAlgo, sba_signvalue.get()));
+    DO(certreq_builder.encodeCertRequest(aidSignAlgo, vba_signatures[0]));
     *baCsr = certreq_builder.getCsrEncoded(true);
 
 cleanup:
@@ -86,8 +97,8 @@ static int get_default_signalgo (
         signAlgo = ParsonHelper::jsonArrayGetString(ja_signalgo, 0);
     }
 
-    ret = (!signAlgo.empty()) ? RET_OK : RET_UAPKI_INVALID_JSON_FORMAT;
-    return ret;
+    //  A key that does not sign (ML-KEM, DSTU 8961, X25519, X448) has no request
+    return (!signAlgo.empty()) ? RET_OK : RET_UAPKI_UNSUPPORTED_ALG;
 }
 
 int uapki_key_get_csr (
@@ -115,6 +126,21 @@ int uapki_key_get_csr (
     if (!aid_signalgo.isPresent()) {
         DO(get_default_signalgo(*storage, aid_signalgo.algorithm));
     }
+    if (oid_is_equal(OID_RSA_PSS, aid_signalgo.algorithm.c_str())) {
+        //  RSASSA-PSS: the parameters are present with a signature value (RFC 4055, 3.1). Without "signAlgoParams" they
+        //  are those of SIGN: SHA-256, MGF1 with it, the salt of its length. The key signs with such a salt only
+        HashAlg hash_algo = HashAlg::HASH_ALG_UNDEFINED;
+        size_t salt_len = 0;
+        if (!aid_signalgo.baParameters) {
+            DO(Verify::rsaPssParamsEncode(HashAlg::HASH_ALG_SHA256, &aid_signalgo.baParameters));
+        }
+        else if (
+            (Verify::rsaPssParamsDecode(aid_signalgo.baParameters, hash_algo, salt_len) != RET_OK) ||
+            (salt_len != hash_get_size(hash_algo))
+        ) {
+            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+        }
+    }
 
     ret = !ParsonHelper::jsonObjectGetBoolean(joParams, "ignoreProviderGetCsr", false)
         ? storage->keyGetCsr(
@@ -132,6 +158,8 @@ int uapki_key_get_csr (
         DO(build_csr(
             *storage,
             aid_signalgo,
+            sba_subject.get(),
+            sba_attrs.get(),
             &sba_csr
         ));
         break;

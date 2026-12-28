@@ -311,7 +311,7 @@ int uapki_verify_csr (Context& context, JSON_Object* joParams, JSON_Object* joRe
 {
     (void)context;
     int ret = RET_OK;
-    SmartBA sba_encoded, sba_signvalue, sba_spki, sba_tbs;
+    SmartBA sba_encoded, sba_signparams, sba_signvalue, sba_spki, sba_tbs;
     const char* s_signalgo = nullptr;
     const char* s_statussign = "FAILED";
 
@@ -323,7 +323,11 @@ int uapki_verify_csr (Context& context, JSON_Object* joParams, JSON_Object* joRe
     DO(parse_csr_info(sba_tbs.get(), &sba_spki, joResult));
 
     s_signalgo = json_object_dotget_string(joResult, "signatureInfo.algorithm");
-    ret = Verify::verifySignature(s_signalgo, sba_tbs.get(), false, sba_spki.get(), sba_signvalue.get());
+    //  RSASSA-PSS is verified by the parameters of the signature algorithm (RFC 4055, 3.1)
+    if (oid_is_equal(OID_RSA_PSS, s_signalgo)) {
+        (void)sba_signparams.set(json_object_get_base64(json_object_get_object(joResult, "signatureInfo"), "parameters"));
+    }
+    ret = Verify::verifySignature(s_signalgo, sba_tbs.get(), false, sba_spki.get(), sba_signvalue.get(), nullptr, sba_signparams.get());
     if (ret == RET_OK) s_statussign = "VALID";
     else if (ret == RET_VERIFY_FAILED) s_statussign = "INVALID";
     DO_JSON(json_object_set_string(joResult, "statusSignature", s_statussign));

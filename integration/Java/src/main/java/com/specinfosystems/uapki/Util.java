@@ -27,6 +27,15 @@
 
 package com.specinfosystems.uapki;
 
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
+
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
 import java.util.List;
 
 final class Util {
@@ -41,6 +50,41 @@ final class Util {
 
     static <T> List<T> list(List<T> l) {
         return l == null ? List.of() : l;
+    }
+
+    /** Час з відповіді бібліотеки, UTC; null, якщо його немає */
+    static Instant time(String raw) {
+        return (raw == null || raw.isEmpty()) ? null : Uapki.convertUtcTimeToInstant(raw);
+    }
+
+    static String timeString(Instant time) {
+        return time == null ? null : DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC).format(time);
+    }
+
+    /** Число з hex-рядка; null, якщо його немає */
+    static BigInteger number(String hex) {
+        return (hex == null || hex.isEmpty()) ? null : new BigInteger(hex, 16);
+    }
+
+    static String toBase64(byte[] bytes) {
+        return Base64.getEncoder().encodeToString(bytes);
+    }
+
+    static byte[] fromBase64(String s) {
+        return Base64.getDecoder().decode(s);
+    }
+
+    /** Адреса position прямого буфера */
+    static Pointer address(ByteBuffer buffer) {
+        if (!buffer.isDirect())
+            throw new IllegalArgumentException("a direct buffer is required (ByteBuffer.allocateDirect, FileChannel.map)");
+        return Native.getDirectBufferPointer(buffer).share(buffer.position());
+    }
+
+    /** Адреса для запиту: hex, big-endian, розміром у вказівник */
+    static String hexAddress(Pointer ptr) {
+        long address = Pointer.nativeValue(ptr);
+        return Native.POINTER_SIZE == 8 ? String.format("%016X", address) : String.format("%08X", (int) address);
     }
 
     static byte[] bytes(byte[] b) {

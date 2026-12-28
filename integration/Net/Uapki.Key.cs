@@ -41,9 +41,32 @@ public partial class Uapki
         public string? Label { get; init; }
         public string? Application { get; init; }
         public string? CertId { get; init; }
+        //  "BUTTON", "BUTTON_EACH", "CONFIRM"; absent - the key needs no confirmation
+        [JsonPropertyName("presence")]
+        public string? PresenceRaw { get; init; }
 
         [JsonIgnore]
-        public  KeyAlgo KeyAlgo { get { return MechanismId.ToKeyAlgo(); } }
+        public KeyPresence Presence => ToKeyPresence(PresenceRaw);
+        //  The key signs only while the button of the token is pressed
+        [JsonIgnore]
+        public bool NeedsButton => Presence == KeyPresence.Button || Presence == KeyPresence.ButtonEach;
+        //  "9A", "9C", "9D", "9E" - the key is in this PIV slot of the token; null - an ordinary key
+        public string? PivSlot { get; init; }
+        /// <summary>The algorithms the key signs with (OID)</summary>
+        [JsonPropertyName("signAlgo")]
+        public List<string>? SignAlgoRaw { get; init; }
+        /// <summary>The public key; only when it is asked for (UpdateKeysInOpenedStorage)</summary>
+        public byte[]? PublicKey { get; init; }
+        /// <summary>The certificate of the selected key, if the library has it</summary>
+        public byte[]? Certificate { get; init; }
+
+        /// <summary>The algorithms the key signs with; the ones not known here are skipped</summary>
+        [JsonIgnore]
+        public List<SignAlgo> SignAlgos => (SignAlgoRaw ?? new List<string>()).Select(oid => oid.ToSignAlgo()).Where(algo => algo != SignAlgo.Unsupported).ToList();
+
+        [JsonIgnore]
+        //  The identifier of a key of SM2 is that of ECDSA, only the curve tells them apart
+        public  KeyAlgo KeyAlgo { get { return ParameterId == KeyParameter.Sm2.Oid() ? KeyAlgo.Sm2 : MechanismId.ToKeyAlgo(); } }
         [JsonIgnore]
         public  KeyParameter KeyParam { get { return ParameterId.ToKeyParameter(); } }
 
@@ -160,8 +183,8 @@ public partial class Uapki
                         return KeyUsage.Signature;
                     if ((Label?.StartsWith("KEP") == true) || (Label?.Equals("KM AFD2") == true))
                     {
-                        if (KeyAlgo != KeyAlgo.Rsa) return KeyUsage.KeyAgreement;
-                        else return KeyUsage.KeyEncipherment;
+                        if (KeyAlgo == KeyAlgo.Rsa || KeyAlgo.IsKem()) return KeyUsage.KeyEncipherment;
+                        else return KeyUsage.KeyAgreement;
                     }
                 }
 
@@ -181,31 +204,17 @@ public partial class Uapki
         public List<Key>? Keys { get; init; }
     }
 
-    private class KeysResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public KeysList? Result { get; init; }
-    }
-
-    public void UpdateKeysInOpenedStorage(bool withCerts = false)
+    /// <param name="withCerts">with the certificates of every key</param>
+    /// <param name="returnPublicKey">with the public key of every key</param>
+    public void UpdateKeysInOpenedStorage(bool withCerts = false, bool returnPublicKey = false)
     {
         CheckInit();
         CheckStorage();
 
-        string keys_cmd = Request("KEYS");
-
-        var ret = JsonSerializer.Deserialize(Process(keys_cmd), jsonCtx.KeysResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        if (ret.Result!.Keys is null)
+        var keys = Call(Request("KEYS", p =>
         {
-            OpenedKeyStorage!.Storage.Keys = new List<Key>();
-            return;
-        }
-
-        var keys = ret.Result!.Keys;
+            if (returnPublicKey) p.WriteBoolean("returnPublicKey", true);
+        }), jsonCtx.KeysList).Keys ?? new List<Key>();
 
         if (withCerts)
         {
@@ -224,64 +233,66 @@ public partial class Uapki
         OpenedKeyStorage!.Storage.Keys = keys;
     }
 
-    private class SelectKeyResult
+    internal static KeyPresence ToKeyPresence(string? value) => value switch
     {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public Key? Result { get; init; }
+        "BUTTON" => KeyPresence.Button,
+        "BUTTON_EACH" => KeyPresence.ButtonEach,
+        "CONFIRM" => KeyPresence.Confirm,
+        _ => KeyPresence.None
+    };
+
+    //  What the selected key needs right now to do its operation (the method KEY_STATE)
+    public class KeyState
+    {
+        [JsonPropertyName("presence")]
+        public string? PresenceRaw { get; init; }
+        //  The button of the token is being pressed; null - the key has no button to ask about
+        public bool? ButtonPressed { get; init; }
+        //  The key will sign now
+        public bool Ready { get; init; } = true;
+
+        [JsonIgnore]
+        public KeyPresence Presence => ToKeyPresence(PresenceRaw);
     }
 
-    public class ParametersId
+    //  The state of the selected key. For a key with NeedsButton: ask before signing and while waiting for the
+    //  user - Ready tells that the button is pressed (ButtonEach: and this press is not used yet)
+    public KeyState GetKeyState()
     {
-        public string Id { get; init; } = string.Empty;
+        CheckInit();
+        CheckStorage();
+
+        return Call(Request("KEY_STATE"), jsonCtx.KeyState);
     }
 
-    public class IdRequest
+    private void SelectKeyRequest(string name, string value)
     {
-        public string? Method { get; init; }
-        public ParametersId Parameters { get; init; } = new ParametersId();
+        CheckInit();
+        CheckStorage();
+
+        //  The library has no key or another key selected when the request or reading its certificate fails:
+        //  the key selected before is not kept here
+        SelectedKey = null;
+        SetSelectedKey(Call(Request("SELECT_KEY", p => p.WriteString(name, value)), jsonCtx.Key));
+    }
+
+    private void SetSelectedKey(Key key)
+    {
+        SelectedKey = new SelectedKeyInfo()
+        {
+            Key = key,
+            Cert = key.CertId is not null ? GetCertInfo(key.CertId) : null
+        };
     }
 
     public void SelectKeyByCert(string certId)
     {
-        CheckInit();
-        CheckStorage();
-
-        string select_cmd = Request("SELECT_KEY", p => p.WriteString("certId", certId));
-
-        //  The library has no key or another key selected when the request or reading its certificate fails:
-        //  the key selected before is not kept here
-        SelectedKey = null;
-        var ret = JsonSerializer.Deserialize(Process(select_cmd), jsonCtx.SelectKeyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        SelectedKey = new SelectedKeyInfo()
-        {
-            Key = ret.Result,
-            Cert = ret.Result?.CertId is not null ? GetCertInfo(ret.Result.CertId) : null
-        };
+        SelectKeyRequest("certId", certId);
     }
 
     public void SelectKey(string keyId)
     {
-        CheckInit();
-        CheckStorage();
-
-        string select_cmd = Request("SELECT_KEY", p => p.WriteString("id", keyId));
-
-        //  The library has no key or another key selected when the request or reading its certificate fails:
-        //  the key selected before is not kept here
-        SelectedKey = null;
-        var ret = JsonSerializer.Deserialize(Process(select_cmd), jsonCtx.SelectKeyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
-
-        SelectedKey = new SelectedKeyInfo()
-        {
-            Key = ret.Result,
-            Cert = ret.Result?.CertId is not null ? GetCertInfo(ret.Result.CertId) : null
-        };
+        SelectKeyRequest("id", keyId);
     }
 
     public void SelectKey(Key key)
@@ -296,15 +307,9 @@ public partial class Uapki
 
         var res = Process(select_cmd);
 
-        var ret = JsonSerializer.Deserialize(res, jsonCtx.SelectKeyResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode == 0)
-        {
-            SelectedKey = new SelectedKeyInfo()
-            {
-                Key = ret.Result,
-                Cert = ret.Result?.CertId is not null ? GetCertInfo(ret.Result.CertId) : null
-            };
-        }
+        using var response = JsonDocument.Parse(res);
+        if (ErrorCodeOf(response) == 0)
+            SetSelectedKey(ResultOf(response, jsonCtx.Key) ?? throw UnexpectedResponse());
 
         return res;
     }
@@ -314,11 +319,7 @@ public partial class Uapki
         CheckInit();
         CheckStorage(KeyStorageOpenMode.RW);
 
-        string delete_key_cmd = Request("DELETE_KEY", p => p.WriteString("id", key.Id));
-
-        var ret = JsonSerializer.Deserialize(Process(delete_key_cmd), jsonCtx.ErrorCodeResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+        Call(Request("DELETE_KEY", p => p.WriteString("id", key.Id)));
 
         if (SelectedKey?.Key?.Id == key.Id)
             SelectedKey = null;
@@ -329,35 +330,101 @@ public partial class Uapki
         public string? Id { get; init; }
     }
 
-    private class KeyIdResult
-    {
-        public int ErrorCode { get; init; }
-        public string? Method { get; init; }
-        public KeyId? Result { get; init; }
-    }
-
-    public string GenerateKey(string label, string application, string mechanism, string parameter, bool isKep)
+    //  pivSlot: "9A", "9C", "9D", "9E" - the key is generated in this PIV slot (StorageInfo.Piv), which has to be
+    //  empty; the label and isKep are not used then. The certificate of the key goes to the slot by itself
+    public string GenerateKey(string label, string application, string mechanism, string parameter, bool isKep, string? pivSlot = null)
     {
         CheckStorage(KeyStorageOpenMode.RW);
 
-        string gen_key_cmd = Request("CREATE_KEY", p =>
+        return CallForKeyId(Request("CREATE_KEY", p =>
         {
             p.WriteString("mechanismId", mechanism);
             p.WriteString("parameterId", parameter);
             p.WriteString("label", label);
             p.WriteString("application", application);
-            p.WriteStartObject("flags");
-            p.WriteBoolean("keyAgreement", isKep);
-            p.WriteEndObject();
-        });
+            WriteOptional(p, "pivSlot", pivSlot);
+            WriteKeyFlags(p, isKep);
+        }));
+    }
 
-        var ret = JsonSerializer.Deserialize(Process(gen_key_cmd), jsonCtx.KeyIdResult) ?? throw new UapkiException(0x2001);
-        if (ret.ErrorCode != 0)
-            throw new UapkiException(ret.ErrorCode);
+    private static void WriteKeyFlags(Utf8JsonWriter p, bool isKep)
+    {
+        p.WriteStartObject("flags");
+        p.WriteBoolean("keyAgreement", isKep);
+        p.WriteEndObject();
+    }
 
-        if (ret.Result?.Id is null)
-            throw new UapkiException(0x2001);
+    private string CallForKeyId(string request)
+    {
+        return Call(request, jsonCtx.KeyId).Id ?? throw UnexpectedResponse();
+    }
 
-        return ret.Result.Id;
+    //  The selected key as PKCS #8 PrivateKeyInfo, not encrypted (the method EXPORT_KEY). Only a storage that
+    //  gives its keys out has it - a file storage; a token throws NOT_SUPPORTED. The caller holds the key in
+    //  memory until ImportKey and wipes the array after that (Array.Clear)
+    public byte[] ExportKey()
+    {
+        CheckInit();
+        CheckStorage();
+
+        return CallForBytes(Request("EXPORT_KEY"));
+    }
+
+    /// <summary>An exported key: PKCS #8 EncryptedPrivateKeyInfo and the algorithms (OID) it is encrypted with</summary>
+    public class ExportedKey
+    {
+        public byte[] Bytes { get; init; } = Array.Empty<byte>();
+        public string Cipher { get; init; } = string.Empty;
+        public string Kdf { get; init; } = string.Empty;
+        public int Iterations { get; init; }
+    }
+
+    //  The selected key encrypted with the password. cipher, kdf (OID) and iterations: null - the defaults of the library
+    public ExportedKey ExportKey(string password, string? cipher = null, string? kdf = null, int? iterations = null)
+    {
+        CheckInit();
+        CheckStorage();
+
+        return Call(Request("EXPORT_KEY", p =>
+        {
+            p.WriteString("password", password);
+            WriteOptional(p, "cipher", cipher);
+            WriteOptional(p, "kdf", kdf);
+            WriteOptional(p, "iterations", iterations);
+        }), jsonCtx.ExportedKey);
+    }
+
+    //  Writes a key to the opened storage from PKCS #8 - what ExportKey gives (the method IMPORT_KEY): PrivateKeyInfo
+    //  or, with its password, EncryptedPrivateKeyInfo. The key becomes the selected one; its identifier is returned.
+    //  One session has one opened storage, so a key is carried in three steps: ExportKey from the first storage,
+    //  closing it and opening the second, ImportKey
+    public string ImportKey(byte[] privateKeyInfo, string label, bool isKep, string? password = null)
+    {
+        CheckStorage(KeyStorageOpenMode.RW);
+
+        return CallForKeyId(Request("IMPORT_KEY", p =>
+        {
+            p.WriteBase64String("bytes", privateKeyInfo);
+            WriteOptional(p, "password", password);
+            p.WriteString("label", label);
+            WriteKeyFlags(p, isKep);
+        }));
+    }
+
+    /// <summary>
+    /// Prepares the selected key for use (the method INIT_KEY_USAGE); most storages do not need it. parameters - what
+    /// the storage needs, a JSON object
+    /// </summary>
+    public void InitKeyUsage(string? parameters = null)
+    {
+        CheckInit();
+        CheckStorage();
+
+        using var doc = JsonDocument.Parse(parameters ?? "{}");
+        Call(Request("INIT_KEY_USAGE", p =>
+        {
+            foreach (var parameter in doc.RootElement.EnumerateObject())
+                parameter.WriteTo(p);
+        }));
     }
 }

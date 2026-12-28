@@ -89,6 +89,11 @@ namespace AttributeHelper {
         const ByteArray* baEncoded,
         std::string& contentType
     );
+    //  IssuerSerial (RFC 5035): xades:IssuerSerialV2 has it apart from ESSCertIDv2
+    int decodeIssuerSerial (
+        const ByteArray* baEncoded,
+        AttrCertId::IssuerSerial& issuerSerial
+    );
     int decodeMessageDigest (
         const ByteArray* baEncoded,
         ByteArray** baMessageDigest
@@ -96,6 +101,11 @@ namespace AttributeHelper {
     int decodeOtherHash (
         const ByteArray* baEncoded,
         OtherHash& otherHash
+    );
+    int decodeAlgorithmProtection (
+        const ByteArray* baEncoded,
+        UapkiNS::AlgorithmIdentifier& digestAlgorithm,
+        UapkiNS::AlgorithmIdentifier& signatureAlgorithm
     );
     int decodeSignaturePolicy (
         const ByteArray* baEncoded,
@@ -122,8 +132,11 @@ namespace AttributeHelper {
         const std::vector<OtherCertId>& otherCertIds,
         ByteArray** baEncoded
     );
+    //  sigPolicyHash: the hash algorithm and a zero-hash value of hashSize bytes (EN 319 122-1, 5.2.9.1)
     int encodeSignaturePolicy (
         const std::string& sigPolicyId,
+        const UapkiNS::AlgorithmIdentifier& hashAlgorithm,
+        const size_t hashSize,
         ByteArray** baEncoded
     );
     int encodeSigningCertificate (

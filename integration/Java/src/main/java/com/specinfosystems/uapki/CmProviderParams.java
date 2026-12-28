@@ -38,7 +38,8 @@ public class CmProviderParams {
     }
 
     /**
-     * @param lib ім'я бібліотеки провайдера без префікса і розширення (наприклад, "cm-pkcs12")
+     * @param lib назва провайдера: вбудованого в бібліотеку uapki ("cm-pkcs12", "cm-pkcs11") або бібліотеки
+     *            провайдера в каталозі cmProviders.dir, без префікса і розширення (наприклад, "cm-almaz1c")
      */
     public CmProviderParams(String lib) {
         this.lib = lib;

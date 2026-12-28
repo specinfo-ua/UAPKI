@@ -86,7 +86,7 @@ public final class Certificate {
         String edrpou;
         String eddr;
         String nbu;
-        String spmf;
+        String spfm;
         String org;
         String unit;
         String user;
@@ -223,7 +223,7 @@ public final class Certificate {
                                 case "1.2.804.2.1.1.1.11.1.4.1.1": d.drfo = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.2.1": d.edrpou = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.3.1": d.nbu = attrib.value(); break;
-                                case "1.2.804.2.1.1.1.11.1.4.4.1": d.spmf = attrib.value(); break;
+                                case "1.2.804.2.1.1.1.11.1.4.4.1": d.spfm = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.5.1": d.org = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.6.1": d.unit = attrib.value(); break;
                                 case "1.2.804.2.1.1.1.11.1.4.7.1": d.user = attrib.value(); break;
@@ -307,7 +307,7 @@ public final class Certificate {
     public String edrpou() { return derived().edrpou; }
     public String eddr() { return derived().eddr; }
     public String nbu() { return derived().nbu; }
-    public String spmf() { return derived().spmf; }
+    public String spfm() { return derived().spfm; }
     public String org() { return derived().org; }
     public String unit() { return derived().unit; }
     public String user() { return derived().user; }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -31,6 +31,8 @@
 #include "content-hasher.h"
 #include "oid-utils.h"
 #include "parson-helper.h"
+#include "cer-store.h"
+#include "uapki-ns-verify.h"
 
 
 #define DEBUG_OUTCON(expression)
@@ -43,10 +45,44 @@ using namespace std;
 using namespace UapkiNS;
 
 
+//  The octets of the public key of the signer by "signerPubkey": "certificate", "certId" or "spki", as in VERIFY
+static int get_signer_pubkey (Context& context, JSON_Object* joSignerPubkey, ByteArray** baPubkey)
+{
+    int ret = RET_OK;
+    SmartBA sba_pubdata, sba_rsae;
+    Cert::CerItem* cer_parsed = nullptr;
+    Cert::CerItem* cer_item = nullptr;
+    SignAlg key_algo = SIGN_UNDEFINED;
+    EcParamsId ec_paramsid = EC_PARAMS_ID_UNDEFINED;
+
+    if (sba_pubdata.set(json_object_get_base64(joSignerPubkey, "certificate"))) {
+        DO(Cert::parseCert(sba_pubdata.get(), &cer_parsed));
+        cer_item = cer_parsed;
+    }
+    else if (sba_pubdata.set(json_object_get_base64(joSignerPubkey, "certId"))) {
+        Cert::CerStore* cer_store = context.cerStore();
+        if (!cer_store) {
+            SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+        }
+        DO(cer_store->getCertByCertId(sba_pubdata.get(), &cer_item));
+    }
+    else if (!sba_pubdata.set(json_object_get_base64(joSignerPubkey, "spki"))) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
+
+    DO(Verify::parseSpki((cer_item) ? cer_item->getSpki() : sba_pubdata.get(), &key_algo, &ec_paramsid, baPubkey, &sba_rsae));
+
+cleanup:
+    delete cer_parsed;
+    return ret;
+}
+
 int uapki_digest (Context& context, JSON_Object* joParams, JSON_Object* joResult)
 {
-    (void)context;
     int ret = RET_OK;
+    //  For a signature algorithm that signs the message itself (ML-DSA, DSTU 9212): the message representative
+    std::vector<uint8_t> mu_prefix;
+    bool is_mu = false;
     const char* s_hashalgo = nullptr;
     const char* s_signalgo = nullptr;
     HashAlg hash_algo = HashAlg::HASH_ALG_UNDEFINED;
@@ -60,7 +96,19 @@ int uapki_digest (Context& context, JSON_Object* joParams, JSON_Object* joResult
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
-    hash_algo = hash_from_oid((s_hashalgo) ? s_hashalgo : s_signalgo);
+    if (s_signalgo && signature_signs_message(s_signalgo)) {
+        //  ML-DSA: what the key signs in place of the hash is the message representative (FIPS 204, external mu).
+        //  It depends on the public key of the signer, which is given by "signerPubkey"
+        SmartBA sba_pubkey;
+        DO(get_signer_pubkey(context, json_object_get_object(joParams, "signerPubkey"), &sba_pubkey));
+        DO(Verify::messageRepresentativePrefix(s_signalgo, sba_pubkey.get(), mu_prefix, hash_algo));
+        is_mu = true;
+        DO_JSON(json_object_set_string(joResult, "signAlgo", s_signalgo));
+        DO_JSON(json_object_set_boolean(joResult, "messageRepresentative", 1));
+    }
+    else {
+        hash_algo = hash_from_oid((s_hashalgo) ? s_hashalgo : s_signalgo);
+    }
     if (hash_algo == HashAlg::HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }
@@ -89,9 +137,16 @@ int uapki_digest (Context& context, JSON_Object* joParams, JSON_Object* joResult
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
 
-    DO(content_hasher.digest(hash_algo));
-
-    DO_JSON(json_object_set_base64(joResult, "bytes", content_hasher.getHashValue()));
+    if (is_mu) {
+        SmartBA sba_hash, sba_mu;
+        DO(content_hasher.digestWithAffixes(hash_algo, mu_prefix, std::vector<uint8_t>(), &sba_hash));
+        DO(Verify::messageRepresentativeFinish(s_signalgo, sba_hash.get(), &sba_mu));
+        DO_JSON(json_object_set_base64(joResult, "bytes", sba_mu.get()));
+    }
+    else {
+        DO(content_hasher.digest(hash_algo));
+        DO_JSON(json_object_set_base64(joResult, "bytes", content_hasher.getHashValue()));
+    }
 
 cleanup:
     return ret;

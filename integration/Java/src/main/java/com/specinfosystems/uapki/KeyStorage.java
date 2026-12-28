@@ -46,6 +46,19 @@ public final class KeyStorage {
     private int passwordAttemptsLeft = 255;
     private int passwordMinLen = 6;
     private int passwordMaxLen = 64;
+    private String module;
+    private String flags;
+    private Long maxSessionCount;
+    private Long sessionCount;
+    private Long maxRwSessionCount;
+    private Long rwSessionCount;
+    private Long totalPublicMemory;
+    private Long freePublicMemory;
+    private Long totalPrivateMemory;
+    private Long freePrivateMemory;
+    private String hardwareVersion;
+    private String firmwareVersion;
+    private String utcTime;
 
     private transient String providerId = "";
     private transient List<Key> keys;
@@ -82,6 +95,24 @@ public final class KeyStorage {
     public int passwordAttemptsLeft() { return passwordAttemptsLeft; }
     public int passwordMinLen() { return passwordMinLen; }
     public int passwordMaxLen() { return passwordMaxLen; }
+
+    //  Відомості, які має лише токен PKCS #11 (STORAGES, STORAGE_INFO)
+    /** Модуль PKCS #11 токена */
+    public String module() { return module; }
+    /** Прапорці токена (CK_TOKEN_INFO), hex */
+    public String flags() { return flags; }
+    public Long maxSessionCount() { return maxSessionCount; }
+    public Long sessionCount() { return sessionCount; }
+    public Long maxRwSessionCount() { return maxRwSessionCount; }
+    public Long rwSessionCount() { return rwSessionCount; }
+    public Long totalPublicMemory() { return totalPublicMemory; }
+    public Long freePublicMemory() { return freePublicMemory; }
+    public Long totalPrivateMemory() { return totalPrivateMemory; }
+    public Long freePrivateMemory() { return freePrivateMemory; }
+    public String hardwareVersion() { return hardwareVersion; }
+    public String firmwareVersion() { return firmwareVersion; }
+    /** Годинник токена, як він його подає (YYYYMMDDhhmmss00); порожній - годинника немає */
+    public String utcTime() { return utcTime; }
 
     /**
      * @return ідентифікатор провайдера сховища

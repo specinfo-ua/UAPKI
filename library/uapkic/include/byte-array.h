@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * Copyright 2016 PrivatBank IT <acsk@privatbank.ua>
  * 
  * Redistribution and use in source and binary forms, with or without 
@@ -75,18 +75,6 @@ UAPKIC_EXPORT ByteArray* ba_alloc_from_str(const char* str);
 UAPKIC_EXPORT ByteArray *ba_copy_with_alloc(const ByteArray *in, size_t off, size_t len);
 
 /**
- * Зберігає дані в існуючий контекст масиву байтів.
- *
- * @param buf масив байтів
- * @param buf_len розмір масиву байтів
- * @param ba контекст масиву байтів
- * @return код помилки
- */
-UAPKIC_EXPORT int ba_from_uint8(const uint8_t *buf, size_t buf_len, ByteArray *ba);
-UAPKIC_EXPORT int ba_from_hex(const char* str, ByteArray* ba);
-UAPKIC_EXPORT int ba_from_base64(const char* str, ByteArray* ba);
-
-/**
  * Повертає дані, які зберігає контекст масиву байтів.
  * Не виділяє пам'ять.
  *
@@ -111,8 +99,6 @@ UAPKIC_EXPORT int ba_to_uint8_with_alloc(const ByteArray* ba, uint8_t** buf, siz
 UAPKIC_EXPORT int ba_to_base64_with_alloc(const ByteArray* ba, char** str);
 
 UAPKIC_EXPORT int ba_to_hex_with_alloc(const ByteArray* ba, char** str);
-
-UAPKIC_EXPORT int ba_to_str_with_alloc(const ByteArray* ba, size_t off, size_t len, char** str);
 
 UAPKIC_EXPORT int ba_to_base64(const ByteArray* ba, char* str, size_t* outlen);
 
@@ -143,8 +129,6 @@ UAPKIC_EXPORT int ba_copy(const ByteArray *in, size_t in_off, size_t len, ByteAr
 UAPKIC_EXPORT int ba_append(const ByteArray *in, size_t in_off, size_t len, ByteArray *out);
 
 UAPKIC_EXPORT int ba_change_len(ByteArray *ba, size_t len);
-
-UAPKIC_EXPORT int ba_trim_leading_zeros_le(ByteArray* ba);
 
 UAPKIC_EXPORT int ba_swap(const ByteArray* a);
 

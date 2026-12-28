@@ -30,6 +30,7 @@
 #include <string.h>
 #include "cer-item.h"
 #include "ba-utils.h"
+#include "cert-path-constraints.h"
 #include "dstu-ns.h"
 #include "extension-helper.h"
 #include "macros-internal.h"
@@ -192,45 +193,40 @@ static int encode_issuer_and_sn (
     return RET_OK;
 }   //  encode_issuer_and_sn
 
-//  Extensions that may be critical: as X509_supported_extension() of OpenSSL, without those the library does not process
-//  (name constraints, policy constraints and mappings, inhibitAnyPolicy, proxy, RFC 3779, Netscape)
-//  The supported critical extensions of EU DSS (SupportedCriticalExtensions of its default validation policy),
-//  plus the extensions the library processes; policyMappings is not supported (as EU DSS)
-static const char* KNOWN_EXTENSIONS[] = {
+//  Extensions that may be critical: the ones the library processes, all that RFC 5280, 4.2 requires an application to
+//  recognize among them
+static const vector<const char*> KNOWN_EXTENSIONS = {
     OID_X509v3_KeyUsage,
     OID_X509v3_CertificatePolicies,
     OID_X509v3_SubjectAlternativeName,
     OID_X509v3_BasicConstraints,
-    OID_X509v3_NameConstraints,         //  EU DSS
-    OID_X509v3_PolicyConstraints,       //  EU DSS
+    OID_X509v3_NameConstraints,         //  cert-path-constraints.cpp
+    OID_X509v3_PolicyConstraints,       //  cert-path-constraints.cpp
+    OID_X509v3_PolicyMappings,          //  cert-path-constraints.cpp
+    OID_X509v3_InhibitAnyPolicy,        //  cert-path-constraints.cpp
     OID_X509v3_ExtendedKeyUsage,
     OID_X509v3_CRLDistributionPoints,
-    OID_X509v3_InhibitAnyPolicy,        //  EU DSS
-    OID_PKIX_QcStatements,              //  EU DSS: a qualified certificate (ETSI EN 319 412-5)
-    OID_PKIX_OcspNoCheck,               //  processed by the library (no revocation check)
-    OID_X509v3_NoRevAvail,              //  processed by the library (no revocation check)
-    OID_ETSI_EXT_VALASSURED_ST_CERTS    //  processed by the library (no revocation check)
+    OID_PKIX_QcStatements,              //  a qualified certificate (ETSI EN 319 412-5)
+    OID_PKIX_OcspNoCheck,               //  no revocation check
+    OID_X509v3_NoRevAvail,              //  no revocation check
+    OID_ETSI_EXT_VALASSURED_ST_CERTS    //  no revocation check
 };
 
-static bool unknown_critical_extension (
+//  RFC 9608, 3: with noRevAvail no id-ad-ocsp is allowed, whatever its accessLocation is
+static bool has_ocsp_access (
     const Extensions_t* extns
 )
 {
-    for (int i = 0; i < extns->list.count; i++) {
-        const Extension_t* extn = extns->list.array[i];
-        if (!extn || !extn->critical || !*extn->critical) continue;
-
-        bool known = false;
-        for (const auto& it : KNOWN_EXTENSIONS) {
-            if (OID_is_equal_oid(&extn->extnID, it)) {
-                known = true;
-                break;
-            }
-        }
-        if (!known) return true;
+    SmartBA sba_value;
+    if (Util::extnValueFromExtensions(extns, OID_PKIX_AuthorityInfoAccess, nullptr, &sba_value) != RET_OK) return false;
+    SubjectInfoAccess_t* info_access = (SubjectInfoAccess_t*)asn_decode_ba_with_alloc(get_SubjectInfoAccess_desc(), sba_value.get());
+    bool rv = false;
+    for (int i = 0; info_access && (i < info_access->list.count); i++) {
+        rv |= OID_is_equal_oid(&info_access->list.array[i]->accessMethod, OID_PKIX_OCSP);
     }
-    return false;
-}   //  unknown_critical_extension
+    asn_free(get_SubjectInfoAccess_desc(), info_access);
+    return rv;
+}   //  has_ocsp_access
 
 static int extkeyusage_from_extns (
     const Extensions_t* extns,
@@ -378,14 +374,17 @@ CerItem::CerItem (void)
     , m_NoRevocationCheck(false)
     , m_OcspNoCheckExtn(false)
     , m_NoRevAvailExtn(false)
+    , m_NoRevAvailMisused(false)
     , m_TrustedInit(false)
     , m_TrustListSigner(false)
     , m_VerifyStatus(VerifyStatus::UNDEFINED)
     , m_VerifyError(RET_OK)
     , m_CertStatusByCrl(ValidationType::CRL)
     , m_CertStatusByOcsp(ValidationType::OCSP)
+    , m_InBundle(false)
     , m_MarkedToRemove(false)
     , m_UniqueKeyId(true)
+    , m_DocumentId(0)
 {
 }
 
@@ -565,6 +564,19 @@ bool CerItem::hasActiveTrustService (
     return false;
 }
 
+uint64_t CerItem::expiredCertsSince (
+        const uint64_t msTime
+) const
+{
+    const std::shared_ptr<const TrustServices> services = getTrustServices();
+    if (!services) return 0;
+    for (const auto& it : *services) {
+        const TrustService::Period* period = (it.isCa() || (it.type.find("Certstatus/") != std::string::npos)) ? it.periodAt(msTime) : nullptr;
+        if (period && (period->msExpiredCertsSince > 0)) return period->msExpiredCertsSince;
+    }
+    return 0;
+}
+
 void CerItem::setTrustServices (
         const std::shared_ptr<const TrustServices>& trustServices
 )
@@ -602,7 +614,7 @@ bool TrustService::sameProvider (const TrustService& other) const
 {
     if (listId != other.listId) return false;
     if (!tspId.empty() && !other.tspId.empty()) return (tspId == other.tspId);
-    return !tspName.empty() && (tspName == other.tspName);
+    return !tspName.empty() && CertValidator::sameText(tspName, other.tspName);
 }
 
 void CerItem::setUniqueKeyId (
@@ -614,7 +626,7 @@ void CerItem::setUniqueKeyId (
 
 int CerItem::verify (
         const CerItem* cerIssuer,
-        const bool force
+        VerifyStatus* verifyStatus
 )
 {
     lock_guard<mutex> lock(m_Mutex);
@@ -622,45 +634,30 @@ int CerItem::verify (
     if (!cerIssuer) return RET_OK;
     //  A trust anchor is not verified by a signature (RFC 5280, 6.1): the certificate is trusted itself
     if ((cerIssuer == this) && !m_SelfSigned && isTrustAnchorCandidate()) {
-        m_VerifyIssuer.clear();
-        m_VerifyError = RET_OK;
-        m_VerifyStatus.store(VerifyStatus::VALID);
+        if (verifyStatus) *verifyStatus = VerifyStatus::VALID;
         return RET_OK;
     }
-    std::string issuerKey((const char*)ba_get_buf_const(cerIssuer->getSpki()),
-                          ba_get_len(cerIssuer->getSpki()));
-    issuerKey.push_back(cerIssuer->keyUsageByBit(KeyUsage_keyCertSign) ? 1 : 0);
-    if (!force && m_VerifyIssuer == issuerKey &&
-            m_VerifyStatus.load() > VerifyStatus::INDETERMINATE) {
-        return m_VerifyError;
-    }
-    // Publish only the completed verdict; readers must not see an in-progress
-    // INDETERMINATE value while another request rechecks this certificate.
-    VerifyStatus status = VerifyStatus::FAILED;
-
-    int ret = verifySignatureBy(cerIssuer->getSpki());
-    switch (ret) {
-    case RET_OK:
-        status = VerifyStatus::VALID;
-        break;
-    case RET_VERIFY_FAILED:
-        status = VerifyStatus::INVALID;
-        break;
-    default:
-        status = VerifyStatus::FAILED;
-        break;
-    }
-
-    if (status == VerifyStatus::VALID) {
-        if (!cerIssuer->keyUsageByBit(KeyUsage_keyCertSign)) {
-            status = VerifyStatus::VALID_WITHOUT_KEYUSAGE;
+    //  RFC 5280, 6.1.4 (n): "If a key usage extension is present, verify that the keyCertSign bit is set"
+    const bool may_sign_certs = (cerIssuer->getKeyUsage() == 0) || cerIssuer->keyUsageByBit(KeyUsage_keyCertSign);
+    std::string issuerKey((const char*)ba_get_buf_const(cerIssuer->getSpki()), ba_get_len(cerIssuer->getSpki()));
+    issuerKey.push_back(may_sign_certs ? 1 : 0);
+    if (m_VerifyIssuer != issuerKey) {
+        m_VerifyError = verifySignatureBy(cerIssuer->getSpki());
+        m_VerifyIssuer = issuerKey;
+        switch (m_VerifyError) {
+        case RET_OK:
+            m_VerifyStatus = may_sign_certs ? VerifyStatus::VALID : VerifyStatus::VALID_WITHOUT_KEYUSAGE;
+            break;
+        case RET_VERIFY_FAILED:
+            m_VerifyStatus = VerifyStatus::INVALID;
+            break;
+        default:
+            m_VerifyStatus = VerifyStatus::FAILED;
+            break;
         }
     }
-
-    m_VerifyIssuer = issuerKey;
-    m_VerifyError = ret;
-    m_VerifyStatus.store(status);
-    return ret;
+    if (verifyStatus) *verifyStatus = m_VerifyStatus;
+    return m_VerifyError;
 }
 
 int CerItem::verifySignatureBy (
@@ -736,25 +733,10 @@ HashAlg CerItem::getOcspHashAlgo (void) const
 
 string CerItem::generateFileName (void) const
 {
-    SmartBA sba_issuerandsn, sba_hashvalue;
-    int ret = getIssuerAndSN(&sba_issuerandsn);
-    if (ret != RET_OK) return string();
-    ret = ::hash(HASH_ALG_SHA1, sba_issuerandsn.get(), &sba_hashvalue);
-    if (ret != RET_OK) return string();
-
-    string s_keyid = Util::baToHex(m_KeyId);
-    string s_authkeyid = Util::baToHex(m_AuthorityKeyId);
-    string s_hashvalue = Util::baToHex(sba_hashvalue.get());
-    if (s_keyid.empty() || s_authkeyid.empty() || s_hashvalue.empty()) return string();
-    if (s_authkeyid.length() > 8) {
-        s_authkeyid.resize(8);
-    }
-    if (s_keyid.length() > 8) {
-        s_keyid.resize(8);
-    }
-
-    const string rv_s = s_authkeyid + string("-") + s_keyid + string("-") + s_hashvalue + string(CER_EXT);
-    return rv_s;
+    //  The files of the certificates of one key are side by side; a part of the certId (64 bits of SHA-256 of the whole
+    //  certificate) makes the name of every certificate its own, also when the issuer and the serial number are the same
+    static const size_t KEYID_LEN = 8, CERTID_LEN = 16;
+    return Util::baToHex(m_KeyId).substr(0, KEYID_LEN) + string("-") + Util::baToHex(m_CertId).substr(0, CERTID_LEN) + string(CER_EXT);
 }
 
 int CerItem::getIssuerAndSN (
@@ -772,6 +754,11 @@ bool CerItem::keyUsageByBit (
 {
     const uint32_t masked_bit = (uint32_t)(1 << bitNum);
     return ((m_KeyUsage & masked_bit) > 0);
+}
+
+bool CerItem::keyUsageAllowsSigning (void) const
+{
+    return (m_KeyUsage == 0) || keyUsageByBit(KeyUsage_digitalSignature) || keyUsageByBit(KeyUsage_nonRepudiation);
 }
 
 
@@ -1054,8 +1041,12 @@ int parseCert (
         }
     }
     if (cert_extkeyusage.isOcsp()) {
+        //  RFC 6960, 4.2.2.2.1: only for an authorized responder, "the value of the extension SHALL be NULL"
         SmartBA sba_tmpvalue;
-        if (Util::extnValueFromExtensions(extns, OID_PKIX_OcspNoCheck, nullptr, &sba_tmpvalue) == RET_OK) {
+        if (
+            (Util::extnValueFromExtensions(extns, OID_PKIX_OcspNoCheck, nullptr, &sba_tmpvalue) == RET_OK) &&
+            (sba_tmpvalue.size() == 2) && (sba_tmpvalue.buf()[0] == 0x05) && (sba_tmpvalue.buf()[1] == 0x00)
+        ) {
             cert_extkeyusage.set(ExtKeyUsageMask::OCSP_NO_CHECK);
         }
     }
@@ -1093,17 +1084,22 @@ int parseCert (
     cer_item->m_CertExtKeyUsage = cert_extkeyusage;
     cer_item->m_PublicKeySize = publickey_size(sba_pubkey.size(), is_dstu);
     cer_item->m_SelfSigned = is_selfsigned;
-    cer_item->m_UnknownCriticalExtension = unknown_critical_extension(extns);
+    cer_item->m_UnknownCriticalExtension = Util::hasUnknownCriticalExtension(extns, KNOWN_EXTENSIONS);
     for (const char* oid_extn : { OID_PKIX_OcspNoCheck, OID_ETSI_EXT_VALASSURED_ST_CERTS, OID_X509v3_NoRevAvail }) {
         SmartBA sba_tmpvalue;
         if (Util::extnValueFromExtensions(extns, oid_extn, nullptr, &sba_tmpvalue) == RET_OK) {
-            cer_item->m_NoRevocationCheck = true;
             if (oid_is_equal(oid_extn, OID_PKIX_OcspNoCheck)) {
                 cer_item->m_OcspNoCheckExtn = true;
+                continue;
             }
-            else if (oid_is_equal(oid_extn, OID_X509v3_NoRevAvail)) {
+            if (oid_is_equal(oid_extn, OID_X509v3_NoRevAvail)) {
                 cer_item->m_NoRevAvailExtn = true;
+                cer_item->m_NoRevAvailMisused = cert_extkeyusage.isCa() || has_ocsp_access(extns) ||
+                    Util::extensionFromExtensions(extns, OID_X509v3_CRLDistributionPoints) ||
+                    Util::extensionFromExtensions(extns, OID_X509v3_FreshestCRL);
+                if (cer_item->m_NoRevAvailMisused) continue;
             }
+            cer_item->m_NoRevocationCheck = true;
         }
     }
     cer_item->m_Uris = uris;

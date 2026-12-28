@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 The UAPKI Project Authors.
+ * Copyright 2026 The UAPKI Project Authors.
  * 
  * Redistribution and use in source and binary forms, with or without 
  * modification, are permitted provided that the following conditions are 
@@ -40,12 +40,33 @@
 #   if defined(__linux__)
 #       include <sys/syscall.h>
 #   endif
-#   if defined(__APPLE__) || defined(__FreeBSD__) || defined(__EMSCRIPTEN__)
+#   if defined(__APPLE__)
+#       include <TargetConditionals.h>
+#   endif
+#   if defined(__APPLE__) && TARGET_OS_IPHONE
+#       include <CommonCrypto/CommonRandom.h>
+#   elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__EMSCRIPTEN__)
 #       include <sys/random.h>
 #   endif
 #endif
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#   define CPU_RNG_X86
+#   include <immintrin.h>
+#   if defined(_MSC_VER) && !defined(__clang__)
+#       include <intrin.h>
+#   else
+#       include <cpuid.h>
+#   endif
+#elif defined(__aarch64__) && defined(__linux__)
+#   define CPU_RNG_ARM
+#   include <sys/auxv.h>
+#endif
+
 #include "entropy.h"
+#include "entropy-internal.h"
+#include "byte-array-internal.h"
+#include "self-test-internal.h"
 #include "jitterentropy.h"
 #include "pthread-internal.h"
 #include "word-internal.h"
@@ -96,8 +117,11 @@ static int os_prng(void *rnd, size_t size)
         size -= (size_t)n;
     }
     return RET_OK;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iOS: CCRandomGenerateBytes (getentropy у SDK iOS не оголошено) */
+    return (CCRandomGenerateBytes(p, size) == kCCSuccess) ? RET_OK : RET_OS_PRNG_ERROR;
 #elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__)
-    /* macOS, iOS, FreeBSD, OpenBSD, Emscripten: getentropy, не більше 256 байтів за виклик */
+    /* macOS, FreeBSD, OpenBSD, Emscripten: getentropy, не більше 256 байтів за виклик */
     while (size > 0) {
         const size_t chunk = (size > 256) ? 256 : size;
         if (getentropy(p, chunk) != 0) {
@@ -139,6 +163,10 @@ static int jent_init(int force)
 
 int entropy_get(ByteArray** entropy)
 {
+    if (self_test_require(SELF_TEST_ID_ENTROPY) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     int ret = RET_OK;
 #ifndef __EMSCRIPTEN__
     struct rand_data* jec = NULL;
@@ -170,52 +198,89 @@ cleanup:
     return ret;
 }
 
-int entropy_std(ByteArray* random)
+#if defined(CPU_RNG_X86)
+
+static int cpu_rng_available(void)
 {
-    return os_prng(random->buf, random->len);
-}
-
-int entropy_jitter(ByteArray* random)
-{
-#ifndef __EMSCRIPTEN__
-    int ret = RET_OK;
-    struct rand_data* jec = NULL;
-
-    DO(jent_init(0));
-    CHECK_NOT_NULL(jec = jent_entropy_collector_alloc(1, 0));
-    if (jent_read_entropy(jec, (char*)random->buf, random->len) != (ssize_t)random->len) {
-        SET_ERROR(RET_JITTER_RNG_ERROR);
-    }
-
-cleanup:
-    jent_entropy_collector_free(jec);
-    return ret;
+#if defined(_MSC_VER) && !defined(__clang__)
+    int info[4];
+    __cpuid(info, 1);
+    return (info[2] & (1 << 30)) != 0;
 #else
-    (void)random;
-    return RET_UNSUPPORTED;
+    unsigned int a, b, c, d;
+    return __get_cpuid(1, &a, &b, &c, &d) && ((c & (1u << 30)) != 0);
 #endif
 }
 
-int entropy_self_test(void)
+#if !defined(_MSC_VER) || defined(__clang__)
+__attribute__((target("rdrnd")))
+#endif
+static int cpu_rng_read(uint32_t *value)
+{
+    return _rdrand32_step(value);
+}
+
+#elif defined(CPU_RNG_ARM)
+
+static int cpu_rng_available(void)
+{
+    return (getauxval(AT_HWCAP2) & (1ul << 16)) != 0;   /* HWCAP2_RNG */
+}
+
+static int cpu_rng_read(uint32_t *value)
+{
+    uint64_t v;
+    int ok;
+
+    /* RNDR; прапорець Z встановлено, якщо даних немає */
+    __asm__ volatile ("mrs %0, s3_3_c2_c4_0\n\tcset %w1, ne" : "=r" (v), "=r" (ok) : : "cc");
+    *value = (uint32_t)v;
+    return ok;
+}
+
+#else
+
+static int cpu_rng_available(void)
+{
+    return 0;
+}
+
+static int cpu_rng_read(uint32_t *value)
+{
+    (void)value;
+    return 0;
+}
+
+#endif
+
+int entropy_cpu(ByteArray *random)
 {
     int ret = RET_OK;
-#ifndef __EMSCRIPTEN__
-    struct rand_data* jec = NULL;
-#endif
-    uint8_t buf[256];
+    uint32_t value = 0;
+    size_t off, len;
+    int tries;
 
-    DO(os_prng(buf, sizeof(buf)));
-
-#ifndef __EMSCRIPTEN__
-    DO(jent_init(1));
-    CHECK_NOT_NULL(jec = jent_entropy_collector_alloc(1, 0));
-    if (jent_read_entropy(jec, (char*)buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
-        SET_ERROR(RET_JITTER_RNG_ERROR);
+    CHECK_PARAM(random != NULL);
+    if (!cpu_rng_available()) {
+        return RET_UNSUPPORTED;
     }
-#endif
+
+    for (off = 0; off < random->len; off += len) {
+        /* Генератор може тимчасово не мати даних */
+        tries = 10;
+        while (!cpu_rng_read(&value)) {
+            tries--;
+            if (tries == 0) {
+                SET_ERROR(RET_OS_PRNG_ERROR);
+            }
+        }
+        len = (random->len - off < sizeof(value)) ? random->len - off : sizeof(value);
+        memcpy(random->buf + off, &value, len);
+    }
+
 cleanup:
-#ifndef __EMSCRIPTEN__
-    jent_entropy_collector_free(jec);
-#endif
+    secure_zero(&value, sizeof(value));
     return ret;
 }
+
+#include "self-test/entropy.inc"

@@ -60,10 +60,17 @@ struct Options {
     //  The root of the signer (and TSA) chain must be trusted. Off by default: who to trust is
     //  decided by the one who verifies the signature
     bool checkTrustedRoot;
+    //  options.revocationFreshness is given (seconds): the status data of the certificates meets the freshness for the
+    //  time of the signature time-stamp obtained in the call (a signature without it: the option does nothing), see
+    //  CertValidator::freshnessTime() and CertValidator::isStatusDataFresh()
+    bool hasRevocationFreshness;
+    uint32_t revocationFreshness;
 
     Options (void)
         : ignoreCertStatus(false)
         , checkTrustedRoot(false)
+        , hasRevocationFreshness(false)
+        , revocationFreshness(0)
     {
     }
 
@@ -85,7 +92,13 @@ struct Params {
     bool        includeSignatureTS;
     bool        isCadesCXA;
     bool        isCadesFormat;
+    bool        isXades;        //  signatureFormat is of XAdES: CADES_BES - XAdES-B-B, CADES_T - XAdES-B-T...
     bool        sidUseKeyId;
+
+    //  The signature is made with the certificate of the signer: its status is checked
+    bool isCertUsed (void) const {
+        return (signatureFormat != SignatureFormat::RAW) && (!sidUseKeyId || includeCert);
+    }
 
     Params (void)
         : signatureFormat(SignatureFormat::UNDEFINED)
@@ -98,6 +111,7 @@ struct Params {
         , includeSignatureTS(false)
         , isCadesCXA(false)
         , isCadesFormat(false)
+        , isXades(false)
         , sidUseKeyId(false)
     {
     }
@@ -123,11 +137,14 @@ struct SharedData : Params {
 
     SharedData (void);
 
+    //  After setupAlgorithms
     int encodeSignaturePolicy (
         const std::string& sigPolicyiId
     );
     int encodeSigningCertificate (void);
     int paramsBySignatureFormat (void);
+    //  hashSignature, hashDigest and the parameters of the signature algorithm - by aidSignature and aidDigest
+    int setupAlgorithms (void);
     int setupTsp (
         const LibraryConfig::TspParams& tspParams
     );
@@ -161,6 +178,7 @@ public:
     uint64_t    contentTimeStamp;
     uint64_t    signatureTimeStamp;
     uint64_t    archiveTimeStamp;
+    uint64_t    freshnessTime;  //  obtainFreshStatus(): the time options.revocationFreshness is counted for; 0 - not given
 
 private:
     Pkcs7::ArchiveTs3Helper
@@ -207,6 +225,10 @@ public:
     int importSignedAttributes (
         const ByteArray* baEncoded
     );
+    //  options.revocationFreshness: the status of the certificates of the signer and of the TSAs by data that meets the
+    //  freshness for the time of the signature time-stamp (without it nothing is done), see
+    //  CertValidator::obtainFreshStatus(). That data goes to the signature
+    int obtainFreshStatus (void);
     int setSignature (
         const ByteArray* baSignValue
     );

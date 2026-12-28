@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -33,9 +33,11 @@
 #include "ecdsa-params.h"
 #include "macros-internal.h"
 #include "oid-utils.h"
+#include "private-key.h"
 #include "uapkif.h"
 #include "uapki-errors.h"
 #include "uapki-ns-util.h"
+#include <algorithm>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -107,9 +109,13 @@ static int parse_dstu_signvalue (const ByteArray* baSignature, ByteArray** baR, 
     SmartBA sba_r, sba_s;
     size_t len = ba_get_len(baSignature) / 2;
 
-    CHECK_PARAM(len > 0);
     CHECK_PARAM(baR != NULL);
     CHECK_PARAM(baS != NULL);
+
+    /* ДСТУ 4145, розділ 13, крок 3: довжина підпису кратна 16 бітам */
+    if ((len == 0) || (ba_get_len(baSignature) % 2 != 0)) {
+        SET_ERROR(RET_VERIFY_FAILED);
+    }
 
     if (
         !sba_r.set(ba_copy_with_alloc(baSignature, 0, len)) ||
@@ -161,17 +167,38 @@ static int parse_ecdsa_signvalue (const ByteArray* baSignature, ByteArray** baR,
 {
     int ret = RET_OK;
     ECDSA_Sig_Value_t* ec_sig = nullptr;
+    ByteArray* ba_der = nullptr;
 
     CHECK_PARAM(baSignature != NULL);
     CHECK_PARAM(baR != NULL);
     CHECK_PARAM(baS != NULL);
 
     CHECK_NOT_NULL(ec_sig = (ECDSA_Sig_Value_t*)asn_decode_ba_with_alloc(get_ECDSA_Sig_Value_desc(), baSignature));
+
+    //  The signature is DER, exactly (SEC 1, C.5; X.690, 10): the same (r, s) in another encoding - lengths in the
+    //  long or the indefinite form, bytes after the structure, an integer that is not the shortest or is negative -
+    //  would be another signature of the same message
+    {
+        const INTEGER_t* ints[2] = { &ec_sig->r, &ec_sig->s };
+        for (size_t i = 0; i < 2; i++) {
+            const uint8_t* buf = ints[i]->buf;
+            const int size = ints[i]->size;
+            if (!buf || (size < 1) || (buf[0] & 0x80) || ((size > 1) && (buf[0] == 0) && !(buf[1] & 0x80))) {
+                SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+            }
+        }
+    }
+    DO(asn_encode_ba(get_ECDSA_Sig_Value_desc(), ec_sig, &ba_der));
+    if (ba_cmp(ba_der, baSignature) != 0) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    }
+
     DO(asn_INTEGER2ba(&ec_sig->r, baR));
     DO(asn_INTEGER2ba(&ec_sig->s, baS));
 
 cleanup:
     asn_free(get_ECDSA_Sig_Value_desc(), ec_sig);
+    ba_free(ba_der);
     return ret;
 }
 
@@ -199,6 +226,7 @@ static int ec_init_verify_key (
         DO(ec_init_verify(ec_ctx, sba_Qx.get(), sba_Qy.get()));
         break;
     case SIGN_ECDSA:
+    case SIGN_SM2DSA:
         DO(parse_ecdsa_pubkey(baPubkey, &sba_Qx, &sba_Qy));
         DO(ec_init_verify(ec_ctx, sba_Qx.get(), sba_Qy.get()));
         break;
@@ -213,6 +241,14 @@ static int ec_init_verify_key (
 cleanup:
     ec_free(ec_ctx);
     return ret;
+}
+
+static bool is_zero (
+        const ByteArray* baNumber
+)
+{
+    const uint8_t* buf = ba_get_buf_const(baNumber);
+    return std::all_of(buf, buf + ba_get_len(baNumber), [](const uint8_t octet) { return (octet == 0); });
 }
 
 static int ec_verify_sign (
@@ -236,8 +272,12 @@ static int ec_verify_sign (
         DO(dstu4145_verify(ecCtx, baHash, sba_r.get(), sba_s.get()));
         break;
     case SIGN_ECDSA:
-        DO(parse_ecdsa_signvalue(baSignValue, &sba_r, &sba_s));
-        DO(ecdsa_verify(ecCtx, baHash, sba_r.get(), sba_s.get()));
+    case SIGN_SM2DSA:
+        //  A value that is not a DER pair of numbers, or a zero number, is not a signature: the verification has failed
+        if ((parse_ecdsa_signvalue(baSignValue, &sba_r, &sba_s) != RET_OK) || is_zero(sba_r.get()) || is_zero(sba_s.get())) {
+            SET_ERROR(RET_VERIFY_FAILED);
+        }
+        DO((signAlgo == SIGN_ECDSA) ? ecdsa_verify(ecCtx, baHash, sba_r.get(), sba_s.get()) : sm2dsa_verify(ecCtx, baHash, sba_r.get(), sba_s.get()));
         break;
     default:
         SET_ERROR(RET_UNSUPPORTED);
@@ -373,6 +413,74 @@ cleanup:
     return ret;
 }
 
+//  ML-DSA (RFC 9881): the identifier of the key names the parameter set, 0 for another identifier
+static int mldsa_params_from_oid (const char* oid)
+{
+    if (oid_is_equal(OID_ML_DSA_44, oid)) return MLDSA_44;
+    if (oid_is_equal(OID_ML_DSA_65, oid)) return MLDSA_65;
+    if (oid_is_equal(OID_ML_DSA_87, oid)) return MLDSA_87;
+    return 0;
+}
+
+//  DSTU 9212 "Vershyna" (the identifiers are temporary, not agreed): the mode, 0 for another identifier
+static int dstu9212_params_from_oid (const char* oid)
+{
+    if (oid_is_equal(OID_DSTU9212_128_64, oid)) return DSTU9212_128_64;
+    if (oid_is_equal(OID_DSTU9212_256_128, oid)) return DSTU9212_256_128;
+    if (oid_is_equal(OID_DSTU9212_384_192, oid)) return DSTU9212_384_192;
+    if (oid_is_equal(OID_DSTU9212_512_256, oid)) return DSTU9212_512_256;
+    return 0;
+}
+
+//  The size of the public key of an algorithm that signs the message, not its hash; 0 for another identifier
+static size_t mu_pubkey_size (const char* oid)
+{
+    //  SM2: the point of the public key, 04 || X || Y
+    if (oid_is_equal(OID_SM2_WITH_SM3, oid)) return 65;
+    //  EdDSA (RFC 8410): the encoded point
+    if (oid_is_equal(OID_ED25519, oid)) return 32;
+    if (oid_is_equal(OID_ED448, oid)) return 57;
+    if (slhdsa_params_from_oid(oid) != 0) return slhdsa_pubkey_size((SlhdsaParams)slhdsa_params_from_oid(oid));
+    if (mldsa_params_from_oid(oid) != 0) return mldsa_pubkey_size((MldsaParams)mldsa_params_from_oid(oid));
+    return dstu9212_pubkey_size((Dstu9212Params)dstu9212_params_from_oid(oid));
+}
+
+//  The hash of DSTU 9212 (B.4) of 32, 64, 96 or 128 bytes when its first part - DSTU 7564 of 256 or 512 bits -
+//  is computed: 96 and 128 bytes are that hash of 512 bits, then DSTU 7564 of 256 or 512 bits of it
+static int dstu9212_hash_extend (const size_t size, const ByteArray* baHead, ByteArray** baHash)
+{
+    int ret = RET_OK;
+    SmartBA sba_tail;
+
+    if (size <= 64) {
+        CHECK_NOT_NULL(*baHash = ba_copy_with_alloc(baHead, 0, 0));
+    }
+    else {
+        DO(::hash((size == 96) ? HASH_ALG_DSTU7564_256 : HASH_ALG_DSTU7564_512, baHead, &sba_tail));
+        CHECK_NOT_NULL(*baHash = ba_join(baHead, sba_tail.get()));
+    }
+
+cleanup:
+    return ret;
+}
+
+//  The public key of ML-DSA (RFC 9881, 4): the octets of pk are the BIT STRING, the parameters are absent.
+//  The keys of DSTU 9212, SLH-DSA (RFC 9909, 5) and EdDSA are encoded the same way
+static int parse_mldsa_spki (const SubjectPublicKeyInfo_t* spki, const char* keyOid, ByteArray** baPubkey)
+{
+    int ret = RET_OK;
+    const size_t pk_size = mu_pubkey_size(keyOid);
+
+    if ((spki->algorithm.parameters != NULL) || (spki->subjectPublicKey.bits_unused != 0)
+        || (pk_size == 0) || ((size_t)spki->subjectPublicKey.size != pk_size)) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    }
+    CHECK_NOT_NULL(*baPubkey = ba_alloc_from_uint8(spki->subjectPublicKey.buf, pk_size));
+
+cleanup:
+    return ret;
+}
+
 int Verify::parseSpki (
         const ByteArray* baSignerSPKI,
         SignAlg* keyAlgo,
@@ -388,6 +496,11 @@ int Verify::parseSpki (
     CHECK_NOT_NULL(spki = (SubjectPublicKeyInfo_t*)asn_decode_ba_with_alloc(get_SubjectPublicKeyInfo_desc(), baSignerSPKI));
 
     DO(asn_oid_to_text(&spki->algorithm.algorithm, &s_oid));
+    if (mu_pubkey_size(s_oid) != 0) {
+        DO(parse_mldsa_spki(spki, s_oid, baPubkey));
+        *keyAlgo = signature_from_oid(s_oid);
+        goto cleanup;
+    }
     //  The parameters of an id-RSASSA-PSS key may be absent (RFC 4056, 2.1)
     if ((spki->algorithm.parameters == NULL) && !oid_is_equal(OID_RSA_PSS, s_oid)) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT);
@@ -676,6 +789,159 @@ int Verify::rsaPssParamsDecode (
     return RET_OK;
 }
 
+HashAlg Verify::signatureHashAlgo (
+        const char* signAlgo,
+        const ByteArray* baParameters
+)
+{
+    if (!oid_is_equal(OID_RSA_PSS, signAlgo)) return hash_from_oid(signAlgo);
+
+    RsaPssParams pss_params;
+    (void)parse_rsa_pss_params(ba_get_buf_const(baParameters), ba_get_len(baParameters), pss_params);
+    return pss_params.hashAlgo;
+}
+
+HashAlg Verify::digestHashAlgo (
+        const char* digestAlgo,
+        const ByteArray* baParameters
+)
+{
+    //  id-shake256-len and its parameter ShakeOutputLen ::= INTEGER, 512 (RFC 8419, 2.3)
+    static const uint8_t LEN_512[] = { 0x02, 0x02, 0x02, 0x00 };
+    if (!oid_is_equal(OID_SHA3_SHAKE256_LEN, digestAlgo)) return hash_from_oid(digestAlgo);
+
+    const bool is_512 = (ba_get_len(baParameters) == sizeof(LEN_512)) &&
+        std::equal(LEN_512, LEN_512 + sizeof(LEN_512), ba_get_buf_const(baParameters));
+    return is_512 ? HASH_ALG_SHAKE256 : HASH_ALG_UNDEFINED;
+}
+
+//  EdDSA and SLH-DSA have no message representative: they hash the message with values of the signature, so no
+//  hash of the message can stand for it - the message itself is signed and verified
+static bool signs_message_only (const char* signAlgo)
+{
+    const SignAlg sign_algo = signature_from_oid(signAlgo);
+    return (sign_algo == SIGN_EDDSA) || (sign_algo == SIGN_SLH_DSA);
+}
+
+int Verify::messageRepresentative (
+        const char* signAlgo,
+        const ByteArray* baPubkey,
+        const ByteArray* baData,
+        ByteArray** baMu
+)
+{
+    int ret = RET_OK;
+
+    CHECK_PARAM(signAlgo != NULL);
+    CHECK_PARAM(baPubkey != NULL);
+    CHECK_PARAM(baData != NULL);
+    CHECK_PARAM(baMu != NULL);
+
+    if (mu_pubkey_size(signAlgo) == 0) {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+    if (ba_get_len(baPubkey) != mu_pubkey_size(signAlgo)) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
+    if (signs_message_only(signAlgo)) {
+        CHECK_NOT_NULL(*baMu = ba_copy_with_alloc(baData, 0, 0));
+    }
+    else if (oid_is_equal(OID_SM2_WITH_SM3, signAlgo)) {
+        //  SM2: SM3(Z_A || M)
+        SmartBA sba_za, sba_tbs;
+        DO(sm2_za(baPubkey, &sba_za));
+        if (!sba_tbs.set(ba_join(sba_za.get(), baData))) {
+            SET_ERROR(RET_UAPKI_GENERAL_ERROR);
+        }
+        DO(::hash(HASH_ALG_SM3, sba_tbs.get(), baMu));
+    }
+    else if (mldsa_params_from_oid(signAlgo) != 0) {
+        DO(mldsa_compute_mu(baPubkey, baData, nullptr, baMu));
+    }
+    else {
+        DO(dstu9212_compute_mu((Dstu9212Params)dstu9212_params_from_oid(signAlgo), baPubkey, baData, baMu));
+    }
+
+cleanup:
+    return ret;
+}
+
+int Verify::messageRepresentativePrefix (
+        const char* signAlgo,
+        const ByteArray* baPubkey,
+        std::vector<uint8_t>& prefix,
+        HashAlg& hashAlgo
+)
+{
+    int ret = RET_OK;
+    SmartBA sba_tr;
+
+    CHECK_PARAM(signAlgo != NULL);
+    CHECK_PARAM(baPubkey != NULL);
+
+    if (mu_pubkey_size(signAlgo) == 0) {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+    if (ba_get_len(baPubkey) != mu_pubkey_size(signAlgo)) {
+        SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
+    }
+    if (signs_message_only(signAlgo)) {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+    if (oid_is_equal(OID_SM2_WITH_SM3, signAlgo)) {
+        //  SM2: SM3(Z_A || M)
+        hashAlgo = HASH_ALG_SM3;
+        DO(sm2_za(baPubkey, &sba_tr));
+        prefix.assign(sba_tr.buf(), sba_tr.buf() + sba_tr.size());
+    }
+    else if (mldsa_params_from_oid(signAlgo) != 0) {
+        //  FIPS 204: mu = H(tr || M', 64), tr = H(pk, 64), M' = 0 || length of the context (0) || M
+        hashAlgo = HASH_ALG_SHAKE256;
+        DO(hash(hashAlgo, baPubkey, &sba_tr));
+        prefix.assign(sba_tr.buf(), sba_tr.buf() + sba_tr.size());
+        prefix.push_back(0x00);
+        prefix.push_back(0x00);
+    }
+    else {
+        //  DSTU 9212: mu = hash(tr || M), tr = hash(pk); the hash of the mode begins with DSTU 7564
+        const size_t mu_size = dstu9212_mu_size((Dstu9212Params)dstu9212_params_from_oid(signAlgo));
+        SmartBA sba_head;
+        hashAlgo = (mu_size == 32) ? HASH_ALG_DSTU7564_256 : HASH_ALG_DSTU7564_512;
+        DO(hash(hashAlgo, baPubkey, &sba_head));
+        DO(dstu9212_hash_extend(mu_size, sba_head.get(), &sba_tr));
+        prefix.assign(sba_tr.buf(), sba_tr.buf() + sba_tr.size());
+    }
+
+cleanup:
+    return ret;
+}
+
+int Verify::messageRepresentativeFinish (
+        const char* signAlgo,
+        const ByteArray* baHash,
+        ByteArray** baMu
+)
+{
+    int ret = RET_OK;
+
+    CHECK_PARAM(signAlgo != NULL);
+    CHECK_PARAM(baHash != NULL);
+    CHECK_PARAM(baMu != NULL);
+
+    if ((mldsa_params_from_oid(signAlgo) != 0) || oid_is_equal(OID_SM2_WITH_SM3, signAlgo)) {
+        CHECK_NOT_NULL(*baMu = ba_copy_with_alloc(baHash, 0, 0));
+    }
+    else if (dstu9212_params_from_oid(signAlgo) != 0) {
+        DO(dstu9212_hash_extend(dstu9212_mu_size((Dstu9212Params)dstu9212_params_from_oid(signAlgo)), baHash, baMu));
+    }
+    else {
+        SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+    }
+
+cleanup:
+    return ret;
+}
+
 int Verify::verifySignature (
         const char* signAlgo,
         const ByteArray* baData,
@@ -704,6 +970,55 @@ int Verify::verifySignature (
 
     hash_algo = hash_from_oid(signAlgo);
     sign_algo = signature_from_oid(signAlgo);
+    //  ML-DSA (RFC 9881, RFC 9882): the pure mode - the message itself is signed, not its hash, with the empty
+    //  context string; the identifier of the signature is that of the key, both without parameters
+    if ((sign_algo == SIGN_ML_DSA) || (sign_algo == SIGN_DSTU9212) || (sign_algo == SIGN_EDDSA) || (sign_algo == SIGN_SLH_DSA)) {
+        const int params = (sign_algo == SIGN_ML_DSA) ? mldsa_params_from_oid(signAlgo) : dstu9212_params_from_oid(signAlgo);
+        SubjectPublicKeyInfo_t* spki = nullptr;
+        char* s_keyoid = nullptr;
+        if (baSignAlgoParams && (ba_get_len(baSignAlgoParams) > 0)) {
+            SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
+        }
+        spki = (SubjectPublicKeyInfo_t*)asn_decode_ba_with_alloc(get_SubjectPublicKeyInfo_desc(), baSignerSPKI);
+        if (!spki) {
+            SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+        }
+        ret = asn_oid_to_text(&spki->algorithm.algorithm, &s_keyoid);
+        if (ret == RET_OK) {
+            ret = oid_is_equal(signAlgo, s_keyoid) ? parse_mldsa_spki(spki, s_keyoid, &sba_pubkey) : RET_UAPKI_INVALID_PARAMETER;
+        }
+        asn_free(get_SubjectPublicKeyInfo_desc(), spki);
+        free(s_keyoid);
+        if (ret != RET_OK) {
+            SET_ERROR(ret);
+        }
+        if (sign_algo == SIGN_EDDSA) {
+            //  EdDSA (RFC 8410, RFC 8419): the pure mode, the message itself (also in place of the hash)
+            DO(eddsa_verify(oid_is_equal(OID_ED25519, signAlgo) ? EDWARDS_25519 : EDWARDS_448, sba_pubkey.get(), nullptr,
+                false, baData, baSignValue));
+        }
+        else if (sign_algo == SIGN_SLH_DSA) {
+            //  SLH-DSA (RFC 9909, RFC 9814): the pure mode, the message itself (also in place of the hash)
+            DO(slhdsa_verify((SlhdsaParams)slhdsa_params_from_oid(signAlgo), sba_pubkey.get(), baData, nullptr, baSignValue));
+        }
+        else if (sign_algo == SIGN_DSTU9212) {
+            //  DSTU 9212 "Vershyna" is carried as ML-DSA is: the identifier of the signature is that of the key
+            if (isHash) {
+                DO(dstu9212_verify_mu((Dstu9212Params)params, sba_pubkey.get(), baData, baSignValue));
+            }
+            else {
+                DO(dstu9212_verify((Dstu9212Params)params, sba_pubkey.get(), baData, baSignValue));
+            }
+        }
+        else if (isHash) {
+            //  In place of the hash - the message representative (messageRepresentative())
+            DO(mldsa_verify_mu((MldsaParams)params, sba_pubkey.get(), baData, baSignValue));
+        }
+        else {
+            DO(mldsa_verify((MldsaParams)params, sba_pubkey.get(), baData, nullptr, baSignValue));
+        }
+        goto cleanup;
+    }
     //  rsaEncryption in SignerInfo.signatureAlgorithm: RSASSA-PKCS1-v1_5 with the digest algorithm of the SignerInfo
     //  (RFC 3370, 3.2)
     if ((hash_algo == HASH_ALG_UNDEFINED) && digestAlgo && oid_is_equal(OID_RSA, signAlgo)) {
@@ -728,7 +1043,14 @@ int Verify::verifySignature (
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }
 
-    if (!isHash) {
+    if (!isHash && (sign_algo == SIGN_SM2DSA)) {
+        //  SM2: the hash begins with a value of the public key of the signer
+        SmartBA sba_point, sba_unused;
+        DO(parseSpki(baSignerSPKI, &key_algo, &ec_paramsid, &sba_point, &sba_unused));
+        DO(messageRepresentative(signAlgo, sba_point.get(), baData, &sba_hash));
+        ref_ba = sba_hash.get();
+    }
+    else if (!isHash) {
         DO(hash(hash_algo, baData, &sba_hash));
         ref_ba = sba_hash.get();
     }
@@ -751,14 +1073,17 @@ int Verify::verifySignature (
 
     DO(parseSpki(baSignerSPKI, &key_algo, &ec_paramsid, &sba_pubkey, &sba_pubkey_rsae));
     //  An rsaEncryption key signs by both schemes, an id-RSASSA-PSS key - by RSASSA-PSS only (RFC 4055, 1.2)
-    if ((key_algo != sign_algo) && !((sign_algo == SIGN_RSA_PSS) && (key_algo == SIGN_RSA_PKCS_1_5))) {
+    //  SM2 signs with a key of an elliptic curve - of the curve SM2
+    if ((key_algo != sign_algo) && !((sign_algo == SIGN_RSA_PSS) && (key_algo == SIGN_RSA_PKCS_1_5))
+        && !((sign_algo == SIGN_SM2DSA) && (key_algo == SIGN_ECDSA) && (ec_paramsid == EC_PARAMS_ID_SM2_P256))) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
     switch (sign_algo) {
     case SIGN_DSTU4145:
     case SIGN_ECDSA:
+    case SIGN_SM2DSA:
         ec_key = std::make_shared<EcVerifyKey>();
-        ec_key->keyAlgo = key_algo;
+        ec_key->keyAlgo = sign_algo;
         DO(ec_init_verify_key(sign_algo, ec_paramsid, sba_pubkey.get(), &ec_key->ecCtx));
         ec_verify_key_cache().put(spki_key, ec_key);
         DO(ec_verify_sign(sign_algo, ec_key->ecCtx, ref_ba, baSignValue));

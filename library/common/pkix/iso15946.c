@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, The UAPKI Project Authors.
+ * Copyright (c) 2026, The UAPKI Project Authors.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -29,7 +29,9 @@
 
 #include "iso15946.h"
 #include "aid.h"
+#include "cm-errors.h"
 #include "dstu4145-params.h"
+#include "hkdf.h"
 #include "macros-internal.h"
 #include "oids.h"
 #include "private-key.h"
@@ -142,7 +144,11 @@ HashAlg iso15946_hash_from_oid_dhkdf (
         { OID_DHSINGLEPASS_COFACTOR_DH_SHA224_KDF,  HASH_ALG_SHA224,       true  },
         { OID_DHSINGLEPASS_COFACTOR_DH_SHA256_KDF,  HASH_ALG_SHA256,       true  },
         { OID_DHSINGLEPASS_COFACTOR_DH_SHA384_KDF,  HASH_ALG_SHA384,       true  },
-        { OID_DHSINGLEPASS_COFACTOR_DH_SHA512_KDF,  HASH_ALG_SHA512,       true  }
+        { OID_DHSINGLEPASS_COFACTOR_DH_SHA512_KDF,  HASH_ALG_SHA512,       true  },
+        //  RFC 8418, 7
+        { OID_DHSINGLEPASS_STD_DH_HKDF_SHA256,      HASH_ALG_SHA256,       false },
+        { OID_DHSINGLEPASS_STD_DH_HKDF_SHA384,      HASH_ALG_SHA384,       false },
+        { OID_DHSINGLEPASS_STD_DH_HKDF_SHA512,      HASH_ALG_SHA512,       false }
     };
     size_t i;
 
@@ -159,15 +165,27 @@ HashAlg iso15946_hash_from_oid_dhkdf (
     return HASH_ALG_UNDEFINED;
 }
 
+bool iso15946_is_hkdf (
+        const char* oidDhKdf
+)
+{
+    return oid_is_equal(OID_DHSINGLEPASS_STD_DH_HKDF_SHA256, oidDhKdf)
+        || oid_is_equal(OID_DHSINGLEPASS_STD_DH_HKDF_SHA384, oidDhKdf)
+        || oid_is_equal(OID_DHSINGLEPASS_STD_DH_HKDF_SHA512, oidDhKdf);
+}
+
 size_t iso15946_kek_size (
         const char* oidWrapAlgo
 )
 {
     if (!oidWrapAlgo) return 0;
-    if (oid_is_equal(OID_AES128_WRAP, oidWrapAlgo)) return 16;
-    if (oid_is_equal(OID_AES192_WRAP, oidWrapAlgo)) return 24;
-    if (oid_is_equal(OID_AES256_WRAP, oidWrapAlgo) || oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo)
-        || oid_is_equal(OID_GOST28147_WRAP, oidWrapAlgo)) return 32;
+    if (oid_is_equal(OID_AES128_WRAP, oidWrapAlgo) || oid_is_equal(OID_AES128_WRAP_PAD, oidWrapAlgo)
+        || oid_is_equal(OID_DSTU7624_128_KW, oidWrapAlgo)) return 16;
+    if (oid_is_equal(OID_AES192_WRAP, oidWrapAlgo) || oid_is_equal(OID_AES192_WRAP_PAD, oidWrapAlgo)) return 24;
+    if (oid_is_equal(OID_AES256_WRAP, oidWrapAlgo) || oid_is_equal(OID_AES256_WRAP_PAD, oidWrapAlgo)
+        || oid_is_equal(OID_DSTU7624_256_KW, oidWrapAlgo)
+        || oid_is_equal(OID_DSTU7624_WRAP, oidWrapAlgo) || oid_is_equal(OID_GOST28147_WRAP, oidWrapAlgo)) return 32;
+    if (oid_is_equal(OID_DSTU7624_512_KW, oidWrapAlgo)) return 64;
     return 0;
 }
 
@@ -229,8 +247,29 @@ cleanup:
     return ret;
 }
 
-int iso15946_generate_secretc (
+//  HKDF over ECC-CMS-SharedInfo (RFC 8418, 2.2): the ukm is the salt and entityUInfo
+static int hkdf_kek (
         const HashAlg hashAlgo,
+        const char* oidWrapAlgo,
+        const ByteArray* baUkm,
+        const ByteArray* baZx,
+        ByteArray** baSecret
+)
+{
+    int ret = RET_OK;
+    ByteArray* ba_sharedinfo = NULL;
+    const size_t kek_size = iso15946_kek_size(oidWrapAlgo);
+
+    DO(iso15946_encode_sharedinfo(oidWrapAlgo, baUkm, (int)(kek_size * 8), &ba_sharedinfo));
+    DO(hkdf_derive(hashAlgo, baUkm, baZx, ba_sharedinfo, kek_size, baSecret));
+
+cleanup:
+    ba_free(ba_sharedinfo);
+    return ret;
+}
+
+int iso15946_generate_secretc (
+        const char* oidDhKdf,
         const char* oidWrapAlgo,
         const ByteArray* baEntityInfo,
         const ByteArray* baZx,
@@ -242,9 +281,18 @@ int iso15946_generate_secretc (
     ByteArray* ba_sharedinfo = NULL;
     ByteArray* ba_hashdata = NULL;
     uint8_t COUNTER[4] = { 0, 0, 0, 1 };
+    const HashAlg hashAlgo = iso15946_hash_from_oid_dhkdf(oidDhKdf, NULL);
 
+    if (iso15946_is_hkdf(oidDhKdf)) {
+        return hkdf_kek(hashAlgo, oidWrapAlgo, baEntityInfo, baZx, baSecret);
+    }
     if ((hashAlgo != HASH_ALG_DSTU7564_256) && (hashAlgo != HASH_ALG_GOST34311)) {
         return x963_kdf(hashAlgo, oidWrapAlgo, baEntityInfo, baZx, baSecret);
+    }
+
+    //  The national KDF gives one hash value: a KEK of 256 bits
+    if (iso15946_kek_size(oidWrapAlgo) * 8 != KEY_LENGTH) {
+        SET_ERROR(RET_CM_UNSUPPORTED_CIPHER_ALG);
     }
 
     //DEBUG_OUTCON( printf("iso15946_generate_secretc(), baZx: ");ba_print(stdout, baZx); )
