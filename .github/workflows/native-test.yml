@@ -69,15 +69,15 @@ jobs:
           set -o pipefail
           mkdir -p /tmp/acvp /tmp/kat
           base="https://raw.githubusercontent.com/usnistgov/ACVP-Server/$ACVP_COMMIT/gen-val/json-files"
-          curl -sfL -o /tmp/acvp/ML-DSA-keyGen.json     "$base/ML-DSA-keyGen-FIPS204/internalProjection.json"
-          curl -sfL -o /tmp/acvp/ML-DSA-sigGen.json     "$base/ML-DSA-sigGen-FIPS204/internalProjection.json"
-          curl -sfL -o /tmp/acvp/ML-DSA-sigVer.json     "$base/ML-DSA-sigVer-FIPS204/internalProjection.json"
-          curl -sfL -o /tmp/acvp/SLH-DSA-keyGen.json    "$base/SLH-DSA-keyGen-FIPS205/internalProjection.json"
-          curl -sfL -o /tmp/acvp/SLH-DSA-sigGen.json    "$base/SLH-DSA-sigGen-FIPS205/internalProjection.json"
-          curl -sfL -o /tmp/acvp/SLH-DSA-sigVer.json    "$base/SLH-DSA-sigVer-FIPS205/internalProjection.json"
-          curl -sfL -o /tmp/acvp/ML-KEM-keyGen.json     "$base/ML-KEM-keyGen-FIPS203/internalProjection.json"
-          curl -sfL -o /tmp/acvp/ML-KEM-encapDecap.json "$base/ML-KEM-encapDecap-FIPS203/internalProjection.json"
-          curl -sfL -o /tmp/acvp/hmacDRBG-1.0.json      "$base/hmacDRBG-1.0/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/ML-DSA-keyGen.json     "$base/ML-DSA-keyGen-FIPS204/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/ML-DSA-sigGen.json     "$base/ML-DSA-sigGen-FIPS204/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/ML-DSA-sigVer.json     "$base/ML-DSA-sigVer-FIPS204/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/SLH-DSA-keyGen.json    "$base/SLH-DSA-keyGen-FIPS205/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/SLH-DSA-sigGen.json    "$base/SLH-DSA-sigGen-FIPS205/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/SLH-DSA-sigVer.json    "$base/SLH-DSA-sigVer-FIPS205/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/ML-KEM-keyGen.json     "$base/ML-KEM-keyGen-FIPS203/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/ML-KEM-encapDecap.json "$base/ML-KEM-encapDecap-FIPS203/internalProjection.json"
+          curl -sfL --proto '=https' -o /tmp/acvp/hmacDRBG-1.0.json      "$base/hmacDRBG-1.0/internalProjection.json"
           python3 acvp-mldsa.py /tmp/acvp > /tmp/kat/mldsa.txt
           python3 acvp-slhdsa.py /tmp/acvp > /tmp/kat/slhdsa.txt
           python3 acvp-mlkem.py /tmp/acvp > /tmp/kat/mlkem.txt

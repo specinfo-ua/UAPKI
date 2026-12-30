@@ -42,7 +42,7 @@ static void debug_output (const std::string& msg)           \
     if (!f) return;                                         \
     const std::string s_msg = msg + std::string("\n");      \
     fputs(s_msg.c_str(), f);                                \
-    if (f != stdout) fclose(f);                             \
+    fclose(f);                                              \
 }
 
 

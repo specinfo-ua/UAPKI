@@ -47,7 +47,7 @@ jobs:
           UAPKI_TEST_DATA: ${{ github.workspace }}/library/test/data
           UAPKI_LIBRARY: ${{ github.workspace }}/build-native/uapki/libuapki.so
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run check
           npm test
 
@@ -72,6 +72,6 @@ jobs:
           UAPKI_TEST_DATA: ${{ github.workspace }}\library\test\data
           UAPKI_LIBRARY: ${{ github.workspace }}\build-native\Release\uapki.dll
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run check
           npm test

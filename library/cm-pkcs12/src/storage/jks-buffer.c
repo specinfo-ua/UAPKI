@@ -60,7 +60,7 @@ JksBufferCtx* jks_buffer_alloc_ba(const ByteArray *data)
 
     if (ba_get_len(data) < SHA1_HASH_LEN) return NULL;
 
-    MALLOC_CHECKED(ctx, sizeof(JksBufferCtx));
+    CALLOC_CHECKED(ctx, sizeof(JksBufferCtx));
 
     offset = ba_get_len(data) - SHA1_HASH_LEN;
 

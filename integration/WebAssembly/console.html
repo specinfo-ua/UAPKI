@@ -100,11 +100,11 @@
     <h3>Файли (MEMFS /storage)</h3>
     <div id="fs-list"></div>
     <button class="sbtn" id="btn-upload">+ Завантажити файл</button>
-    <input type="file" id="fs-file" multiple hidden>
+    <input type="file" id="fs-file" aria-label="Завантажити файл" multiple hidden>
 
     <h3>Вставити в запит</h3>
     <button class="sbtn" id="btn-ins-b64">Файл → base64</button>
-    <input type="file" id="b64-file" hidden>
+    <input type="file" id="b64-file" aria-label="Файл → base64" hidden>
 
     <h3>Пресети</h3>
     <div id="presets"></div>
@@ -117,7 +117,7 @@
         <span class="hint">один метод <code>{"method":…}</code> або сценарій <code>{"tasks":[…]}</code>; коментарі // дозволені; підстановки <code>{{METHOD:шлях.до.поля}}</code></span>
         <button class="run" id="btn-run">Виконати (Ctrl+Enter)</button>
       </div>
-      <textarea id="editor" spellcheck="false">{
+      <textarea id="editor" aria-label="Запит" spellcheck="false">{
   "method": "VERSION"
 }</textarea>
     </div>
