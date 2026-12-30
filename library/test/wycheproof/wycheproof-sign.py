@@ -84,7 +84,7 @@ def main():
             if "_p1363_" in name or "shake" in name or ("sha512_2" in name and kind != "rsa") or "sha224" in name or "sha3_224" in name:
                 #  P1363 (r || s без DER), SHAKE, SHA-224, SHA3-224 - бібліотека таких підписів не має; SHA-512/224 і SHA-512/256 - лише з RSA
                 continue
-            data = json.load(open(path))
+            data = json.load(open(path, encoding="utf-8"))
             st = {"passed": 0, "failed": 0, "acceptable_accepted": 0, "acceptable_rejected": 0, "skipped": 0}
             bad = []
             for g in data["testGroups"]:

@@ -1396,7 +1396,7 @@ def network_requests(k):
         import ctypes
         class Stats(ctypes.Structure): _fields_ = [("blocks", ctypes.c_uint), ("in_use", ctypes.c_size_t), ("max_in_use", ctypes.c_size_t), ("allocated", ctypes.c_size_t)]
         libc = ctypes.CDLL(None); libc.malloc_zone_statistics.argtypes = [ctypes.c_void_p, ctypes.POINTER(Stats)]
-    except (AttributeError, OSError): return k.c.skip("the memory after documents with their own key identifiers", "no malloc_zone_statistics")
+    except (AttributeError, OSError, TypeError): return k.c.skip("the memory after documents with their own key identifiers", "no malloc_zone_statistics")
     if hasattr(libc, "__asan_init"): return k.c.skip("the memory after documents with their own key identifiers", "the allocator of the sanitizer keeps the freed memory")
     def heap(): st = Stats(); libc.malloc_zone_statistics(None, ctypes.byref(st)); return st.in_use >> 20
     stranger = Cert("Stranger CA", kind="ca"); k.init(**online)
@@ -1709,7 +1709,7 @@ def state_row(wd, seconds, *fields):
 def asked_ago(wd, seconds):
     """Час для бібліотеки минає так: у файлі стану кожну адресу востаннє питали стільки секунд тому"""
     rows = state_of(wd); when = str(int((time.time() - seconds) * 1000))
-    with open(os.path.join(wd, STATE_FILE), "w", encoding="utf-8") as f: f.write("".join("\t".join([when, *x[1:]]) + "\n" for x in rows))
+    with open(os.path.join(wd, STATE_FILE), "w", encoding="utf-8", newline="\n") as f: f.write("".join("\t".join([when, *x[1:]]) + "\n" for x in rows))
 def stored(wd):
     """Єдиний список у каталозі"""
     names = [x for x in os.listdir(wd) if x.endswith(".xml")]

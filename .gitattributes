@@ -4,6 +4,9 @@
 #  Shell scripts keep LF in the working tree on every platform
 *.sh text eol=lf
 
+#  Test data is signed: its octets are the same on every platform
+library/test/data/** -text
+
 #  Binary files (resource scripts are UTF-16)
 *.rc   binary
 *.a    binary

@@ -265,7 +265,7 @@ def main():
     files = 0
     for pattern, check in suites(L):
         for path in sorted(glob.glob(os.path.join(args.vectors, pattern))):
-            data = json.load(open(path))
+            data = json.load(open(path, encoding="utf-8"))
             st = [0, 0, 0, 0]; bad = []; unsup = set()
             for g in data["testGroups"]:
                 for t in g["tests"]:
