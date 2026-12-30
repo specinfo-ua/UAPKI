@@ -283,7 +283,7 @@ jobs:
       - name: HTTP client
         run: |
           build-native/out/test-net library/test/net/vectors.txt
-          python3 library/test/net/test-net.py --tool build-native/out/net-tool --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/net/test-net.py --tool build-native/out/net-tool --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl" --slow
 
       #  No TSP/OCSP/CRL endpoints are contacted, so the run does not depend on external services
       - name: Run test scenarios

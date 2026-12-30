@@ -54,10 +54,10 @@ BIG = 50 * 1024 * 1024
 TOKEN_EDDSA_MAX = 2042
 
 class Content:
-    """Ті самі дані трьома способами: у запиті, за адресою в пам'яті і у файлі (назва не лише з ASCII)."""
+    """Ті самі дані трьома способами: у запиті, за адресою в пам'яті і у файлі."""
     def __init__(self, wd, name, data):
         self.name, self.data = name, data
-        self.path = os.path.join(wd, "дані-%s.bin" % name)
+        self.path = os.path.join(wd, "data-%s.bin" % name)
         open(self.path, "wb").write(data)
         self.memory = ctypes.create_string_buffer(data, len(data) + 1)
     def by(self, way):

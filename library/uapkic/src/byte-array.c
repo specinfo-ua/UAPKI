@@ -209,7 +209,7 @@ int ba_cmp(const ByteArray *a, const ByteArray *b)
             return a->len > b->len ? 1 : -1;
         }
 
-        return memcmp(a->buf, b->buf, a->len);
+        return (a->len > 0) ? memcmp(a->buf, b->buf, a->len) : 0;
     }
 
     ERROR_CREATE(RET_INVALID_PARAM);

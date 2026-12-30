@@ -185,6 +185,8 @@ int DataOutput::write (
         const size_t size
 )
 {
+    if (size == 0) return RET_OK;
+
     if (m_File) {
         if (fwrite(data, 1, size, m_File) != size) return RET_UAPKI_FILE_WRITE_ERROR;
     }
