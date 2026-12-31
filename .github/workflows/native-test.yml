@@ -241,6 +241,38 @@ jobs:
       - name: Run test scenarios
         run: library/test/run-scenarios.sh build-native/out build-native/uapki
 
+  #  FreeBSD x86-64 in a virtual machine: the build and the tests that need only Python and the OpenSSL of the system
+  #  (it has no SM2 and SM3 - those comparisons are skipped)
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test in FreeBSD
+        uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45  # v1.6.2
+        with:
+          release: "14.5"
+          copyback: false
+          prepare: pkg install -y cmake-core ninja python3
+          run: |
+            set -e
+            cmake -G Ninja -S library -B build-native
+            cmake --build build-native
+            lib=build-native/uapki/libuapki.so
+            build-native/out/test-net library/test/net/vectors.txt
+            python3 library/test/net/test-net.py --tool build-native/out/net-tool --lib $lib
+            python3 library/test/crosscheck/crosscheck.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-prim.py --lib build-native/uapkic/libuapkic.so
+            python3 library/test/crosscheck/crosscheck-pq.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-sign.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-encrypt.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-pki.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-ocsp.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-cmp.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-forged.py --lib $lib
+            python3 library/test/crosscheck/crosscheck-validation.py --lib $lib
+            library/test/run-scenarios.sh build-native/out build-native/uapki
+
   #  Another platform and compiler (arm64, Apple clang) and a recent OpenSSL: the cross-check includes ML-DSA
   macos:
     runs-on: macos-latest

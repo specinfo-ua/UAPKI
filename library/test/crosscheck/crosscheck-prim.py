@@ -158,6 +158,8 @@ def hashes(K, rnd, d):
         files.append(os.path.join(d, "%d" % i))
         with open(files[-1], "wb") as f: f.write(x)
     for name, alg in HASH.items():
+        if name == "sm3" and subprocess.run([K.openssl, "dgst", "-sm3"], input=b"", capture_output=True).returncode:
+            print("SKIP sm3: this OpenSSL has no SM3"); continue
         xof = {"shake128": ["-xoflen", "32"], "shake256": ["-xoflen", "64"]}.get(name, [])
         lines = K.run(["dgst", "-r", "-" + name] + xof + LEGACY + files).decode().split("\n")
         for x, line in zip(data, lines):

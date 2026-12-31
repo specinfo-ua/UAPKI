@@ -746,7 +746,8 @@ int dstu4145_params_get_ec(const AlgorithmIdentifier_t* aid, EcCtx **ec_ctx)
     ByteArray *n = NULL;
     ByteArray *Pc = NULL;
 
-    bool is_le, is_onb;
+    bool is_le = false;
+    bool is_onb = false;
 
     DSTU4145Params_t* dstu_params = NULL;
     const DSTUEllipticCurve_t* ellipticCurve;

@@ -79,6 +79,8 @@ def openssl_status(k, wd):
         if x["name"] in ("root", "ca-dstu", "ca-pq") or x["issuer"] == "ca-dstu": continue
         if x["issuer"] == "ca-pq" and c.version < (3, 5):
             c.skip("%s: OpenSSL" % x["name"], "OpenSSL before 3.5 has no ML-DSA"); continue
+        if x["name"].startswith("sm2") and c.ossl("ecparam", "-name", "SM2", "-noout")[0] != 0:
+            c.skip("%s: OpenSSL" % x["name"], "this OpenSSL has no SM2"); continue
         crls = [pem(n + ".crl") for n in {"root", x["issuer"]} if os.path.exists(pem(n + ".crl"))]
         a = ["verify", "-crl_check_all", "-CAfile", pem("root")]
         for f in crls: a += ["-CRLfile", f]

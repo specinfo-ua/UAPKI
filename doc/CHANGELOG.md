@@ -100,6 +100,7 @@ See also: the removed algorithms in "Algorithms", the certificates and the CRLs 
 - 2026-12-31 The part uapkic, AES-GCM: a context is for one message - after `aes_encrypt_mac` or `aes_decrypt_mac` the next message needs `aes_init_gcm` again (`RET_INVALID_CTX_MODE` otherwise; NIST SP 800-38D, section 8); the tag is 4, 8 or 12 to 16 octets (5.2.1.2).
 - 2026-12-31 Self-tests by FIPS 140-3 IG 10.3.A of 2026-08-19 (Notes 12, 17, 21, Resolution 8): ECDSA also on a curve over a binary field (B-233), EdDSA also on Ed448, ML-KEM decapsulation also of a changed ciphertext (implicit rejection), PBKDF2 with more than one iteration, HKDF with a self-test of its own - "HKDF" in the `algorithms` list of SELF_TEST.
 - 2026-12-31 Self-tests: the KDF of ANSI X9.63-2001 (SP 800-135 rev. 1) has a self-test of its own - "X963_KDF" in the `algorithms` list of SELF_TEST.
+- 2026-12-31 FreeBSD: the library is built and tested on FreeBSD 14.5 (arm64 with all the tests, x86-64 in the continuous integration); `library/cmake/freebsd-amd64.cmake` is a toolchain file for a cross-build for x86-64.
 
 ### Signature formats
 

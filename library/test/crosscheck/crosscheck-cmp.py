@@ -38,6 +38,7 @@ class Servers:
                 try: self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
                 except OSError: pass   # бібліотека вже отримала відповідь іншого сервера
             def log_message(self, *args): pass
+        http.server.ThreadingHTTPServer.request_queue_size = 64   # 30 з'єднань одночасно: FreeBSD зайві понад чергу відкидає
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

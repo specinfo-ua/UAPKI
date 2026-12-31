@@ -44,7 +44,7 @@ We are waiting for the answers. The library will follow them, so keys, signature
 
 + Microsoft Windows x86 and x86-64 (Windows Vista / Server 2008 or later)
 + Linux x86-64, armv7 (32 bit), armv8 (64 bit) (kernel 3.17 or later)
-+ FreeBSD x86-64, armv8 (FreeBSD 12 or later)
++ FreeBSD x86-64, armv8 (FreeBSD 12 or later; built and tested on FreeBSD 14.5)
 + Apple macOS x86-64, armv8 (Apple M1) (macOS 10.12 or later)
 + Apple iOS, iPadOS armv8 (iOS 10 or later)
 + Google Android armv8, x86-64 (Android 9, API level 28 or later)
