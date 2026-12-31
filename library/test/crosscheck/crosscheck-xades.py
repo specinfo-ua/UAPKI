@@ -606,9 +606,10 @@ def part_k(k):
 def part_l(k):
     """Свіжість даних про статус сертифікатів (options.revocationFreshness методу SIGN, секунди, 0-86400) у підписах XAdES: служба
     позначок часу, відповідач OCSP і СВС - на 127.0.0.1 (Fresh набору crosscheck-sign), кожен запит записано. Дані свіжі на час
-    позначки часу підпису (XAdES-B-B - на час виклику) за правилом поля revocationFreshness політики валідації; з більшим за нуль
-    дані, що відповідають правилу, заново не запитуються, решта - отримується з мережі один раз; з 0 бібліотека чекає початку
-    наступної секунди і отримує статус з мережі; якщо й отримані дані не свіжі - CERT_STATUS_UNKNOWN і підпису немає. Підпис,
+    позначки часу підпису (у XAdES-B-B її немає, і параметр нічого не змінює) за правилом поля revocationFreshness політики валідації: задане
+    число - вимога до всіх даних, з nextUpdate чи без нього (ETSI EN 319 102-1, 5.2.5.4, крок 1, примітка 1); з більшим за нуль
+    дані, що відповідають правилу, заново не запитуються, решта - отримується з мережі один раз; з 0 статус отримується
+    з мережі після позначки (якщо її час має частку секунди - після початку наступної секунди); якщо й отримані дані не свіжі - CERT_STATUS_UNKNOWN і підпису немає. Підпис,
     зроблений з параметром, VERIFY (FULL-ETSI) з тим самим revocationFreshness приймає. Без параметра запити - ті самі, що й без
     нього були. Другий прохід BUILD_XADES_2PASS - як SIGN."""
     import importlib, time
@@ -616,7 +617,7 @@ def part_l(k):
     S, A, T, C, PASSED, ERR_UNKNOWN, ERR_REVOKED = fresh.S, fresh.A, fresh.T, fresh.C, fresh.PASSED, fresh.ERR_UNKNOWN, fresh.ERR_REVOKED
     ERR_PARAMETER, U = "4101 INVALID_PARAMETER", "ocsp R-Signer-Sub"
     sv = fresh.Fresh()
-    keys = {x.cn: sv.key_file(k.c, k.wd, x) for x in (sv.signer, sv.by_crl, sv.under)}
+    keys = {x.cn: sv.key_file(k.c, k.wd, x) for x in (sv.signer, sv.by_crl, sv.under, sv.checked)}
     def copy(name):
         path = k.path(name + os.path.splitext(k.c.path)[1]); shutil.copy(k.c.path, path)
         return Ctx(path, k.c.openssl, False)
@@ -638,9 +639,9 @@ def part_l(k):
                          dataTbs=[{"id": str(i), "bytes": b64(b"<doc>%d</doc>" % i)} for i in range(docs)])
         return ("%d %s" % (e, s) if e != 0 else None), [base64.b64decode(x["bytes"]) for x in r.get("signatures", [])]
     def validated(xml, freshness, by=offline):
-        """FULL-ETSI за політикою з цим revocationFreshness: результат, результат обмеження revocationFreshnessChecker, чим доведено час підпису"""
+        """FULL-ETSI за політикою з цим revocationFreshness (None - без нього): результат, результат обмеження revocationFreshnessChecker, чим доведено час підпису"""
         if by is offline: by.call("REMOVE_CERT"); by.call("REMOVE_CRL")
-        e, s, r = by.call("VERIFY", signature={"bytes": b64(xml)}, options={"validationType": "FULL-ETSI", "validationPolicy": {"revocationFreshness": freshness}})
+        e, s, r = by.call("VERIFY", signature={"bytes": b64(xml)}, options={"validationType": "FULL-ETSI", "validationPolicy": {} if freshness is None else {"revocationFreshness": freshness}})
         report = (r.get("signatureValidationReports") or [{}])[0]
         constraints = report.get("validationConstraintsEvaluationReport", {}).get("validationConstraints", [])
         return (report.get("signatureValidationStatus", {}).get("mainIndication", "%d %s" % (e, s)),
@@ -722,27 +723,40 @@ def part_l(k):
     chk("L. freshness 120, XAdES-B-T, the response of the cache is issued 300 s before: asked again once, signed", err is None and len(sigs) == 1 and sv.asked == [S, T, S], "%s %s" % (err, sv.asked))
     start(age=300); err, sigs = sign("XAdES-B-LT", 120)
     chk("L. freshness 120, the response obtained again is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs and after_stamp(S), "%s %s" % (err, sv.asked))
+    #  Задане число діє й на дані з nextUpdate (ETSI EN 319 102-1, 5.2.5.4, примітка 1): чинну на час позначки, але старішу за число
+    #  відповідь запитують заново, один раз; і заново отримана старіша - помилка
+    start(age={S: [300, 0]}, lasts=3600); err, sigs = sign("XAdES-B-LT", 120)
+    if chk("L. freshness 120, the response of the cache is issued 300 s before and has nextUpdate: asked again once, signed", err is None and len(sigs) == 1 and sv.asked == [S, T, S, A], "%s %s" % (err, sv.asked)):
+        chk("L. freshness 120, the response of the cache is issued 300 s before and has nextUpdate: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
     start(age=300, lasts=3600); err, sigs = sign("XAdES-B-LT", 120)
-    if chk("L. freshness 120, the responses are issued 300 s before and have nextUpdate: signed without a new request", err is None and len(sigs) == 1 and sv.asked == [S, T, A], "%s %s" % (err, sv.asked)):
-        chk("L. freshness 120, the responses are issued 300 s before and have nextUpdate: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
+    chk("L. freshness 120, the responses are issued 300 s before and have nextUpdate: CERT_STATUS_UNKNOWN, no signature, the response is asked again once", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S], "%s %s" % (err, sv.asked))
     start(age=300, lasts=3600); err, sigs = sign("XAdES-B-T", 120)
-    chk("L. freshness 120, XAdES-B-T, the response is issued 300 s before and has nextUpdate: signed without a new request", err is None and len(sigs) == 1 and sv.asked == [S, T], "%s %s" % (err, sv.asked))
-    #  СВС свіжий до свого nextUpdate, скільки б секунд тому його не видано, - заново не завантажується
+    chk("L. freshness 120, XAdES-B-T, the response is issued 300 s before and has nextUpdate: CERT_STATUS_UNKNOWN, no signature, the response is asked again once", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S], "%s %s" % (err, sv.asked))
+    start(age=300, lasts=3600); err, sigs = sign("XAdES-B-LT")
+    chk("L. no freshness, the responses are issued 300 s before and have nextUpdate: signed, VERIFY with revocationFreshness 120 does not accept its data, without the number - accepts",
+        err is None and len(sigs) == 1 and validated(sigs[0], 120)[:2] == ("INDETERMINATE", "INDETERMINATE") and validated(sigs[0], None) == PASSED, "%s %s %s" % (err, validated(sigs[0], 120) if sigs else None, validated(sigs[0], None) if sigs else None))
+    #  СВС так само: старіший за число завантажується заново, один раз, і коли новішого немає - помилка
+    start(True, age={C: [300, 0]}); err, sigs = sign("XAdES-B-LT", 120)
+    if chk("L. freshness 120, the CRL of the cache is issued 300 s before and is in force: downloaded again once, signed", err is None and len(sigs) == 1 and sv.asked == [C, T, C, A], "%s %s" % (err, sv.asked)):
+        chk("L. freshness 120, the CRL of the cache is issued 300 s before and is in force: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
     start(True, age=300, lasts=3600); err, sigs = sign("XAdES-B-LT", 120)
-    if chk("L. freshness 120, the CRL is issued 300 s before and is in force: signed without a new request", err is None and sv.asked == [C, T, A], "%s %s" % (err, sv.asked)):
-        chk("L. freshness 120, the CRL is issued 300 s before and is in force: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
-    start(True, age={C: 300}); err, sigs = sign("XAdES-B-LT", 120, 3)
-    chk("L. freshness 120, XAdES-B-LT of 3 documents, the CRL is issued 300 s before and is in force: downloaded once", err is None and len(sigs) == 3 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
+    chk("L. freshness 120, the CRL is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature, the CRL is downloaded again once", err == ERR_UNKNOWN and not sigs and sv.asked == [C, T, C], "%s %s" % (err, sv.asked))
+    start(True, age={C: [300, 0]}); err, sigs = sign("XAdES-B-LT", 120, 3)
+    chk("L. freshness 120, XAdES-B-LT of 3 documents, the CRL of the cache is issued 300 s before and is in force: downloaded again once", err is None and len(sigs) == 3 and sv.asked.count(C) == 2, "%s %s" % (err, sv.asked))
     start(True, age={C: 300}); sign("XAdES-B-B"); sv.reset(age={C: 300}, down=("crl",)); err, sigs = sign("XAdES-B-LT", 120)
-    chk("L. freshness 120, XAdES-B-LT, the CRL of the cache is issued 300 s before and is in force, its server does not respond: signed", err is None and len(sigs) == 1 and sv.asked == [T, A], "%s %s" % (err, sv.asked))
-    #  Ланцюжок з проміжним ЦСК, статус якого дає лише СВС: старіша відповідь про підписувача запитується заново, чинний СВС - ні,
-    #  тож підпис є й тоді, коли сервер СВС не відповідає
+    chk("L. freshness 120, XAdES-B-LT, the CRL of the cache is issued 300 s before and is in force, its server does not respond: CRL_NOT_DOWNLOADED, no signature", err == "4178 CRL_NOT_DOWNLOADED" and not sigs and sv.asked == [T, C], "%s %s" % (err, sv.asked))
+    start(True, age={C: 30}); sign("XAdES-B-B"); sv.reset(age={C: 30}, down=("crl",)); err, sigs = sign("XAdES-B-LT", 120)
+    chk("L. freshness 120, XAdES-B-LT, the CRL of the cache is issued 30 s before, its server does not respond: signed", err is None and len(sigs) == 1 and sv.asked == [T, A], "%s %s" % (err, sv.asked))
+    #  Ланцюжок з проміжним ЦСК, статус якого дає лише СВС: старіша відповідь про підписувача запитується заново, і старіший СВС про ЦСК - теж
+    start(cert=sv.under, age={U: [300, 0], C: [300, 0]}); err, sigs = sign("XAdES-B-LT", 120)
+    chk("L. freshness 120, XAdES-B-LT, the response about the signer and the CRL about its CA are issued 300 s before: each is obtained again once, signed",
+        err is None and len(sigs) == 1 and sv.asked.count(U) == 2 and sv.asked.count(C) == 2, "%s %s" % (err, sv.asked))
     start(cert=sv.under, age={U: [300, 0], C: 300}); err, sigs = sign("XAdES-B-LT", 120)
-    chk("L. freshness 120, XAdES-B-LT, the response about the signer is issued 300 s before, the CRL about its CA is in force: the response is asked again, the CRL is not downloaded again",
-        err is None and len(sigs) == 1 and sv.asked.count(U) == 2 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
+    chk("L. freshness 120, XAdES-B-LT, the response about the signer is issued 300 s before, the CRL about its CA is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature",
+        err == ERR_UNKNOWN and not sigs and sv.asked.count(U) == 2 and sv.asked.count(C) == 2, "%s %s" % (err, sv.asked))
     start(cert=sv.under, age={U: 300, C: 300}); sign("XAdES-B-B"); sv.reset(age={C: 300}, down=("crl",)); err, sigs = sign("XAdES-B-LT", 120)
-    chk("L. freshness 120, XAdES-B-LT, the response of the cache about the signer is issued 300 s before, the server of the CRL in force does not respond: signed, the response is asked again",
-        err is None and len(sigs) == 1 and sv.asked.count(U) == 1 and C not in sv.asked, "%s %s" % (err, sv.asked))
+    chk("L. freshness 120, XAdES-B-LT, the response of the cache about the signer and the CRL about its CA are issued 300 s before, the server of the CRL does not respond: CRL_NOT_DOWNLOADED, no signature",
+        err == "4178 CRL_NOT_DOWNLOADED" and not sigs and sv.asked.count(U) == 1 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
     for freshness in (7200, 86400):
         start(); err, sigs = sign("XAdES-B-LT", freshness)
         chk("L. freshness %d: signed" % freshness, err is None and len(sigs) == 1, err)
@@ -765,6 +779,68 @@ def part_l(k):
         chk(n + ": the status is asked after the time-stamp, with a fraction of a second in its time - when the next second begins", sv.asked == [S, T, S, A] and late(S) and late(A), "%s %s %s" % (sv.stamps, sv.asked, sv.times))
         chk(n + ": the status data in the signature is issued not before the time-stamp", len(held(sigs[0])) == 2 and all(t >= sv.stamps[0] for _, t in held(sigs[0])), "%s %s" % (sv.stamps, held(sigs[0])))
         chk(n + ": VERIFY with revocationFreshness 0", validated(sigs[0], 0) == PASSED, validated(sigs[0], 0))
+    #  Час позначки без частки секунди: статус запитується одразу, у ту саму секунду
+    for level, asked in (("XAdES-B-T", [S, T, S]), ("XAdES-B-LT", [S, T, S, A])):
+        start(at_once=True); second(); err, sigs = sign(level, 0)
+        chk("L. freshness 0, %s, the time of the time-stamp has no fraction of a second: signed without a wait" % level,
+            err is None and len(sigs) == 1 and sv.asked == asked and max(sv.times) < sv.stamps[0] + 1, "%s %s %s %s" % (err, sv.asked, sv.stamps, sv.times))
+    #  Годинники служб можуть розходитися, як для CAdES (частина R набору crosscheck-sign): відповідь, видану раніше за позначку не більш
+    #  як на 2 с, з 0 бібліотека запитує заново через секунду, щонайбільше двічі; старішу - ні
+    for behind in (1, 2):
+        n = "L. freshness 0, %%s, the clock of the responder is %d s behind" % behind
+        for level, rest in (("XAdES-B-T", []), ("XAdES-B-LT", [A])):
+            start(age=behind, at_once=True); second(); err, sigs = sign(level, 0)
+            if chk(n % level + ": signed, the response is asked again a second later", err is None and len(sigs) == 1 and sv.asked == [S, T, S] + [S] * behind + rest, "%s %s" % (err, sv.asked)) and rest:
+                chk(n % level + ": VERIFY with revocationFreshness 0", validated(sigs[0], 0) == PASSED, validated(sigs[0], 0))
+        start(age=behind, at_once=True); second(); err, sigs = two_passes("XAdES-B-LT", 0)
+        chk(n % "XAdES-B-LT in two passes" + ": signed, the response is asked again a second later", err is None and len(sigs) == 1 and sv.asked == [S, T, S] + [S] * behind + [A], "%s %s" % (err, sv.asked))
+    for level in ("XAdES-B-T", "XAdES-B-LT"):
+        start(age=3, at_once=True); second(); err, sigs = sign(level, 0)
+        chk("L. freshness 0, %s, the clock of the responder is 3 s behind: CERT_STATUS_UNKNOWN, no signature, the response is not asked again" % level,
+            err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S], "%s %s" % (err, sv.asked))
+        start(age={S: [1, 1, 2, 3]}, at_once=True); second(); err, sigs = sign(level, 0)
+        chk("L. freshness 0, %s, the responses stay a second older than the time-stamp: CERT_STATUS_UNKNOWN after two repeated requests" % level,
+            err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S, S, S], "%s %s" % (err, sv.asked))
+
+    #  Те саме - про службу позначок часу, статус якої визначає перевірка підпису перед доповненням
+    for behind in (1, 2, 3):
+        n = "L. freshness 0, %%s, only the response about the TSA is %d s behind" % behind
+        for level, do in (("XAdES-B-LT", sign), ("XAdES-B-LT in two passes", lambda _, freshness: two_passes("XAdES-B-LT", freshness))):
+            start(age={A: behind}, at_once=True); second(); err, sigs = do(level, 0)
+            if behind == 3:
+                chk(n % level + ": CERT_STATUS_UNKNOWN, no signature, it is not asked again", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S, A], "%s %s" % (err, sv.asked))
+            elif chk(n % level + ": signed, it is asked again a second later", err is None and len(sigs) == 1 and sv.asked == [S, T, S, A] + [A] * behind, "%s %s" % (err, sv.asked)):
+                chk(n % level + ": VERIFY with revocationFreshness 0", validated(sigs[0], 0) == PASSED, validated(sigs[0], 0))
+    #  Кілька документів, усі запити в одній секунді: статус служби отримується після кожної позначки
+    start(at_once=True); second(); err, sigs = sign("XAdES-B-LT", 0, 3)
+    chk("L. freshness 0, XAdES-B-LT of 3 documents, the time-stamps are given at once: the status of the signer and of the TSA is asked after every time-stamp",
+        err is None and len(sigs) == 3 and sv.asked == [S] + [T, S, A] * 3, "%s %s" % (err, sv.asked))
+
+    #  Помилка на другому документі: у відповіді немає жодного підпису, як для форматів CAdES, - з параметром і без нього
+    for level in ("XAdES-B-T", "XAdES-B-LT"):
+        for freshness in (None, 0):
+            start(down=("tsp",)); err, sigs = sign(level, freshness, 2)
+            chk("L. %s, %s of 2 documents, the TSA answers the first request only: TSP_NOT_RESPONDING, no signature in the response" % ("no freshness" if freshness is None else "freshness 0", level),
+                err == "4209 TSP_NOT_RESPONDING" and not sigs and sv.asked.count(T) == 2, "%s, signatures %d %s" % (err, len(sigs), sv.asked))
+
+    #  Відповідач з власним сертифікатом без id-pkix-ocsp-nocheck, якого немає в довірчому списку: статус цього сертифіката дає СВС, і
+    #  досить СВС, чинного на час позначки (виданого до неї теж), хоч би яким було значення; СВС, nextUpdate якого минув, не чинний
+    for freshness in (0, 120):
+        n = "L. freshness %d, XAdES-B-LT, the CRL about the certificate of the responder is issued 300 s before" % freshness
+        start(cert=sv.checked, age={C: 300}); err, sigs = sign("XAdES-B-LT", freshness)
+        if chk(n + " and is in force: signed", err is None and len(sigs) == 1, err):
+            chk(n + " and is in force: VERIFY with revocationFreshness %d" % freshness, validated(sigs[0], freshness) == PASSED, validated(sigs[0], freshness))
+        start(cert=sv.checked, age={C: 300}, crl_lasts=-60); err, sigs = sign("XAdES-B-LT", freshness)
+        chk(n + ", its nextUpdate has passed: no signature", err is not None and not sigs, "%s, signatures %d" % (err, len(sigs)))
+    #  Такий підпис VERIFY приймає і тоді, коли nextUpdate цього СВС уже минув: на час позначки він був чинний
+    start(cert=sv.checked, age={C: 300}, crl_lasts=4); err, sigs = sign("XAdES-B-LT", 0); time.sleep(5)
+    chk("L. freshness 0, XAdES-B-LT, the CRL about the certificate of the responder was in force at the time-stamp, its nextUpdate has passed: VERIFY with revocationFreshness 0",
+        err is None and len(sigs) == 1 and validated(sigs[0], 0) == PASSED, validated(sigs[0], 0) if sigs else err)
+    start(cert=sv.checked, age={C: 300}); err, sigs = sign("XAdES-B-T", 0)
+    chk("L. freshness 0, XAdES-B-T, the CRL about the certificate of the responder is issued 300 s before and is in force: signed", err is None and len(sigs) == 1, err)
+    start(cert=sv.checked, age={C: 300}, crl_lasts=-60); err, sigs = sign("XAdES-B-T", 0)
+    chk("L. freshness 0, XAdES-B-T, nextUpdate of the CRL about the certificate of the responder has passed: CRL_EXPIRED, no signature", err == "4180 CRL_EXPIRED" and not sigs, "%s, signatures %d" % (err, len(sigs)))
+
     #  Свіжість перевіряється і за даними, яких немає в ланцюжку підписувача: відповідь про службу позначок часу
     start(age={A: 300}); err, sigs = sign("XAdES-B-LT", 0)
     chk("L. freshness 0, XAdES-B-LT, only the response about the TSA is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
@@ -828,7 +904,9 @@ def part_l(k):
         start(age={S: [300, 0]}); err, sigs = two_passes(level, 120)
         chk("L. freshness 120, %s in two passes, the response of the cache is issued 300 s before: asked again once, signed" % level, err is None and len(sigs) == 1 and sv.asked == asked, "%s %s" % (err, sv.asked))
     start(age=300, lasts=3600); err, sigs = two_passes("XAdES-B-LT", 120)
-    chk("L. freshness 120, XAdES-B-LT in two passes, the responses are issued 300 s before and have nextUpdate: signed without a new request", err is None and len(sigs) == 1 and sv.asked == [S, T, A], "%s %s" % (err, sv.asked))
+    chk("L. freshness 120, XAdES-B-LT in two passes, the responses are issued 300 s before and have nextUpdate: CERT_STATUS_UNKNOWN, no signature, the response is asked again once", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, S], "%s %s" % (err, sv.asked))
+    start(age={S: [300, 0]}, lasts=3600); err, sigs = two_passes("XAdES-B-LT", 120)
+    chk("L. freshness 120, XAdES-B-LT in two passes, the response of the cache is issued 300 s before and has nextUpdate: asked again once, signed", err is None and len(sigs) == 1 and sv.asked == [S, T, S, A], "%s %s" % (err, sv.asked))
     start(); err, sigs = two_passes("XAdES-B-T", 0, ignoreCertStatus=True)
     chk("L. revocationFreshness with ignoreCertStatus in two passes: INVALID_PARAMETER", err == ERR_PARAMETER and not sigs and sv.asked == [], "%s %s" % (err, sv.asked))
 
@@ -842,12 +920,22 @@ def part_l(k):
         got = held(xml)
         chk("L. AUGMENT_XADES adds the time-stamp, freshness 0: the status data is issued not before the time-stamp", {x for x, _ in got} == {"R-Signer", "R-TSA"} and all(t >= sv.stamps[0] for _, t in got), "%s %s" % (sv.stamps, got))
         chk("L. AUGMENT_XADES adds the time-stamp, freshness 0: VERIFY with revocationFreshness 0", validated(xml, 0) == PASSED, validated(xml, 0))
-    #  Без параметра AUGMENT_XADES бере дані кешів, видані за останні 7200 с; з параметром 120 старішу відповідь кешу запитує заново
+    #  Без параметра AUGMENT_XADES бере дані кешів як є (відповідь без nextUpdate кеш тримає ocsp.cacheTime секунд, з nextUpdate і СВС - до
+    #  nextUpdate); з параметром 120 старішу відповідь кешу запитує заново
     start(age=300); err, sigs = sign("XAdES-B-T"); sv.reset(300)
     err, xml = augment(sigs[0])
     chk("L. AUGMENT_XADES without the parameter, the response of the cache about the signer is issued 300 s before: it is not asked again", err is None and S not in sv.asked, "%s %s" % (err, sv.asked))
     sv.reset(300); err, xml = augment(sigs[0], revocationFreshness=120)
     chk("L. AUGMENT_XADES, freshness 120, the response of the cache about the signer is issued 300 s before: it is asked again", err is None and sv.asked.count(S) == 1, "%s %s" % (err, sv.asked))
+    #  Дані про підписувача з nextUpdate, видані 3 години тому: без параметра придатні до nextUpdate - заново не запитуються; з числом
+    #  7200 - отримуються заново
+    for by_crl, what, asked in ((False, "the response of the cache about the signer has nextUpdate and is", S), (True, "the CRL of the cache is", C)):
+        state = {"age": {S: 10800, C: 10800}, "lasts": 3600}
+        start(by_crl, **state); err, sigs = sign("XAdES-B-T"); sv.reset(**state)
+        err, xml = augment(sigs[0])
+        chk("L. AUGMENT_XADES without the parameter, %s issued 3 hours before: it is not asked again, only the status of the TSA is asked for" % what, err is None and len(xml) > len(sigs[0]) and sv.asked == [A], "%s %s" % (err, sv.asked))
+        sv.reset(**state); err, xml = augment(sigs[0], revocationFreshness=7200)
+        chk("L. AUGMENT_XADES, freshness 7200, %s issued 3 hours before: asked again once" % what, err is None and sv.asked.count(asked) == 1, "%s %s" % (err, sv.asked))
     c.call("CLOSE"); c.call("DEINIT"); offline.call("DEINIT")
     sv.server.shutdown()
 

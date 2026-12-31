@@ -761,11 +761,13 @@ string unlisted_key_algo (const Cert::CerItem& cerItem)
     return is_sm2 ? "SM2" : string();
 }
 
-//  The strict freshness (5.2.5): the revocation data of every certificate is issued after the time the signature (the
-//  time-stamp) is known to have existed at; else the validation is to be repeated when newer data is issued
+//  The freshness (5.2.5): the revocation data of every certificate is fresh for the time the signature (the time-stamp)
+//  is known to have existed at (for the certificate of an OCSP responder a CRL in force at that time is enough); else
+//  the validation is to be repeated when newer data is issued
 void add_freshness_findings (
         const vector<CertValidator::CertChainItem*>& chainItems,
         const uint64_t msTime,
+        const CertValidator::Freshness& freshness,
         vector<Finding>& findings
 )
 {
@@ -780,7 +782,7 @@ void add_freshness_findings (
             ms_issued = it->getResultValidationByOcsp().singleResponseInfo.msThisUpdate;
             ms_next = it->getResultValidationByOcsp().singleResponseInfo.msNextUpdate;
         }
-        if ((ms_issued == 0) || (msTime == 0) || (ms_issued >= msTime)) continue;
+        if ((ms_issued == 0) || (msTime == 0) || it->isStatusDataFresh(msTime, freshness)) continue;
         Finding finding(Indication::INDETERMINATE, SUB_TRY_LATER, "REVOCATION_DATA_NOT_FRESH", it->getSubject());
         if (ms_next > 0) {
             finding.tryAfter = TimeUtil::mtimeToFtime(ms_next);
@@ -1135,9 +1137,8 @@ const char* signer_of_data_failure (
 
 //  The validation time sliding process (5.6.2.2), the shell or the chain model by the policy. pathInfo - of the path: of the signature
 //  or of the TSA of its time-stamp. msBase - the time all the objects of the signature are known to have existed at.
-//  msFreshFrom - the strict freshness of the policy (5.2.5, NOTE 2: the maximum accepted freshness is zero and the
-//  validation time is a time the object is known to have existed at): the revocation data of every certificate of
-//  the path is issued after it; 0 - not required. msSignature - the best signature time, 0 - the path is of a time-stamp
+//  msFreshTime - the time the object is known to have existed at: the revocation data of every certificate of the path
+//  meets the freshness of the policy for it (5.2.5). msSignature - the best signature time, 0 - the path is of a time-stamp
 bool control_time_of_path (
         const Doc::Verify::VerifiedSignerInfo& verifyInfo,
         const Doc::Verify::VerifiedSignerInfo& pathInfo,
@@ -1145,7 +1146,7 @@ bool control_time_of_path (
         const vector<const CertValidator::CertChainItem*>& path,
         const uint64_t msNow,
         const uint64_t msBase,
-        const uint64_t msFreshFrom,
+        const uint64_t msFreshTime,
         const uint64_t msSignature,
         uint64_t& msControlTime,
         string& reason,
@@ -1255,7 +1256,12 @@ bool control_time_of_path (
                 slide = (i == 0) ? "CERTIFICATE_REVOKED" : "CA_CERTIFICATE_REVOKED";
                 onHold = (i == 0) && (reason_revoked == CrlReason::CERTIFICATE_HOLD);
             }
-            else if (!selected->isRevoked && (msFreshFrom > 0) && (selected->msIssued < msFreshFrom)) {
+            //  Data with nextUpdate the policy gives no freshness for is not judged here: the latest issued one may be out of
+            //  date at that time while the status is told by data in force (add_freshness_findings)
+            else if (
+                !selected->isRevoked && (verifyInfo.getFreshness().isGiven || (selected->msNextUpdate == 0)) &&
+                !CertValidator::isStatusDataFresh(selected->msIssued, selected->msNextUpdate, msFreshTime, verifyInfo.getFreshness())
+            ) {
                 reason = "REVOCATION_DATA_NOT_FRESH";
                 return false;
             }
@@ -1292,7 +1298,7 @@ bool pass_past_validation (
 {
     uint64_t ms_truststart = 0;
     const Doc::Verify::VerifiedSignerInfo& tsa_info = attrTS.tsaInfo ? *attrTS.tsaInfo : verifyInfo;
-    if (!control_time_of_path(verifyInfo, tsa_info, policy, path_of(tsa_info, attrTS.cerSigner), msNow, msBase, policy.revocationFreshnessStrict ? attrTS.msGenTime : 0, 0, item.msControlTime, item.reason, item.slide, item.onHold, ms_truststart)) return false;
+    if (!control_time_of_path(verifyInfo, tsa_info, policy, path_of(tsa_info, attrTS.cerSigner), msNow, msBase, attrTS.msGenTime, 0, item.msControlTime, item.reason, item.slide, item.onHold, ms_truststart)) return false;
     if (item.msPoe > item.msControlTime) {
         item.reason = "NO_POE_OF_TIME_STAMP";
     }
@@ -1354,17 +1360,16 @@ vector<Finding> timestamp_policy_findings (
         CryptoConstraints(verifyInfo, policy, report, report_withdrawn).checkTimeStamp(attrTS, ms_known);
         rv_findings.insert(rv_findings.end(), report.findings.begin(), report.findings.end());
     }
-    if (policy.revocationFreshnessStrict) {
-        add_freshness_findings(attrTS.tsaInfo->getCertChainItems(), attrTS.msGenTime, rv_findings);
-    }
+    add_freshness_findings(attrTS.tsaInfo->getCertChainItems(), attrTS.msGenTime, verifyInfo.getFreshness(), rv_findings);
     //  5.2.6.4, step 4 a), 5.2.5: a time-stamp no later one covers is validated at the time the signature is known to
-    //  have existed at, the revocation data about its TSA is in force then: up to its nextUpdate, an OCSP response
-    //  without it - for the freshness of the policy. Else the validation is to be repeated with newer data
+    //  have existed at, the revocation data about its TSA is fresh for it (the current time: freshnessAtCurrentTime).
+    //  Else the validation is to be repeated with newer data
     const uint64_t ms_validation = verifyInfo.getKnownTime();
+    const CertValidator::Freshness freshness_now = CertValidator::freshnessAtCurrentTime(verifyInfo.getFreshness(), verifyInfo.getLibConfig()->getOcsp().maxFreshness);
     if (policy.tsaTrustByProofOfExistence && ((msLater == 0) || (msLater >= ms_validation))) {
         for (const auto& it : attrTS.tsaInfo->getCertChainItems()) {
             if ((it->getSubject() != attrTS.cerSigner) || !it->isStatusDetermined() || it->isRevokedFinally() || (attrTS.cerSigner->getNotAfter() < ms_validation)) continue;
-            if (it->getStatusDataEnd(policy.revocationFreshness) < ms_validation) {
+            if (!it->isStatusDataFresh(ms_validation, freshness_now)) {
                 rv_findings.push_back(Finding(Indication::INDETERMINATE, SUB_TRY_LATER, "REVOCATION_DATA_NOT_FRESH", attrTS.cerSigner));
             }
         }
@@ -1538,7 +1543,7 @@ void evaluate_past_validation (
     past.signature.msPoe = ms_poesignature;
     past.signature.poeObject = s_poesignature;
     uint64_t ms_truststart = 0;
-    if (control_time_of_path(verifyInfo, verifyInfo, policy, path, past.msNow, ms_base, policy.revocationFreshnessStrict ? ms_poesignature : 0, ms_poesignature, past.signature.msControlTime, past.signature.reason, past.signature.slide, past.signature.onHold, ms_truststart)) {
+    if (control_time_of_path(verifyInfo, verifyInfo, policy, path, past.msNow, ms_base, ms_poesignature, ms_poesignature, past.signature.msControlTime, past.signature.reason, past.signature.slide, past.signature.onHold, ms_truststart)) {
         const Cert::CerItem* cer_signer = path.front()->getSubject();
         if (past.signature.msPoe > past.signature.msControlTime) {
             past.signature.reason = "NO_POE_OF_SIGNATURE";
@@ -1900,12 +1905,10 @@ int signature_report_to_json (
         constraints.push_back(report);
     }
     {
-        //  5.2.5: with the strict freshness the revocation data of every certificate is issued after the best
-        //  signature time; else the validation is to be repeated when newer data is issued
-        ConstraintReport report(CONSTRAINT_REVOCATION_FRESHNESS, true, policy.revocationFreshnessStrict ? "0" : to_string(policy.revocationFreshness));
-        if (policy.revocationFreshnessStrict) {
-            add_freshness_findings(verify_info.getCertChainItems(), verify_info.getBestSignatureTime(), report.findings);
-        }
+        //  5.2.5: the revocation data of every certificate is fresh for the best signature time; else the validation
+        //  is to be repeated when newer data is issued. The parameter - the freshness the policy gives, if any
+        ConstraintReport report(CONSTRAINT_REVOCATION_FRESHNESS, true, policy.hasRevocationFreshness ? to_string(policy.revocationFreshness) : string());
+        add_freshness_findings(verify_info.getCertChainItems(), verify_info.getBestSignatureTime(), verify_info.getFreshness(), report.findings);
         constraints.push_back(report);
     }
     constraints.push_back(ConstraintReport(CONSTRAINT_EXPIRED_CERTS_ON_CRL, true, policy.caRemovesExpiredCerts ? "true" : "false"));

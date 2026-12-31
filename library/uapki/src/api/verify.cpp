@@ -152,9 +152,8 @@ int UapkiNS::validationPolicyFromJson (
         if (s_key == "revocationFreshness") {
             const double value = (type == JSONNumber) ? json_value_get_number(jv) : -1;
             if ((value < 0) || (value > Doc::Verify::ValidationPolicy::REVOCATION_FRESHNESS_MAX) || (value != (double)(uint32_t)value)) return RET_UAPKI_INVALID_PARAMETER;
-            //  0 - the strict freshness: the data is issued after the best signature time
-            policy.revocationFreshnessStrict = (value == 0);
-            if (value > 0) policy.revocationFreshness = (uint32_t)value;
+            policy.hasRevocationFreshness = true;
+            policy.revocationFreshness = (uint32_t)value;
         }
         else if (s_key == "tsaExtendedKeyUsage") {
             if (s_value == "allowAdditional") policy.tsaAdditionalKeyPurposes = true;
@@ -889,7 +888,10 @@ static int validate_by_crl (
         certChainItem.getSubject(),
         (status_time > 0) ? status_time : verifiedSignerInfo.getBestSignatureTime(),
         false,
-        result_valbycrl
+        result_valbycrl,
+        nullptr,
+        false,
+        certChainItem.getCertEntity() == CertValidator::CertEntity::OCSP
     );
     if (ret == RET_OK) {
         certChainItem.setResultValidationByCrl(result_valbycrl);
@@ -995,8 +997,10 @@ static void refresh_cert_status (
 {
     const uint64_t ms_now = TimeUtil::mtimeNow();
     const bool is_tsa = (certChainItem.getCertEntity() == CertValidator::CertEntity::TSP);
+    const uint32_t max_freshness = verifiedSignerInfo.getLibConfig()->getOcsp().maxFreshness;
     const uint64_t ms_required = is_tsa
-        ? (ms_now - (uint64_t)verifiedSignerInfo.getLibConfig()->getOcsp().maxFreshness * 1000) : verifiedSignerInfo.getBestSignatureTime();
+        ? (ms_now - (uint64_t)CertValidator::freshnessAtCurrentTime(verifiedSignerInfo.getFreshness(), max_freshness).seconds * 1000)
+        : verifiedSignerInfo.getBestSignatureTime();
     if (
         !certChainItem.isStatusDetermined() || !verifiedSignerInfo.isStatusDataOfSignature(certChainItem) || certChainItem.isExpired() || (certChainItem.getSubject()->getNotAfter() < ms_now) ||
         certChainItem.isRevokedFinally()
@@ -1183,10 +1187,8 @@ static int validate_certs (
     int ret = RET_OK;
     const Doc::Verify::VerifyOptions& verify_options = verifySignedDoc.verifyOptions;
     const uint64_t bestsign_time = verifiedSignerInfo.getBestSignatureTime();
-    //  The strict freshness of the policy: the status is issued after the best signature time
-    if (verify_options.policy.revocationFreshnessStrict) {
-        verifiedSignerInfo.setStrictFreshnessTime(bestsign_time);
-    }
+    //  The freshness of the status data is counted for the best signature time
+    verifiedSignerInfo.setFreshnessTime(bestsign_time);
 
     if (verify_options.validationType == Doc::Verify::VerifyOptions::ValidationType::CHAIN) {
         verifiedSignerInfo.validateValidityTimeCerts(bestsign_time);
@@ -1514,9 +1516,8 @@ static int verify_signers (
         verified_sinfo.setCaRemovesExpiredCerts(verifySdoc.verifyOptions.caRemovesExpiredCerts);
         verified_sinfo.setTimeStampOrderTolerance(verifySdoc.libConfig->getTimeStampOrderTolerance());
         if (verifySdoc.verifyOptions.validationType == Doc::Verify::VerifyOptions::ValidationType::FULL_ETSI) {
-            verified_sinfo.setRevocationFreshness(verifySdoc.verifyOptions.policy.revocationFreshness);
+            verified_sinfo.setFreshness(verifySdoc.verifyOptions.policy.freshness(verifySdoc.libConfig->getOcsp().maxFreshness));
             verified_sinfo.setTsaTrustByProofOfExistence(verifySdoc.verifyOptions.policy.tsaTrustByProofOfExistence);
-            verified_sinfo.setRevocationFreshnessStrict(verifySdoc.verifyOptions.policy.revocationFreshnessStrict);
             verified_sinfo.setTrustedNowFirst(verifySdoc.verifyOptions.policy.pastValidationByPoe);
             verified_sinfo.setKnownTime(verifySdoc.startTime());
         }

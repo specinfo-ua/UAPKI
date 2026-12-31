@@ -232,18 +232,20 @@ struct ValidationPolicy {
     static const char* NAME_ETSI_STRICT;
     static const char* NAME_CUSTOM;
     //  revocationFreshness, seconds; the maximum - 24 hours (ETSI TS 119 172-4, REQ-4.2-03 c) ii))
-    static const uint32_t REVOCATION_FRESHNESS_DEFAULT = 7200;
     static const uint32_t REVOCATION_FRESHNESS_MAX = 86400;
 
     std::string name;
     std::string basedOn;                        //  of a custom policy
-    uint32_t    revocationFreshness;            //  seconds: revocation data of the signature without nextUpdate is fresh
-                                                //  if issued not earlier than this before the best signature time
+    bool        hasRevocationFreshness;         //  the policy gives the maximum accepted revocation freshness (ETSI
+                                                //  EN 319 102-1, 5.2.5.4, step 1); a named policy does not
+    uint32_t    revocationFreshness;            //  hasRevocationFreshness: seconds; the revocation data of every
+                                                //  certificate is issued later than this before the best signature
+                                                //  time, 0 - not before it (NOTE 2); else TRY_LATER
+    bool        freshnessFromSignatureTime;     //  without revocationFreshness, of revocation data without nextUpdate:
+                                                //  it is issued not before the best signature time; false - an
+                                                //  allowance of UkraineDefault: within INIT ocsp.maxFreshness before it
     bool        tsaAdditionalKeyPurposes;       //  a TSA certificate may have key purposes besides id-kp-timeStamping
     bool        caRemovesExpiredCerts;          //  see VerifyOptions::caRemovesExpiredCerts
-    bool        revocationFreshnessStrict;      //  the revocation data of every certificate must be issued
-                                                //  after the best signature time (ETSI EN 319 102-1, 5.2.5, the
-                                                //  maximum accepted freshness is zero), else TRY_LATER
     bool        chainModel;                     //  the past validation: the revocation of a CA certificate moves the
                                                 //  control time only if the reason is a compromise or is not given
                                                 //  (5.6.2.2.4, the chain model); false - the shell model
@@ -274,10 +276,11 @@ struct ValidationPolicy {
 
     ValidationPolicy (void)
         : name(NAME_UKRAINE_DEFAULT)
-        , revocationFreshness(REVOCATION_FRESHNESS_DEFAULT)
+        , hasRevocationFreshness(false)
+        , revocationFreshness(0)
+        , freshnessFromSignatureTime(false)
         , tsaAdditionalKeyPurposes(true)
         , caRemovesExpiredCerts(false)
-        , revocationFreshnessStrict(false)
         , chainModel(false)
         , cryptoLevel(CryptoLevel::WARNING)
         , cryptoRules(defaultCryptoRules())
@@ -289,6 +292,11 @@ struct ValidationPolicy {
     {}
     bool isCustom (void) const {
         return (name == NAME_CUSTOM);
+    }
+    //  The freshness of the policy; maxFreshness - INIT ocsp.maxFreshness
+    CertValidator::Freshness freshness (const uint32_t maxFreshness) const {
+        if (hasRevocationFreshness) return { true, revocationFreshness };
+        return { false, freshnessFromSignatureTime ? 0 : maxFreshness };
     }
     //  The constraint of a hash algorithm, or of a key of a family (isKey) with this size - the most exact one; nullptr - no end date
     const CryptoRule* findCryptoRule (
@@ -305,8 +313,10 @@ struct ValidationPolicy {
             //  ETSI EN 319 102-1 without the allowances of UkraineDefault (the trust in a TSA at the time of its
             //  time-stamp is the one of RFC 3161, section 4; here it needs a proof of existence): an unknown critical extension makes
             //  a certificate unusable (RFC 5280, 4.2), a TSA certificate has only id-kp-timeStamping (RFC 3161, 2.3), revocation data
-            //  issued after a certificate expired does not prove it was not revoked (5.2.6.4, NOTE 4)
+            //  issued after a certificate expired does not prove it was not revoked (5.2.6.4, NOTE 4), revocation data without
+            //  nextUpdate is issued not before the best signature time (5.2.5.4, NOTE 1, 2)
             *this = ValidationPolicy();
+            freshnessFromSignatureTime = true;
             checkCriticalExtensions = true;
             tsaAdditionalKeyPurposes = false;
             caRemovesExpiredCerts = true;
@@ -372,6 +382,7 @@ struct RevocationInstance {
                 cerSigner;
     HashAlg     signHashAlgo;
     uint64_t    msIssued;
+    uint64_t    msNextUpdate;   //  0 - the data has none
     bool        isRevoked;
     uint64_t    msRevoked;
     UapkiNS::CrlReason
@@ -390,10 +401,8 @@ class VerifiedSignerInfo : public CertValidator::CertValidator {
     HashAlg     m_GivenDigestAlgo;      //  isDigest: the algorithm of the given digest, HASH_ALG_UNDEFINED - not told
     int         m_LastError;
     bool        m_NotProcessed;     //  the verification of this signature stopped with m_LastError
-    uint32_t    m_RevocationFreshness;  //  seconds; 0 - as the library is configured (INIT: ocsp.maxFreshness)
     bool        m_TsaTrustByPoe;        //  see ValidationPolicy::tsaTrustByProofOfExistence
     uint64_t    m_TimeStampOrderToleranceUs;    //  the accuracy of a time-stamp token without it (INIT: timeStampOrderTolerance)
-    bool        m_RevocationFreshnessStrict;    //  see ValidationPolicy::revocationFreshnessStrict
     Pkcs7::SignedDataParser::SignerInfo
                 m_SignerInfo;
     Cert::CerItem*
@@ -878,10 +887,6 @@ public:
     bool isCryptoFailed (void) const {
         return (m_StatusMessageDigest == DigestVerifyStatus::INVALID) || (m_StatusSignature == SignatureVerifyStatus::INVALID);
     }
-    //  FULL-ETSI: the freshness of the revocation data of the signature by the validation policy, seconds
-    void setRevocationFreshnessStrict (const bool strict) {
-        m_RevocationFreshnessStrict = strict;
-    }
     //  An archive time-stamp covers the data (a certificate, a CRL, an OCSP response) embedded in the signature: by its
     //  hash index; an archive time-stamp without an index covers the signature as it is encoded
     bool archiveTimeStampCovers (
@@ -893,9 +898,6 @@ public:
     }
     void setTimeStampOrderTolerance (const uint32_t seconds) {
         m_TimeStampOrderToleranceUs = (uint64_t)seconds * 1000000;
-    }
-    void setRevocationFreshness (const uint32_t seconds) {
-        m_RevocationFreshness = seconds;
     }
     //  The content was given as its hash
     bool isContentDigest (void) const {

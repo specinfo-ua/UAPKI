@@ -441,23 +441,29 @@ int requestTimeStamp (
     return request_timestamp(libConfig, cerStore, crlStore, uris, AlgorithmIdentifier(hash_to_oid(hashAlgo)), baHash, sbaToken, &msGenTime);
 }
 
-bool isRevocationDataFresh (
+int obtainFreshData (
+        LibraryConfig* libConfig,
+        Cert::CerStore* cerStore,
+        Crl::CrlStore* crlStore,
         const Verify::VerifiedSignerInfo& verifiedInfo,
         const uint64_t msTime,
         const uint32_t freshness
 )
 {
-    bool rv_fresh = true;
+    int ret = RET_OK;
+    CertValidator::CertValidator cert_validator;
+
+    if (!cert_validator.init(libConfig, cerStore, crlStore)) return RET_UAPKI_GENERAL_ERROR;
+
     for (const auto& it : verifiedInfo.getUsedChainItems()) {
         //  As VERIFY (the constraint revocationFreshnessChecker): of the certificates that are not revoked
         if ((it->getCertStatus() != CertStatus::GOOD) || it->isStatusDataFresh(msTime, freshness)) continue;
-        rv_fresh = false;
-        if (it->getValidationType() == Cert::ValidationType::OCSP) {
-            std::lock_guard<std::mutex> lock(it->getSubject()->getStatusMutex());
-            it->getSubject()->getCertStatusByOcsp().reset();
-        }
+        //  With 0 the validation has asked for it after the time already (verifyOptions.revocationMinThisUpdate)
+        DO(cert_validator.obtainFreshData(*it, it->getValidationType() == Cert::ValidationType::OCSP, msTime, freshness, freshness == 0));
     }
-    return rv_fresh;
+
+cleanup:
+    return ret;
 }
 
 int addArchiveTimeStamp (
@@ -704,9 +710,7 @@ int augmentCms (
         //  SIGN with options.revocationFreshness: the data that goes to the signature meets the freshness
         if (params.msFreshnessTime > 0) {
             for (const auto idx : signer_indexes) {
-                if (!isRevocationDataFresh(verify_sdoc.verifiedSignerInfos[idx], params.msFreshnessTime, params.revocationFreshness)) {
-                    SET_ERROR(RET_UAPKI_CERT_STATUS_UNKNOWN);
-                }
+                DO(obtainFreshData(libConfig, cerStore, crlStore, verify_sdoc.verifiedSignerInfos[idx], params.msFreshnessTime, params.revocationFreshness));
             }
         }
 
@@ -901,14 +905,16 @@ int UapkiNS::augmentParamsFromJson (
     }
 
     //  The validation as VERIFY (FULL); revocationFreshness: the cached and stored revocation data not issued
-    //  within these seconds is obtained again (0 - always new), for a signature without revocation data
+    //  within these seconds is obtained again (0 - always new), for a signature without revocation data; without the
+    //  option the data of the caches is used as it is
     params.verifyOptions.onlyCrl = ParsonHelper::jsonObjectGetBoolean(jo_options, "onlyCrl", config.getValidationByCrl());
     params.verifyOptions.checkCriticalExtensions = ParsonHelper::jsonObjectGetBoolean(jo_options, "checkCriticalExtensions", false);
     params.verifyOptions.caRemovesExpiredCerts = ParsonHelper::jsonObjectGetBoolean(jo_options, "caRemovesExpiredCerts", false);
-    params.revocationFreshness = Doc::Verify::ValidationPolicy::REVOCATION_FRESHNESS_DEFAULT;
     const int ret = revocationFreshnessFromJson(jo_options, params.hasRevocationFreshness, params.revocationFreshness);
     if (ret != RET_OK) return ret;
-    params.verifyOptions.revocationMinThisUpdate = TimeUtil::mtimeNow() - (uint64_t)params.revocationFreshness * 1000;
+    if (params.hasRevocationFreshness) {
+        params.verifyOptions.revocationMinThisUpdate = TimeUtil::mtimeNow() - (uint64_t)params.revocationFreshness * 1000;
+    }
     return RET_OK;
 }   //  augmentParamsFromJson
 

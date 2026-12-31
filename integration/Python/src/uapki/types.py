@@ -2734,7 +2734,7 @@ class CryptoAlgorithm:
 class AugmentOptions:
     """Options of the augmentation"""
 
-    #: Freshness of the revocation data, seconds, 0-86400; 7200 by default
+    #: Freshness of the revocation data, seconds, 0-86400; by default the data of the caches is used as it is
     revocation_freshness: int | None = None
     #: Use only CRLs
     only_crl: bool | None = None

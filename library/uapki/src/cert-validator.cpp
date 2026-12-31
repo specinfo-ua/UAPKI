@@ -203,11 +203,14 @@ uint64_t CertChainItem::getStatusDataEnd (
 
 bool CertChainItem::isStatusDataFresh (
         const uint64_t msTime,
-        const uint32_t freshness
+        const Freshness& freshness
 ) const
 {
     if ((m_ValidationType == Cert::ValidationType::CRL) && m_ResultValidationByCrl.crlItem) {
         const Crl::CrlItem* crl_item = m_ResultValidationByCrl.crlItem;
+        //  The certificate of an OCSP responder: a CRL in force at the time is enough. An expired CRL does not get here:
+        //  validateByCrl() refuses it before
+        if ((m_CertEntity == CertEntity::OCSP) && (crl_item->getNextUpdate() > msTime)) return true;
         return UapkiNS::CertValidator::isStatusDataFresh(crl_item->getThisUpdate(), crl_item->getNextUpdate(), msTime, freshness);
     }
     if (m_ValidationType == Cert::ValidationType::OCSP) {
@@ -431,7 +434,8 @@ CertValidator::CertValidator (void)
     , m_CaRemovesExpiredCerts(false)
     , m_DeltaCrlRequired(true)
     , m_RevocationMinThisUpdate(0)
-    , m_StrictFreshnessTime(0)
+    , m_FreshnessTime(0)
+    , m_Freshness{ false, LibraryConfig::OcspParams::MAX_FRESHNESS_DEFAULT }
     , m_IsStatusKnown(false)
     , m_OnlyKnownData(false)
 {
@@ -465,7 +469,8 @@ bool CertValidator::init (
     m_CheckTrustedRoot = iCertValidator.getCheckTrustedRoot();
     m_CaRemovesExpiredCerts = iCertValidator.getCaRemovesExpiredCerts();
     m_RevocationMinThisUpdate = iCertValidator.getRevocationMinThisUpdate();
-    m_StrictFreshnessTime = iCertValidator.m_StrictFreshnessTime;
+    m_FreshnessTime = iCertValidator.m_FreshnessTime;
+    m_Freshness = iCertValidator.m_Freshness;
 
     return (m_LibConfig && m_CerStore && m_CrlStore);
 }
@@ -482,7 +487,8 @@ bool CertValidator::init (
         m_CheckTrustedRoot = iCertValidator->getCheckTrustedRoot();
         m_CaRemovesExpiredCerts = iCertValidator->getCaRemovesExpiredCerts();
         m_RevocationMinThisUpdate = iCertValidator->getRevocationMinThisUpdate();
-        m_StrictFreshnessTime = iCertValidator->m_StrictFreshnessTime;
+        m_FreshnessTime = iCertValidator->m_FreshnessTime;
+        m_Freshness = iCertValidator->m_Freshness;
     }
 
     return (m_LibConfig && m_CerStore && m_CrlStore);
@@ -498,6 +504,7 @@ bool CertValidator::init (
     m_CerStore = iCerStore;
     m_CrlStore = iCrlStore;
     if (!m_LibConfig || !m_CerStore || !m_CrlStore) return false;
+    m_Freshness = { false, m_LibConfig->getOcsp().maxFreshness };
 
     //  Every method that builds a certification path starts here: a trusted list whose time has come is asked for first
     updateTrustLists(*m_CerStore, m_LibConfig->getHttp());
@@ -870,27 +877,29 @@ int CertValidator::obtainFreshData (
         CertChainItem& chainItem,
         const bool byOcsp,
         const uint64_t msTime,
-        const uint32_t freshness
+        const uint32_t freshness,
+        const bool isObtained
 )
 {
     if ((freshness > 0) && chainItem.isStatusDataFresh(msTime, freshness)) return RET_OK;
 
-    for (int repeated = 0; ; repeated++) {
-        //  An OCSP response is asked for; a CRL is downloaded unless the store has one issued after the time
+    for (int repeated = isObtained ? 1 : 0; ; repeated++) {
+        if (repeated > 0) {
+            //  The clocks of a time-stamping service and of an OCSP responder may differ: with 0 a response issued no more
+            //  than CLOCKS_DIFFERENCE_MS before the time is asked for again a second later, twice at most
+            if (!byOcsp || (freshness > 0) || (repeated > 2) || !chainItem.isStatusDataFresh(msTime - CLOCKS_DIFFERENCE_MS, 0)) {
+                return RET_UAPKI_CERT_STATUS_UNKNOWN;
+            }
+            TimeUtil::msSleep(1000);
+        }
+        //  An OCSP response is asked for; a CRL is downloaded unless the store has one that meets the freshness
         chainItem.setResultValidationByOcsp(std::make_shared<ResultValidationByOcsp>());
         chainItem.setResultValidationByCrl(ResultValidationByCrl());
-        setRevocationMinThisUpdate(byOcsp ? REVOCATION_FROM_NETWORK : msTime);
+        setRevocationMinThisUpdate(byOcsp ? REVOCATION_FROM_NETWORK : (msTime - (uint64_t)freshness * 1000 + ((freshness > 0) ? 1 : 0)));
         const int ret = validateStatus(chainItem, TimeUtil::mtimeNow(), byOcsp);
         setRevocationMinThisUpdate(0);
         if (ret != RET_OK) return ret;
         if (chainItem.isStatusDataFresh(msTime, freshness)) return RET_OK;
-
-        //  The clocks of a time-stamping service and of an OCSP responder may differ: with 0 a response issued no more
-        //  than CLOCKS_DIFFERENCE_MS before the time is asked for again a second later, twice at most
-        if (!byOcsp || (freshness > 0) || (repeated == 2) || !chainItem.isStatusDataFresh(msTime - CLOCKS_DIFFERENCE_MS, 0)) {
-            return RET_UAPKI_CERT_STATUS_UNKNOWN;
-        }
-        TimeUtil::msSleep(1000);
     }
 }
 
@@ -915,11 +924,12 @@ int CertValidator::obtainFreshStatus (
         }
     }
 
-    //  The certificates of the OCSP responders without id-pkix-ocsp-nocheck, as VERIFY: by OCSP if the certificate names
-    //  its responder, else by CRL
+    //  The certificates of the OCSP responders without id-pkix-ocsp-nocheck that are not services of a trusted list, as
+    //  VERIFY: by OCSP if the certificate names its responder, else by CRL
     for (const auto it : responders) {
-        if (findItemByCertId(m_CertChain, it) || isStatusNotChecked(CertEntity::OCSP, it)) continue;
+        if (findItemByCertId(m_CertChain, it) || (m_CertChain.front()->getIssuer() == it) || isStatusNotChecked(CertEntity::OCSP, it)) continue;
         DO(addUniqueItem(m_ObtainedCerts, CertEntity::OCSP, it));
+        if (it->hasActiveTrustService("OCSP", TimeUtil::mtimeNow())) continue;
 
         const bool by_ocsp = !it->getUris().ocsp.empty();
         CertChainItem responder(CertEntity::OCSP, it);
@@ -927,9 +937,10 @@ int CertValidator::obtainFreshStatus (
         bool is_selfsigned = false;
         DO(m_CerStore->getIssuerCert(it, &cer_issuer, is_selfsigned));
         responder.setIssuer(cer_issuer);
-        if (freshness > 0) {
-            //  What the caches have is used if it meets the freshness
+        if ((freshness > 0) || !by_ocsp) {
+            //  What the caches have is used if it meets the freshness (a CRL in force at the time does)
             DO(validateStatus(responder, TimeUtil::mtimeNow(), by_ocsp));
+            if (responder.isStatusDataFresh(msTime, freshness)) continue;
         }
         DO(obtainFreshData(responder, by_ocsp, msTime, freshness));
     }
@@ -943,6 +954,8 @@ int CertValidator::checkResponderStatus (
 )
 {
     if (isStatusNotChecked(CertEntity::OCSP, cerResponder) || cerResponder->getUris().ocsp.empty()) return RET_OK;
+    //  An OCSP service of a trusted list: its status is the one the list gives, as VERIFY
+    if (cerResponder->hasActiveTrustService("OCSP", TimeUtil::mtimeNow())) return RET_OK;
 
     int ret = RET_OK;
     Cert::CerItem* cer_issuer = nullptr;
@@ -959,6 +972,14 @@ int CertValidator::checkResponderStatus (
 
 cleanup:
     return ret;
+}
+
+void CertValidator::dropStatusData (void)
+{
+    for (const auto it : m_CertChain) {
+        it->setResultValidationByOcsp(std::make_shared<ResultValidationByOcsp>());
+        it->setResultValidationByCrl(ResultValidationByCrl());
+    }
 }
 
 int CertValidator::obtainTsaAnchorStatus (
@@ -1001,6 +1022,9 @@ int CertValidator::obtainTsaAnchorStatus (
             (!by_ocsp.cerResponder || (checkResponderStatus(by_ocsp.cerResponder) == RET_OK));
     }
     if (isObtained) {
+        //  The response goes to the signature: obtainFreshStatus() judges it as the status data of any other certificate
+        tsa_item->setIssuer(cer_issuer);
+        tsa_item->setValidationType(Cert::ValidationType::OCSP);
         return addUniqueItem(m_ObtainedCerts, CertEntity::OCSP, by_ocsp.cerResponder);
     }
 
@@ -1069,7 +1093,8 @@ int CertValidator::validateByCrl (
         const bool needUpdateCert,
         ResultValidationByCrl& resultValidation,
         JSON_Object* joResult,
-        const bool onlyKnown
+        const bool onlyKnown,
+        const bool isResponder
 )
 {
     if (!cerSubject) return RET_UAPKI_INVALID_PARAMETER;
@@ -1086,7 +1111,7 @@ int CertValidator::validateByCrl (
         DO_JSON(json_object_set_string(joResult, "status", Crl::certStatusToStr(resultValidation.certStatus)));
         DO_JSON(json_object_set_value(joResult, "full", json_value_init_object()));
     }
-    ret = getCrls(cerSubject, validateTime, onlyKnown, resultValidation, joResult);
+    ret = getCrls(cerSubject, validateTime, onlyKnown, isResponder, resultValidation, joResult);
     if (ret == RET_OK) {
         DO(resultValidation.crlFull->revokedCerts(cerSubject, revoked_items));
         //  The entries of a delta CRL that is not newer than the full one are in the full one
@@ -1209,12 +1234,13 @@ int CertValidator::validateByOcsp (
         SET_ERROR(RET_UAPKI_OFFLINE_MODE);
     }
 
-    //  A cached response issued before the required time is obtained again (AUGMENT_CMS: revocationFreshness)
+    //  A cached response issued before the required time (AUGMENT_CMS: revocationFreshness), or one that does not meet the
+    //  freshness of the validation policy, is obtained again
     if (
         !certstatusinfo_by_ocsp.isExpired(TimeUtil::mtimeNow()) &&
         (
             ((m_RevocationMinThisUpdate > 0) && (certstatusinfo_by_ocsp.thisUpdate < m_RevocationMinThisUpdate)) ||
-            ((m_StrictFreshnessTime > 0) && (certstatusinfo_by_ocsp.thisUpdate < m_StrictFreshnessTime))
+            ((m_FreshnessTime > 0) && !isStatusDataFresh(certstatusinfo_by_ocsp.thisUpdate, certstatusinfo_by_ocsp.nextUpdate, m_FreshnessTime, m_Freshness))
         )
     ) {
         certstatusinfo_by_ocsp.needUpdate = true;
@@ -1349,7 +1375,8 @@ int CertValidator::validateByOcsp (
                         resultValidation.singleResponseInfo.msNextUpdate
                     ),
                     sba_ocspresponse.get(),
-                    resultValidation.singleResponseInfo.msThisUpdate
+                    resultValidation.singleResponseInfo.msThisUpdate,
+                    resultValidation.singleResponseInfo.msNextUpdate
                 ));
             }
             //  "Good" by a response issued after the certificate expired: not proven (the cache keeps the response)
@@ -1390,12 +1417,14 @@ bool isStatusDataFresh (
         const uint64_t msThisUpdate,
         const uint64_t msNextUpdate,
         const uint64_t msTime,
-        const uint32_t freshness
+        const Freshness& freshness
 )
 {
-    if (freshness == 0) return (msThisUpdate >= msTime);
-    if (msNextUpdate > 0) return (msNextUpdate > msTime);
-    return (msThisUpdate + (uint64_t)freshness * 1000 > msTime);
+    //  Data whose nextUpdate is reached is not in force, whatever the freshness (RFC 6960, 4.2.2.1)
+    if ((msNextUpdate > 0) && (msNextUpdate <= msTime)) return false;
+    if (!freshness.isGiven && (msNextUpdate > 0)) return true;
+    if (freshness.seconds == 0) return (msThisUpdate >= msTime);
+    return (msThisUpdate + (uint64_t)freshness.seconds * 1000 > msTime);
 }
 
 uint64_t freshnessTime (
@@ -1649,9 +1678,13 @@ int CertValidator::findKnownCrl (
             (it->getNextUpdate() < query.validateTime) ||
             //  Issued before the required time: downloaded again (AUGMENT_CMS: revocationFreshness)
             ((m_RevocationMinThisUpdate > 0) && (it->getThisUpdate() < m_RevocationMinThisUpdate)) ||
-            //  The strict freshness: issued before the required time and its nextUpdate is reached - a newer one
-            //  is issued by now (a CRL of the signature is not expired at the time the signature is validated for)
-            ((m_StrictFreshnessTime > 0) && (it->getThisUpdate() < m_StrictFreshnessTime) && (it->getNextUpdate() <= time_now))
+            //  Does not meet the freshness the validation policy gives and its nextUpdate is reached - a newer one
+            //  is issued by now (a CRL of the signature is not expired at the time the signature is validated for).
+            //  For the certificate of an OCSP responder a CRL in force at that time is enough
+            (
+                !isCrlFresh(*it) && (it->getNextUpdate() <= time_now) &&
+                !(query.isResponder && (it->getNextUpdate() > m_FreshnessTime))
+            )
         ) {
             if (rv_error == RET_UAPKI_CRL_NOT_FOUND) rv_error = RET_UAPKI_CRL_EXPIRED;
             //  The latest issued data is used (ETSI EN 319 102-1, 5.2.6.4, step 4): an older CRL that is still in force does not know what this one tells -
@@ -1694,6 +1727,14 @@ int CertValidator::findKnownCrl (
     return rv_error;
 }
 
+bool CertValidator::isCrlFresh (
+        const Crl::CrlItem& crl
+) const
+{
+    return !m_Freshness.isGiven || (m_FreshnessTime == 0) ||
+        isStatusDataFresh(crl.getThisUpdate(), crl.getNextUpdate(), m_FreshnessTime, m_Freshness);
+}
+
 int CertValidator::downloadCrl (
         const CrlQuery& query,
         const vector<string>& uris,
@@ -1719,7 +1760,7 @@ int CertValidator::downloadCrl (
         const string s_keyid = Util::baToHex(query.cerSubject->getAuthorityKeyId());
         const bool is_known = m_CrlStore->findDownloaded(it, [this, &query, &s_keyid](const Crl::CrlItem& crl) {
             return crl.isObtainedFor(s_keyid) && (crl.getNextUpdate() > std::max(query.validateTime, TimeUtil::mtimeNow())) &&
-                (crl.getThisUpdate() >= std::max(m_RevocationMinThisUpdate, m_StrictFreshnessTime)) &&
+                (crl.getThisUpdate() >= m_RevocationMinThisUpdate) && isCrlFresh(crl) &&
                 (!query.baMinNumber || (ba_cmp(crl.getCrlNumber(), query.baMinNumber) >= 0));
         }, &sba_crl);
         if (!is_known && (HttpHelper::get(m_LibConfig->getHttp(), it, &sba_crl) != RET_OK)) {
@@ -1828,11 +1869,12 @@ int CertValidator::getCrls (
         const Cert::CerItem* cerSubject,
         const uint64_t validateTime,
         const bool onlyKnown,
+        const bool isResponder,
         ResultValidationByCrl& resultValidation,
         JSON_Object* joResult
 )
 {
-    CrlQuery query = { cerSubject, validateTime, nullptr, nullptr, onlyKnown, false, false, 0 };
+    CrlQuery query = { cerSubject, validateTime, nullptr, nullptr, onlyKnown, false, false, 0, isResponder };
     Cert::CerItem* cer_deltasigner = nullptr;
     Crl::CrlItem* crl_delta = nullptr;
     JSON_Object* jo_full = joResult ? json_object_get_object(joResult, "full") : nullptr;

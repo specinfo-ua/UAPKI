@@ -455,6 +455,15 @@ int augmentXades (
             if (std::none_of(stamps.begin(), stamps.end(), [](const unique_ptr<Xades::TimeStamp>& it) { return (it->kind == Xades::TimeStamp::Kind::SIGNATURE); })) {
                 without_timestamp.push_back(indexes.size() - 1);
             }
+            //  SIGN with options.revocationFreshness 0: the status of the TSAs is asked for after the time-stamp, also when the
+            //  response the cache has is issued in the same second (thisUpdate 0: the validation below asks for it again)
+            if ((params.msFreshnessTime > 0) && (params.revocationFreshness == 0)) {
+                for (const auto* time_stamps : { &verified_info.getContentTSs(), &verified_info.getSignatureTSs() }) {
+                    for (const auto& it : *time_stamps) {
+                        if (it->cerSigner) it->cerSigner->getCertStatusByOcsp().thisUpdate = 0;
+                    }
+                }
+            }
         }
         for (const auto i : without_timestamp) {
             DO(add_timestamp(libConfig, cerStore, crlStore, Xades::TimeStamp::Kind::SIGNATURE, signers[i], contents, indexes[i], document, times.signatureTimeStamp));
@@ -504,8 +513,8 @@ int augmentXades (
         }
         for (const auto idx : indexes) {
             //  SIGN with options.revocationFreshness: the data that goes to the signature meets the freshness
-            if ((params.msFreshnessTime > 0) && !Augment::isRevocationDataFresh(verify_sdoc.verifiedSignerInfos[idx], params.msFreshnessTime, params.revocationFreshness)) {
-                SET_ERROR(RET_UAPKI_CERT_STATUS_UNKNOWN);
+            if (params.msFreshnessTime > 0) {
+                DO(Augment::obtainFreshData(libConfig, cerStore, crlStore, verify_sdoc.verifiedSignerInfos[idx], params.msFreshnessTime, params.revocationFreshness));
             }
             DO(add_validation_data(libConfig, verify_sdoc.verifiedSignerInfos[idx], idx, document, warnings));
         }

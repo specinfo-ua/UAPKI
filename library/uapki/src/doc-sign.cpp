@@ -637,15 +637,20 @@ int SigningDoc::getTimestamp (
     ) {
         bool is_obtained = false;
         DO(certValidator.obtainTsaAnchorStatus(cer_signer, is_obtained));
-        if (!is_obtained && (std::find(warnings.begin(), warnings.end(), WARNING_TSA_STATUS_NOT_EMBEDDED) == warnings.end())) {
-            warnings.push_back(WARNING_TSA_STATUS_NOT_EMBEDDED);
-        }
+        if (!is_obtained) warnTsaStatusNotEmbedded();
     }
 
     DO(tspHelper.tstInfoIsEqualRequest());
 
 cleanup:
     return ret;
+}
+
+void SigningDoc::warnTsaStatusNotEmbedded (void)
+{
+    if (std::find(warnings.begin(), warnings.end(), WARNING_TSA_STATUS_NOT_EMBEDDED) == warnings.end()) {
+        warnings.push_back(WARNING_TSA_STATUS_NOT_EMBEDDED);
+    }
 }
 
 int SigningDoc::obtainFreshStatus (void)
@@ -660,7 +665,21 @@ int SigningDoc::obtainFreshStatus (void)
     freshnessTime = CertValidator::freshnessTime(signatureTimeStamp, freshness);
     DO(sharedData->certValidator.obtainFreshStatus(freshnessTime, freshness));
     for (auto& it : certValidatorTs) {
-        DO(it.obtainFreshStatus(freshnessTime, freshness));
+        ret = it.obtainFreshStatus(freshnessTime, freshness);
+        //  CAdES-XL and CAdES-A need no status data of a TSA (RFC 5126, 6.2.2 and 6.3.4): data that is not fresh or is not
+        //  obtained, for any reason but a revocation, is left out with a warning, as the status of a TSA of a trusted list
+        //  that is not obtained
+        if (
+            (ret != RET_OK) && (ret != RET_UAPKI_CERT_STATUS_REVOKED) && (
+                (sharedData->signatureFormat == SignatureFormat::CADES_XL) ||
+                (sharedData->signatureFormat == SignatureFormat::CADES_A)
+            )
+        ) {
+            it.dropStatusData();
+            warnTsaStatusNotEmbedded();
+            ret = RET_OK;
+        }
+        DO(ret);
     }
 
 cleanup:

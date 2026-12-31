@@ -37,7 +37,7 @@ public partial class Uapki
     /// </summary>
     public class AugmentOptions
     {
-        /// <summary>Freshness of the revocation data, seconds 0-86400 (0 - always new data); default 7200</summary>
+        /// <summary>Freshness of the revocation data, seconds 0-86400 (0 - always new data); by default the data of the caches is used as it is</summary>
         public uint? RevocationFreshness { get; init; }
         /// <summary>Use CRLs only (by default as "validationByCrl" of INIT)</summary>
         public bool? OnlyCrl { get; init; }

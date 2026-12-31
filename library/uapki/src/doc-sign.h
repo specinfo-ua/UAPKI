@@ -229,6 +229,7 @@ public:
     //  freshness for the time of the signature time-stamp (without it nothing is done), see
     //  CertValidator::obtainFreshStatus(). That data goes to the signature
     int obtainFreshStatus (void);
+    void warnTsaStatusNotEmbedded (void);
     int setSignature (
         const ByteArray* baSignValue
     );

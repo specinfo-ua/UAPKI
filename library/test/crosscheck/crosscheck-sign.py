@@ -26,7 +26,7 @@
 --no-vendor-interface: бібліотека PKCS #11 не має інтерфейсу з SIS_SignMulti - готове mu має бути відхилене.
 Якщо токен не приймає ПІН, перевірка зупиняється одразу: повторних спроб немає.
 """
-import argparse, base64, ctypes, datetime, hashlib, http.server, importlib, json, os, shutil, sys, tempfile, threading, time
+import argparse, base64, ctypes, datetime, hashlib, http.server, importlib, json, os, shutil, sys, tempfile, threading, time, types
 from crosscheck import Ctx, OIDS, b64, rd, children, spki_of_csr
 import pkikit as pk
 Ca, pem, der, der_oid = (getattr(importlib.import_module("crosscheck-pq"), x) for x in ("Ca", "pem", "der", "der_oid"))
@@ -462,16 +462,18 @@ def check_services(c, wd):
     sv.server.shutdown()
 
 class Fresh:
-    """Служба позначок часу, відповідач OCSP і СВС на 127.0.0.1 для сертифікатів pkikit; відповіді OCSP підписує сам ЦСК. Кожен
+    """Служба позначок часу, відповідач OCSP і СВС на 127.0.0.1 для сертифікатів pkikit; відповіді OCSP підписує сам ЦСК (про сертифікати
+    з by - названий там відповідач, про службу позначок часу - tsa_by, якщо його задано). Кожен
     запит записано: asked - що запитано, за порядком ("tsp", "ocsp <назва сертифіката>", "crl"); stamps - час кожної позначки;
     answers - (про що, thisUpdate, дані) кожної відповіді OCSP і кожного виданого СВС. Позначка видається на початку наступної
     секунди: її час пізніший за все, що видано до неї. Якими є дані про статус: age - за скільки секунд до запиту їх видано (0 -
     щойно; відповідач, що працює за СВС, дає thisUpdate цього СВС), число або перелік - для першого, другого... запиту про той самий
     сертифікат, або словник таких значень за назвою запиту (решта - 0); lasts - через скільки секунд nextUpdate відповіді OCSP (None - його немає); revoked - після скількох запитів про
     сертифікат підписувача відповідь - "скасовано" (None - ніколи); fraction - частка секунди (мс) у часі позначки, яка видається в цю мить секунди; at_once - позначка
-    видається одразу, тож усі запити виклику можуть припасти на одну секунду; down - служби, які не відповідають ("ocsp", "crl"):
-    з'єднання закривається без відповіді. sent - дані, видані на кожен запит з asked (None - для позначки і без відповіді);
-    times - час кожного запиту."""
+    видається одразу, тож усі запити виклику можуть припасти на одну секунду; down - служби, які не відповідають ("ocsp", "crl"; "tsp" - служба позначок часу відповідає лише на перший запит):
+    з'єднання закривається без відповіді; crl_lasts - через скільки секунд nextUpdate СВС (None - його немає); tsa_revoked - після скількох
+    запитів про сертифікат служби позначок часу відповідь - "скасовано", tsa_unknown - "невідомий" (None - ніколи). sent - дані, видані на кожен запит з asked
+    (None - для позначки і без відповіді); times - час кожного запиту."""
     TST_INFO = "1.2.840.113549.1.9.16.1.4"
     DOWN = object()
     def __init__(self):
@@ -483,7 +485,7 @@ class Fresh:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 self.answer(me.stamp(body) if self.path == "/tsa" else me.status(body))
-            def do_GET(self): self.answer(me.crl() if self.path == "/root.crl" else None)
+            def do_GET(self): self.answer(me.crl() if self.path == "/root.crl" else me.crl(True) if self.path == "/responders.crl" else None)
             def log_message(self, *a): pass
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -492,17 +494,39 @@ class Fresh:
         self.signer = pk.Cert("R-Signer", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
         self.by_crl = pk.Cert("R-Signer-CRL", self.root, extra=[pk.CRLDP(self.url + "/root.crl")])
         self.tsa = pk.Cert("R-TSA", self.root, kind="tsa", extra=[pk.OCSP_URL(self.url + "/ocsp"), pk.CRLDP(self.url + "/root.crl")])
+        #  Другий вузол служби позначок часу, зі своїм сертифікатом; unit - вузол, який видає позначки
+        self.tsa2 = pk.Cert("R-TSA2", self.root, kind="tsa", extra=[pk.OCSP_URL(self.url + "/ocsp")]); self.unit = self.tsa
         #  Відповідач з власним сертифікатом без id-pkix-ocsp-nocheck (його статус дає СВС) і підписувач, про якого відповідає він
         self.responder = pk.Cert("R-Responder", self.root, kind="ocsp", extra=[pk.CRLDP(self.url + "/root.crl")])
         self.checked = pk.Cert("R-Signer-Checked", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        #  Те саме, але сертифікат відповідача називає адресу відповідача: його статус дає OCSP
+        self.responder_ocsp = pk.Cert("R-Responder-OCSP", self.root, kind="ocsp", extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        self.checked_ocsp = pk.Cert("R-Signer-Checked-OCSP", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
         #  Проміжний ЦСК, статус якого дає лише СВС кореня, і підписувач під ним (його статус - OCSP, відповіді підписує цей ЦСК)
         self.sub = pk.Cert("R-Sub", self.root, kind="ca", extra=[pk.CRLDP(self.url + "/root.crl")])
         self.under = pk.Cert("R-Signer-Sub", self.sub, extra=[pk.OCSP_URL(self.url + "/ocsp")])
         #  Підписувач, статус якого дають і OCSP, і СВС
         self.both = pk.Cert("R-Signer-Both", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp"), pk.CRLDP(self.url + "/root.crl")])
-    def reset(self, age=0, lasts=None, revoked=None, fraction=0, at_once=False, down=()):
+        #  Відповідачі, які довірчий список називає послугою: статус першого дав би СВС, другого - OCSP; і підписувачі, про яких вони відповідають
+        self.listed = pk.Cert("R-Responder-Listed", self.root, kind="ocsp", extra=[pk.CRLDP(self.url + "/root.crl")])
+        self.listed_ocsp = pk.Cert("R-Responder-Listed-OCSP", self.root, kind="ocsp", extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        self.checked_listed = pk.Cert("R-Signer-Listed", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        self.checked_listed_ocsp = pk.Cert("R-Signer-Listed-OCSP", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        #  Окремі відповідачі для служби позначок часу: з id-pkix-ocsp-nocheck і без нього (статус дає СВС)
+        self.tsa_nocheck = pk.Cert("R-TSA-Responder-NoCheck", self.root, kind="ocsp", extra=[pk.ext("1.3.6.1.5.5.7.48.1.5", pk.NULL)])
+        self.tsa_checked = pk.Cert("R-TSA-Responder", self.root, kind="ocsp", extra=[pk.CRLDP(self.url + "/root.crl")])
+        #  Підписувач, статус якого дає СВС, з призначенням ключа id-kp-OCSPSigning: відповідачем він від цього не стає
+        self.by_crl_eku = pk.Cert("R-Signer-CRL-OCSPSigning", self.root, kind="ocsp", extra=[pk.CRLDP(self.url + "/root.crl")])
+        #  Відповідач, сертифікат якого називає окремий сегмент СВС - лише для сертифікатів відповідачів, і підписувач, про якого він відповідає
+        self.segmented = pk.Cert("R-Responder-Segment", self.root, kind="ocsp", extra=[pk.CRLDP(self.url + "/responders.crl")])
+        self.checked_segment = pk.Cert("R-Signer-Segment", self.root, extra=[pk.OCSP_URL(self.url + "/ocsp")])
+        self.by = {self.checked: self.responder, self.checked_ocsp: self.responder_ocsp, self.checked_listed: self.listed, self.checked_listed_ocsp: self.listed_ocsp,
+                   self.checked_segment: self.segmented}
+        self.told = (self.signer, self.tsa, self.tsa2, self.under, self.both, self.responder_ocsp, self.listed_ocsp, *self.by)
+    def reset(self, age=0, lasts=None, revoked=None, fraction=0, at_once=False, down=(), crl_lasts=86400, tsa_by=None, tsa_revoked=None, bulk=0, point="/responders.crl", tsa_unknown=None):
+        self.bulk, self.point, self.tsa_unknown = bulk, point, tsa_unknown
         self.asked, self.stamps, self.answers, self.age, self.lasts, self.revoked, self.fraction = [], [], [], age, lasts, revoked, fraction
-        self.sent, self.times, self.at_once, self.down = [], [], at_once, down
+        self.sent, self.times, self.at_once, self.down, self.crl_lasts, self.tsa_by, self.tsa_revoked = [], [], at_once, down, crl_lasts, tsa_by, tsa_revoked
     def note(self, what, data=None):
         self.asked.append(what); self.sent.append(data); self.times.append(time.time())
     def issued(self, what):
@@ -512,6 +536,7 @@ class Fresh:
         now = datetime.datetime.now(pk.UTC).replace(microsecond=0)
         return now, now - datetime.timedelta(seconds=ages[min(self.asked.count(what), len(ages)) - 1])
     def stamp(self, request):
+        if "tsp" in self.down and self.stamps: self.note("tsp"); return self.DOWN
         if not self.at_once: time.sleep(1.02 - time.time() % 1)
         if self.fraction: time.sleep(max(0.0, self.fraction / 1000 - time.time() % 1))
         now = datetime.datetime.now(pk.UTC).replace(microsecond=0) + datetime.timedelta(milliseconds=self.fraction)
@@ -519,25 +544,32 @@ class Fresh:
         items = pk.children(request); asked = [x for x in items[2:] if x[0] == 0x06]; nonce = b"".join(x for x in items[2:] if x[0] == 0x02)
         gen_time = pk.der(0x18, (now.strftime("%Y%m%d%H%M%S") + (".%03d" % self.fraction).rstrip("0") * bool(self.fraction) + "Z").encode())
         info = pk.seq(pk.integer(1), asked[0] if asked else pk.oid("1.2.3.4.1"), items[1], pk.integer(self.serial), gen_time, nonce)
-        fields, _ = pk.signer_info(self.tsa, self.TST_INFO, info, [pk.ess_cert_id(self.tsa)])
-        return pk.seq(pk.seq(pk.integer(0)), pk.signed_data(self.TST_INFO, info, [self.tsa.der], (), fields, ()))
+        fields, _ = pk.signer_info(self.unit, self.TST_INFO, info, [pk.ess_cert_id(self.unit)])
+        return pk.seq(pk.seq(pk.integer(0)), pk.signed_data(self.TST_INFO, info, [self.unit.der], (), fields, ()))
     def status(self, request):
         ident, nonce = pk.ocsp_request(request)
-        cert = next(x for x in (self.signer, self.tsa, self.checked, self.under, self.both) if pk.integer(x.serial) == pk.children(ident)[3])
+        cert = next(x for x in self.told if pk.integer(x.serial) == pk.children(ident)[3])
         self.note("ocsp " + cert.cn)
         if "ocsp" in self.down: return self.DOWN
         now, this = self.issued("ocsp " + cert.cn)
-        is_revoked = cert is self.signer and self.revoked is not None and self.asked.count("ocsp " + cert.cn) > self.revoked
-        basic = pk.basic_ocsp(self.responder if cert is self.checked else cert.issuer, cert, pk.revoked(now, 1) if is_revoked else pk.GOOD, this,
+        after = self.revoked if cert is self.signer else self.tsa_revoked if cert is self.tsa else None
+        is_revoked = after is not None and self.asked.count("ocsp " + cert.cn) > after
+        responder = self.by.get(cert) or (cert is self.tsa and self.tsa_by) or cert.issuer
+        is_unknown = cert is self.tsa and self.tsa_unknown is not None and self.asked.count("ocsp " + cert.cn) > self.tsa_unknown
+        basic = pk.basic_ocsp(responder, cert, pk.revoked(now, 1) if is_revoked else pk.UNKNOWN if is_unknown else pk.GOOD, this,
                               None if self.lasts is None else now + datetime.timedelta(seconds=self.lasts), (ident, nonce), produced=now)
         self.answers.append((cert.cn, this.timestamp(), basic)); self.sent[-1] = basic
         return pk.ocsp_response(basic)
-    def crl(self):
-        self.note("crl")
+    def crl(self, segment=False):
+        """СВС кореневого ЦСК: повний (з bulk записами про скасовані сертифікати) або його сегмент для сертифікатів відповідачів, який у
+        issuingDistributionPoint називає адресу point"""
+        what = "crl responders" if segment else "crl"; self.note(what)
         if "crl" in self.down: return self.DOWN
-        now, this = self.issued("crl")
-        crl = pk.Crl(self.root, this=this, next=now + datetime.timedelta(days=1))
-        self.answers.append(("crl", this.timestamp(), crl)); self.sent[-1] = crl
+        now, this = self.issued(what)
+        idp = [pk.ext("2.5.29.28", pk.seq(pk.der(0xa0, pk.der(0xa0, pk.der(0x86, (self.url + self.point).encode())))), True)] if segment and self.point else []
+        gone = [] if segment else [(types.SimpleNamespace(serial=70000 + i), now - datetime.timedelta(days=1), 1) for i in range(self.bulk)]
+        crl = pk.Crl(self.root, gone, this=this, next=None if self.crl_lasts is None else now + datetime.timedelta(seconds=self.crl_lasts), extra=idp)
+        self.answers.append((what, this.timestamp(), crl)); self.sent[-1] = crl
         return crl
     def key_file(self, c, wd, cert):
         """Ключ сертифіката у PKCS #12: складає OpenSSL"""
@@ -550,6 +582,7 @@ class Fresh:
 
 FRESHNESS, PASSED = "revocationFreshnessChecker", ("TOTAL-PASSED", "PASSED", "TS-0-SIGNATURE")
 ERR_UNKNOWN, ERR_REVOKED, ECDSA_SHA256 = "4166 CERT_STATUS_UNKNOWN", "4165 CERT_STATUS_REVOKED", "1.2.840.10045.4.3.2"
+ERR_EXPIRED = "4180 CRL_EXPIRED"
 S, A, T, C = "ocsp R-Signer", "ocsp R-TSA", "tsp", "crl"
 #  Запити без параметра: формат, чи статус підписувача за СВС, параметри, що запитано
 QUIET = [("CMS", False, {}, [S]), ("CAdES-BES", False, {}, [S]), ("CAdES-T", False, {}, [S, T, A]), ("CAdES-C", True, {}, [C, T]), ("CAdES-XL", False, {}, [S, T, A]),
@@ -561,16 +594,21 @@ BAD_FRESHNESS = (-1, 86401, 1.5, "0", True, None, [0])
 
 def check_freshness(c, wd, lib):
     """options.revocationFreshness методів SIGN і BUILD_CMS_2PASS (секунди, 0-86400; значення - як у полі revocationFreshness політики
-    валідації): дані про статус сертифікатів свіжі на час позначки часу підпису, отриманої в цьому виклику (без неї - на час виклику).
-    Більше нуля - відповідь OCSP без nextUpdate видано пізніше, ніж за стільки секунд до цього часу, а СВС і відповідь з nextUpdate
-    на цей час чинні: такі дані заново не запитуються, решта - отримується з мережі один раз. 0 - бібліотека чекає початку наступної
-    секунди (до секунди) і отримує статус кожного сертифіката з мережі; дані, видані до цієї секунди, не свіжі (ETSI EN 319 102-1,
-    5.2.5.4, примітка 2). Якщо й отримані дані не свіжі - CERT_STATUS_UNKNOWN і підпису немає. Сертифікат відповідача OCSP без
-    id-pkix-ocsp-nocheck: дані про його статус оцінюються так само. Підпис, зроблений з параметром, VERIFY (FULL-ETSI) з тим самим
-    revocationFreshness приймає за даними самого підпису. Без параметра запити - ті самі, що й без нього були. AUGMENT_CMS, який сам
+    валідації): дані про статус сертифікатів свіжі на час позначки часу підпису, отриманої в цьому виклику (без неї параметр нічого не змінює).
+    Задане число - вимога до всіх даних (ETSI EN 319 102-1, 5.2.5.4, крок 1, примітка 1: nextUpdate береться лише тоді, коли свіжості не
+    задано). Більше нуля - відповідь OCSP і СВС, з nextUpdate чи без нього, видано пізніше, ніж за стільки секунд до цього часу:
+    такі дані заново не запитуються, решта - отримується з мережі один раз. 0 - статус кожного сертифіката
+    отримується з мережі після позначки (якщо її час має частку секунди - після початку наступної секунди); дані, видані раніше, не свіжі
+    (ETSI EN 319 102-1, 5.2.5.4, примітка 2). Якщо й отримані дані не свіжі - CERT_STATUS_UNKNOWN і підпису немає. Сертифікат відповідача OCSP,
+    який довірчий список називає послугою, на скасування не перевіряється. Сертифікат іншого відповідача без id-pkix-ocsp-nocheck: якщо його
+    статус дає СВС, досить СВС, чинного на час позначки, хоч би яким було значення; відповідь OCSP про нього оцінюється, як про будь-який сертифікат.
+    CAdES-XL і CAdES-A даних про службу позначок часу не вимагають (RFC 5126, 6.2.2 і 6.3.4): якщо вони не свіжі або заново не отримані з будь-якої причини, крім
+    скасування, підпис формується без них, із зауваженням; CAdES-T, CAdES-B-LT і CAdES-B-LTA (ETSI EN 319 122-1, 6.3, вимога o) - помилка. Підпис, зроблений з параметром,
+    VERIFY (FULL-ETSI) з тим самим revocationFreshness приймає за даними самого підпису; виняток - CAdES-XL і CAdES-A із цим зауваженням: статус служби позначок дає довірчий
+    список або мережа, а без них позначка такого підпису часу не доводить. Без параметра запити - ті самі, що й без нього були. AUGMENT_CMS, який сам
     додає позначку часу підпису, рахує свій параметр від часу цієї позначки. INIT: ocsp.cacheTime і ocsp.maxFreshness - секунди."""
     sv = Fresh()
-    certs = lambda: {x.cn: sv.key_file(c, wd, x) for x in (sv.signer, sv.by_crl, sv.checked, sv.under, sv.both)}
+    certs = lambda: {x.cn: sv.key_file(c, wd, x) for x in (sv.signer, sv.by_crl, sv.checked, sv.checked_ocsp, sv.under, sv.both, sv.checked_listed, sv.checked_listed_ocsp, sv.by_crl_eku, sv.checked_segment)}
     keys = certs()
     #  Копія бібліотеки без мережі: перевіряє лише за даними самого підпису
     path = os.path.join(wd, "offline" + os.path.splitext(lib)[1]); shutil.copy(lib, path); offline = Ctx(path, c.openssl, False)
@@ -590,12 +628,17 @@ def check_freshness(c, wd, lib):
         options = dict(options or {}, **({} if freshness is None else {"revocationFreshness": freshness}))
         e, s, r = c.call("SIGN", signParams=dict({"signatureFormat": fmt, "signAlgo": ECDSA_SHA256, "includeCert": True, "includeTime": True, "detachedData": False}, **params),
                          options=options, dataTbs=[{"id": str(i), "bytes": b64(DATA + b" %d" % i)} for i in range(docs)])
+        sign.warnings = [x.get("warnings", []) for x in r.get("signatures", [])]
         return ("%d %s" % (e, s) if e != 0 else None), [base64.b64decode(x["bytes"]) for x in r.get("signatures", [])]
-    def two_passes(fmt, freshness=None, **options):
-        """Підпис у два проходи: підписані атрибути підписує SIGN (RAW); параметр - у options другого проходу"""
+    def two_passes(fmt, freshness=None, content_unit=None, **options):
+        """Підпис у два проходи: підписані атрибути підписує SIGN (RAW); параметр - у options другого проходу. content_unit - вузол служби,
+        який видає в першому проході позначку часу даних (None - без неї)"""
         e, s, r = c.call("SIGN", signParams={"signatureFormat": "CAdES-BES", "signAlgo": ECDSA_SHA256}, options={"ignoreCertStatus": True}, dataTbs=[{"id": "d", "bytes": b64(DATA)}])
         cert_id = r["signerCertId"]
-        tbs = c.call("BUILD_CMS_2PASS", step1={"digestAlgo": SHA256, "messageDigest": b64(hashlib.sha256(DATA).digest()), "certId": cert_id, "includeSigningCert": True, "includeTime": True})[2]["step1"]["bytes"]
+        sv.unit = content_unit or sv.tsa
+        tbs = c.call("BUILD_CMS_2PASS", step1={"digestAlgo": SHA256, "messageDigest": b64(hashlib.sha256(DATA).digest()), "certId": cert_id, "includeSigningCert": True, "includeTime": True,
+                                               "includeContentTS": content_unit is not None})[2]["step1"]["bytes"]
+        sv.unit = sv.tsa
         raw = c.call("SIGN", signParams={"signatureFormat": "RAW", "signAlgo": ECDSA_SHA256}, dataTbs=[{"id": "d", "bytes": tbs}])[2]["signatures"][0]["bytes"]
         sv.reset(sv.age, sv.lasts, sv.revoked, at_once=sv.at_once)
         e, s, r = c.call("BUILD_CMS_2PASS", step2={"bytes": tbs, "signatureFormat": fmt, "signAlgo": ECDSA_SHA256, "signBytes": raw, "digestAlgo": SHA256, "certId": cert_id, "contentBytes": b64(DATA),
@@ -606,9 +649,9 @@ def check_freshness(c, wd, lib):
         e, s, r = c.call("AUGMENT_CMS", signature={"bytes": b64(sig)}, signatureFormat="CAdES-B-LT", **({"options": options} if options else {}))
         return ("%d %s" % (e, s) if e != 0 else None), base64.b64decode(r.get("bytes", ""))
     def validated(sig, freshness, by=offline):
-        """FULL-ETSI за політикою з цим revocationFreshness: результат, результат обмеження revocationFreshnessChecker, чим доведено час підпису"""
+        """FULL-ETSI за політикою з цим revocationFreshness (None - без нього): результат, результат обмеження revocationFreshnessChecker, чим доведено час підпису"""
         if by is offline: by.call("REMOVE_CERT"); by.call("REMOVE_CRL")
-        e, s, r = by.call("VERIFY", signature={"bytes": b64(sig)}, options={"validationType": "FULL-ETSI", "validationPolicy": {"revocationFreshness": freshness}})
+        e, s, r = by.call("VERIFY", signature={"bytes": b64(sig)}, options={"validationType": "FULL-ETSI", "validationPolicy": {} if freshness is None else {"revocationFreshness": freshness}})
         report = (r.get("signatureValidationReports") or [{}])[0]
         constraints = report.get("validationConstraintsEvaluationReport", {}).get("validationConstraints", [])
         return (report.get("signatureValidationStatus", {}).get("mainIndication", "%d %s" % (e, s)),
@@ -685,28 +728,43 @@ def check_freshness(c, wd, lib):
     c.chk("freshness 120, the response obtained again is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, A, S], "%s %s" % (err, sv.asked))
     start(age=300); err, sigs = sign("CAdES-XL")
     c.chk("no freshness, the response is issued 300 s before: its data is not accepted by VERIFY with revocationFreshness 120", err is None and validated(sigs[0], 120)[0] != PASSED[0], validated(sigs[0], 120) if sigs else err)
-    #  Відповідь з nextUpdate чинна на час позначки: за правилом перевірки свіжа, скільки б секунд тому її не видано, - заново не запитується
+    #  Задане число діє й на дані з nextUpdate (ETSI EN 319 102-1, 5.2.5.4, примітка 1): відповідь, чинну на час позначки, але старішу за
+    #  число, запитують заново, один раз; і заново отримана старіша - помилка
+    start(age=[300, 0], lasts=3600); err, sigs = sign("CAdES-XL", 120)
+    if c.chk("freshness 120, the responses of the cache are issued 300 s before and have nextUpdate: each is asked again once, signed", err is None and len(sigs) == 1 and sv.asked == [S, T, A, S, A], "%s %s" % (err, sv.asked)):
+        got = held(sigs[0])
+        c.chk("freshness 120, the responses of the cache are issued 300 s before and have nextUpdate: the responses in the signature are the ones obtained again", len(got) == 2 and all(t >= sv.stamps[0] for _, t in got), got)
+        c.chk("freshness 120, the responses of the cache are issued 300 s before and have nextUpdate: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
     start(age=300, lasts=3600); err, sigs = sign("CAdES-XL", 120)
-    if c.chk("freshness 120, the responses are issued 300 s before and have nextUpdate: signed without a new request", err is None and len(sigs) == 1 and sv.asked == [S, T, A], "%s %s" % (err, sv.asked)):
-        c.chk("freshness 120, the responses are issued 300 s before and have nextUpdate: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
-    #  СВС свіжий до свого nextUpdate, скільки б секунд тому його не видано, - заново не завантажується
+    c.chk("freshness 120, the responses are issued 300 s before and have nextUpdate: CERT_STATUS_UNKNOWN, no signature, the response is asked again once", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, A, S], "%s %s" % (err, sv.asked))
+    start(age=300, lasts=3600); err, sigs = sign("CAdES-XL")
+    c.chk("no freshness, the responses are issued 300 s before and have nextUpdate: signed, VERIFY with revocationFreshness 120 does not accept its data, without the number - accepts",
+          err is None and len(sigs) == 1 and validated(sigs[0], 120)[:2] == ("INDETERMINATE", "INDETERMINATE") and validated(sigs[0], None) == PASSED, "%s %s %s" % (err, validated(sigs[0], 120) if sigs else None, validated(sigs[0], None) if sigs else None))
+    #  СВС так само: виданий у межах числа - заново не завантажується; старіший - завантажується заново, один раз, і коли новішого
+    #  немає - помилка
     start(True, age=30); err, sigs = sign("CAdES-C", 120)
     c.chk("freshness 120, the CRL is issued 30 s before: signed without a new request", err is None and sv.asked == [C, T], "%s %s" % (err, sv.asked))
+    start(True, age={C: [300, 0]}); err, sigs = sign("CAdES-B-LT", 120)
+    if c.chk("freshness 120, the CRL of the cache is issued 300 s before and is in force: downloaded again once, signed", err is None and len(sigs) == 1 and sv.asked == [C, T, A, C], "%s %s" % (err, sv.asked)):
+        c.chk("freshness 120, the CRL of the cache is issued 300 s before and is in force: the CRL in the signature is the one downloaded again", [t >= sv.stamps[0] for x, t in held(sigs[0]) if x == C] == [True], held(sigs[0]))
+        c.chk("freshness 120, the CRL of the cache is issued 300 s before and is in force: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
     start(True, age=300, lasts=3600); err, sigs = sign("CAdES-B-LT", 120)
-    if c.chk("freshness 120, the CRL is issued 300 s before and is in force: signed without a new request", err is None and sv.asked == [C, T, A], "%s %s" % (err, sv.asked)):
-        c.chk("freshness 120, the CRL is issued 300 s before and is in force: VERIFY with revocationFreshness 120", validated(sigs[0], 120) == PASSED, validated(sigs[0], 120))
+    c.chk("freshness 120, the CRL is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature, the CRL is downloaded again once", err == ERR_UNKNOWN and not sigs and sv.asked == [C, T, A, C], "%s %s" % (err, sv.asked))
     start(True, age=300); err, sigs = sign("CAdES-C", 120)
-    c.chk("freshness 120, CAdES-C, the CRL is issued 300 s before and is in force: signed without a new request", err is None and sv.asked == [C, T], "%s %s" % (err, sv.asked))
-    start(True, age={C: 300}); err, sigs = sign("CAdES-B-LT", 120, 3)
-    c.chk("freshness 120, CAdES-B-LT of 3 documents, the CRL is issued 300 s before and is in force: downloaded once", err is None and len(sigs) == 3 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
+    c.chk("freshness 120, CAdES-C, the CRL is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature, the CRL is downloaded again once", err == ERR_UNKNOWN and not sigs and sv.asked == [C, T, C], "%s %s" % (err, sv.asked))
+    start(True, age={C: [300, 0]}); err, sigs = sign("CAdES-B-LT", 120, 3)
+    c.chk("freshness 120, CAdES-B-LT of 3 documents, the CRL of the cache is issued 300 s before and is in force: downloaded again once", err is None and len(sigs) == 3 and sv.asked.count(C) == 2, "%s %s" % (err, sv.asked))
     start(age=300, lasts=3600); err, sigs = sign("CAdES-XL", 120, 3)
-    c.chk("freshness 120, CAdES-XL of 3 documents, the responses are issued 300 s before and have nextUpdate: no new request", err is None and sv.asked == [S, T, A, T, T], "%s %s" % (err, sv.asked))
-    #  Ланцюжок з проміжним ЦСК, статус якого дає лише СВС: старіша відповідь про підписувача запитується заново, чинний СВС - ні.
-    #  З 0 такий ланцюжок підпису не дає, доки СВС не видано після позначки
+    c.chk("freshness 120, CAdES-XL of 3 documents, the responses are issued 300 s before and have nextUpdate: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs and sv.asked == [S, T, A, S], "%s %s" % (err, sv.asked))
+    #  Ланцюжок з проміжним ЦСК, статус якого дає лише СВС: старіша відповідь про підписувача запитується заново, і старіший СВС про ЦСК -
+    #  теж; такий ланцюжок підпису не дає, доки СВС не видано в межах числа (з 0 - після позначки)
     U = "ocsp R-Signer-Sub"
+    start(cert=sv.under, age={U: [300, 0], C: [300, 0]}); err, sigs = sign("CAdES-T", 120)
+    c.chk("freshness 120, the response about the signer and the CRL about its CA are issued 300 s before: each is obtained again once, signed",
+          err is None and len(sigs) == 1 and sv.asked == [U, C, T, A, U, C], "%s %s" % (err, sv.asked))
     start(cert=sv.under, age={U: [300, 0], C: 300}); err, sigs = sign("CAdES-T", 120)
-    c.chk("freshness 120, the response about the signer is issued 300 s before, the CRL about its CA is in force: the response is asked again, the CRL is not downloaded again",
-          err is None and len(sigs) == 1 and sv.asked == [U, C, T, A, U], "%s %s" % (err, sv.asked))
+    c.chk("freshness 120, the response about the signer is issued 300 s before, the CRL about its CA is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature",
+          err == ERR_UNKNOWN and not sigs and sv.asked == [U, C, T, A, U, C], "%s %s" % (err, sv.asked))
     start(cert=sv.under, age={C: 300}); err, sigs = sign("CAdES-T", 0)
     c.chk("freshness 0, the CRL about the CA of the signer is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs and sv.asked.count(C) == 2, "%s %s" % (err, sv.asked))
     #  Те, що за правилом свіже, заново не отримується - підпис є й тоді, коли служба не відповідає
@@ -716,8 +774,12 @@ def check_freshness(c, wd, lib):
             err, sigs = sign("CAdES-BES", freshness)
             c.chk("freshness %d, CAdES-BES, the %s of the cache is issued %d s before and is in force, the services do not respond: signed without a request" % (freshness, what, age),
                   err is None and len(sigs) == 1 and sv.asked == [], "%s %s" % (err, sv.asked))
+    #  З позначкою часу: СВС кешу, старіший за число, треба завантажити заново, а сервер не відповідає - помилка запиту
     start(True, age=300); sign("CAdES-C"); sv.reset(age=300, down=("crl",)); err, sigs = sign("CAdES-C", 120)
-    c.chk("freshness 120, CAdES-C, the CRL of the cache is issued 300 s before and is in force, its server does not respond: signed, only the time-stamp is asked for",
+    c.chk("freshness 120, CAdES-C, the CRL of the cache is issued 300 s before and is in force, its server does not respond: CRL_NOT_DOWNLOADED, no signature",
+          err == "4178 CRL_NOT_DOWNLOADED" and not sigs and sv.asked == [T, C], "%s %s" % (err, sv.asked))
+    start(True, age=30); sign("CAdES-C"); sv.reset(age=30, down=("crl",)); err, sigs = sign("CAdES-C", 120)
+    c.chk("freshness 120, CAdES-C, the CRL of the cache is issued 30 s before, its server does not respond: signed, only the time-stamp is asked for",
           err is None and len(sigs) == 1 and sv.asked == [T], "%s %s" % (err, sv.asked))
     for freshness in (7200, 86400):
         start(); err, sigs = sign("CAdES-XL", freshness)
@@ -762,6 +824,17 @@ def check_freshness(c, wd, lib):
     c.chk("freshness 0, CAdES-XL in two passes, the certificate is revoked after the check before the time-stamp: CERT_STATUS_REVOKED", err == ERR_REVOKED and not sigs, err)
     start(age={S: [300, 0]}); err, sigs = two_passes("CAdES-XL", 120)
     c.chk("freshness 120, CAdES-XL in two passes, the response about the signer is issued 300 s before: one new request", err is None and len(sigs) == 1 and sv.asked == [S, T, A, S], "%s %s" % (err, sv.asked))
+
+    #  Позначку часу даних у першому проході видав інший вузол служби: статус його сертифіката другий прохід визначає лише перевіркою
+    #  підпису перед доповненням - відповідь кешу, яка свіжості не відповідає, запитується заново, один раз
+    A2 = "ocsp R-TSA2"
+    for age, signed in ((0, True), (300, False)):
+        start(); c.call("ADD_CERT", certificates=[b64(sv.tsa2.der)]); sv.reset(age={A2: 300}); sv.unit = sv.tsa2; sign("CAdES-T"); sv.reset(age={A2: age})
+        err, sigs = two_passes("CAdES-B-LT", 120, sv.tsa2)
+        n = "freshness 120, CAdES-B-LT in two passes, the response of the cache about the TSA of the content time-stamp is issued 300 s before"
+        if c.chk("%s%s" % (n, ": asked again once, signed" if signed else ", the new one too: CERT_STATUS_UNKNOWN, no signature"),
+                 (err is None and len(sigs) == 1 if signed else err == ERR_UNKNOWN and not sigs) and sv.asked == [T, A, A2], "%s %s" % (err, sv.asked)) and signed:
+            c.chk(n + ": VERIFY with revocationFreshness 120", validated(sigs[0], 120)[:2] == PASSED[:2], validated(sigs[0], 120))
 
     #  Без позначки часу підпису параметр нічого не робить: статус перед підписом визначається, як без нього, - з кешем
     for fmt in ("CMS", "CAdES-BES"):
@@ -809,12 +882,22 @@ def check_freshness(c, wd, lib):
     start(age=300); err, sigs = sign("CAdES-BES"); sv.reset(300)
     err, sig = augment(sigs[0], revocationFreshness=0)
     c.chk("AUGMENT_CMS adds the time-stamp, freshness 0, the data is issued 300 s before: asked again, augmented with what is obtained", err is None and after_stamp(S) and sig, "%s %s" % (err, sv.asked))
-    #  Без параметра AUGMENT_CMS бере дані кешів, видані за останні 7200 с; з параметром 120 старішу відповідь кешу запитує заново
+    #  Без параметра AUGMENT_CMS бере дані кешів як є (відповідь без nextUpdate кеш тримає ocsp.cacheTime секунд, з nextUpdate і СВС - до
+    #  nextUpdate); з параметром 120 старішу відповідь кешу запитує заново
     start(age=300); err, sigs = sign("CAdES-T"); sv.reset(300)
     err, sig = augment(sigs[0])
     c.chk("AUGMENT_CMS without the parameter, the response of the cache about the signer is issued 300 s before: it is not asked again", err is None and S not in sv.asked, "%s %s" % (err, sv.asked))
     sv.reset(300); err, sig = augment(sigs[0], revocationFreshness=120)
     c.chk("AUGMENT_CMS, freshness 120, the response of the cache about the signer is issued 300 s before: it is asked again", err is None and sv.asked.count(S) == 1, "%s %s" % (err, sv.asked))
+    #  Дані про підписувача з nextUpdate, видані 3 години тому: без параметра придатні до nextUpdate - заново не запитуються; з числом
+    #  7200 - отримуються заново
+    for by_crl, what, asked in ((False, "the response of the cache about the signer has nextUpdate and is", S), (True, "the CRL of the cache is", C)):
+        state = {"age": {S: 10800, C: 10800}, "lasts": 3600}
+        start(by_crl, **state); err, sigs = sign("CAdES-T"); sv.reset(**state)
+        err, sig = augment(sigs[0])
+        c.chk("AUGMENT_CMS without the parameter, %s issued 3 hours before: it is not asked again, only the status of the TSA is asked for" % what, err is None and len(sig) > len(sigs[0]) and sv.asked == [A], "%s %s" % (err, sv.asked))
+        sv.reset(**state); err, sig = augment(sigs[0], revocationFreshness=7200)
+        c.chk("AUGMENT_CMS, freshness 7200, %s issued 3 hours before: asked again once" % what, err is None and sv.asked.count(asked) == 1, "%s %s" % (err, sv.asked))
 
     #  Позначка видається одразу, усі запити до неї - в одній секунді: з 0 статус отримується після позначки. Час позначки без
     #  частки секунди бібліотека не чекає (відповідь тієї самої секунди видано не раніше за позначку); з часткою - чекає початку
@@ -841,14 +924,21 @@ def check_freshness(c, wd, lib):
     err, sig = augment(sigs[0], revocationFreshness=0)
     c.chk("AUGMENT_CMS adds the time-stamp given at once, freshness 0: the status of the signer is asked after the time-stamp", err is None and after_stamp(S), "%s %s" % (err, sv.asked))
 
-    #  Відповідач з власним сертифікатом без id-pkix-ocsp-nocheck: статус цього сертифіката дає СВС, і дані про нього оцінюються так
-    #  само, як VERIFY: з 0 цей СВС має бути виданий після позначки
+    #  Відповідач з власним сертифікатом без id-pkix-ocsp-nocheck, якого немає в довірчому списку: статус цього сертифіката дає СВС, і
+    #  досить СВС, чинного на час позначки (виданого до неї теж), хоч би яким було значення; VERIFY оцінює так само
     start(cert=sv.checked); err, sigs = sign("CAdES-B-LT", 0)
     if c.chk("freshness 0, CAdES-B-LT, the certificate of the responder is checked by a CRL: signed", err is None and len(sigs) == 1, err):
         c.chk("freshness 0, CAdES-B-LT, the certificate of the responder is checked by a CRL: the CRL is downloaded after the time-stamp", after_stamp(C), sv.asked)
         c.chk("freshness 0, CAdES-B-LT, the certificate of the responder is checked by a CRL: VERIFY with revocationFreshness 0", validated(sigs[0], 0) == PASSED, validated(sigs[0], 0))
-    start(cert=sv.checked, age={C: 300}); err, sigs = sign("CAdES-B-LT", 0)
-    c.chk("freshness 0, CAdES-B-LT, the CRL about the certificate of the responder is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
+    for freshness in (0, 120):
+        start(cert=sv.checked, age={C: 300}); err, sigs = sign("CAdES-B-LT", freshness)
+        if c.chk("freshness %d, CAdES-B-LT, the CRL about the certificate of the responder is issued 300 s before and is in force: signed" % freshness, err is None and len(sigs) == 1, err):
+            c.chk("freshness %d, CAdES-B-LT, the CRL about the certificate of the responder is issued 300 s before and is in force: VERIFY with revocationFreshness %d" % (freshness, freshness),
+                  validated(sigs[0], freshness) == PASSED, validated(sigs[0], freshness))
+    #  Такий підпис VERIFY приймає і тоді, коли nextUpdate цього СВС уже минув: на час позначки він був чинний
+    start(cert=sv.checked, age={C: 300}, crl_lasts=4); err, sigs = sign("CAdES-B-LT", 0); time.sleep(5)
+    c.chk("freshness 0, CAdES-B-LT, the CRL about the certificate of the responder was in force at the time-stamp, its nextUpdate has passed: VERIFY with revocationFreshness 0",
+          err is None and len(sigs) == 1 and validated(sigs[0], 0) == PASSED, validated(sigs[0], 0) if sigs else err)
     start(cert=sv.checked, age={C: 300}); err, sigs = sign("CAdES-B-LT")
     c.chk("no freshness, CAdES-B-LT, the CRL about the certificate of the responder is issued 300 s before: signed", err is None and len(sigs) == 1, err)
     for fmt in ("CAdES-T", "CAdES-XL"):
@@ -857,11 +947,68 @@ def check_freshness(c, wd, lib):
         if c.chk("freshness 0, %s: signed, the CRL is downloaded after the time-stamp, with a fraction of a second in its time - when the next second begins" % n, err is None and len(sigs) == 1 and after_stamp(C) and late(C), "%s %s" % (err, sv.asked)):
             c.chk("freshness 0, %s: VERIFY with revocationFreshness 0" % n, validated(sigs[0], 0, c) == PASSED, validated(sigs[0], 0, c))
         start(cert=sv.checked, age={C: 300}); err, sigs = sign(fmt, 0)
-        c.chk("freshness 0, %s issued 300 s before: CERT_STATUS_UNKNOWN, no signature" % n, err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
+        if c.chk("freshness 0, %s issued 300 s before and in force: signed, the CRL is downloaded once" % n, err is None and len(sigs) == 1 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked)):
+            c.chk("freshness 0, %s issued 300 s before and in force: VERIFY with revocationFreshness 0" % n, validated(sigs[0], 0, c) == PASSED, validated(sigs[0], 0, c))
         start(cert=sv.checked, age={C: 300}); err, sigs = sign(fmt, 120)
         c.chk("freshness 120, %s issued 300 s before and in force: signed, the CRL is downloaded once" % n, err is None and len(sigs) == 1 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
         start(cert=sv.checked, age={C: 300}); err, sigs = sign(fmt)
         c.chk("no freshness, %s: signed, the CRL is not asked for" % n, err is None and len(sigs) == 1 and C not in sv.asked, "%s %s" % (err, sv.asked))
+    #  СВС, nextUpdate якого минув, не чинний: підпису немає
+    for fmt in ("CAdES-T", "CAdES-XL", "CAdES-B-LT"):
+        for freshness in (0, 120):
+            start(cert=sv.checked, age={C: 300}, crl_lasts=-60); err, sigs = sign(fmt, freshness)
+            c.chk("freshness %d, %s, nextUpdate of the CRL about the certificate of the responder has passed: CRL_EXPIRED, no signature" % (freshness, fmt), err == ERR_EXPIRED and not sigs, "%s, signatures %d" % (err, len(sigs)))
+    #  Чинний СВС уже відомий: для наступного документа він не завантажується
+    start(cert=sv.checked, age={C: 300}); err, sigs = sign("CAdES-XL", 0, 3)
+    c.chk("freshness 0, CAdES-XL of 3 documents, the CRL about the certificate of the responder is issued 300 s before and is in force: downloaded once", err is None and len(sigs) == 3 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
+    #  Це правило лише для сертифіката відповідача (за його роллю, а не за призначенням ключа): про сертифікат підписувача, хоч би й з
+    #  id-kp-OCSPSigning, VERIFY з 0 після nextUpdate СВС завантажує новий СВС
+    for cert, who in ((sv.by_crl, "the signer"), (sv.by_crl_eku, "a signer with id-kp-OCSPSigning")):
+        start(cert=cert, age={C: 300}, crl_lasts=4); err, sigs = sign("CAdES-T"); time.sleep(5); sv.reset()
+        got = validated(sigs[0], 0, c) if sigs else err
+        c.chk("no freshness, CAdES-T, the status of %s by a CRL issued 300 s before, its nextUpdate has passed: VERIFY with revocationFreshness 0 downloads a new CRL" % who,
+              got == PASSED and C in sv.asked, "%s %s" % (got, sv.asked))
+    #  СВС, який на час позначки вже не чинний (його nextUpdate - час позначки), VERIFY не приймає за жодної вимоги: дані придатні, доки
+    #  їх nextUpdate не настав (ETSI EN 319 102-1, 5.2.5.4). Усі запити мають припасти на секунду позначки - інакше ще раз
+    for attempt in range(3):
+        start(cert=sv.checked, age={C: 300}, at_once=True, crl_lasts=0); second(); err, sigs = sign("CAdES-B-LT")
+        if sigs and C in sv.asked and int(sv.times[sv.asked.index(C)]) == int(sv.stamps[0]): break
+    c.chk("no freshness, CAdES-B-LT, nextUpdate of the CRL about the certificate of the responder is the time of the time-stamp: VERIFY with revocationFreshness 0 and 120 and without the number - INDETERMINATE",
+          err is None and len(sigs) == 1 and validated(sigs[0], 0)[0] == "INDETERMINATE" and validated(sigs[0], 120)[0] == "INDETERMINATE" and validated(sigs[0], None)[0] == "INDETERMINATE",
+          "%s %s %s %s" % (err, validated(sigs[0], 0) if sigs else None, validated(sigs[0], 120) if sigs else None, validated(sigs[0], None) if sigs else None))
+    #  СВС без nextUpdate бібліотека не приймає взагалі
+    for freshness in (0, 120):
+        start(cert=sv.checked, age={C: 300}, crl_lasts=None); err, sigs = sign("CAdES-XL", freshness)
+        c.chk("freshness %d, CAdES-XL, the CRL about the certificate of the responder has no nextUpdate: not accepted, no signature" % freshness, err is not None and not sigs and C in sv.asked, "%s %s" % (err, sv.asked))
+
+    #  Сертифікат відповідача називає окремий сегмент СВС - лише для сертифікатів відповідачів (точка розповсюдження в сертифікаті, та сама
+    #  адреса в issuingDistributionPoint цього СВС): завантажується сегмент, а не повний СВС ЦСК (тут - 400 записів), і в CAdES-B-LT
+    #  вкладається він, якщо не більший за ocsp.responderCrlEmbedMaxSize методу INIT
+    CS, TOO_BIG = "crl responders", "THE CRL OF THE OCSP RESPONDER IS NOT EMBEDDED (SIZE LIMIT)"
+    for freshness in (None, 0, 120):
+        n = "%s, CAdES-B-LT, the certificate of the responder names a CRL segment of its own" % ("no freshness" if freshness is None else "freshness %d" % freshness)
+        start(cert=sv.checked_segment, bulk=400); err, sigs = sign("CAdES-B-LT", freshness)
+        if c.chk(n + ": signed, the segment is downloaded and embedded, the full CRL is not asked for",
+                 err is None and len(sigs) == 1 and CS in sv.asked and C not in sv.asked and CS in [x for x, _ in held(sigs[0])] and sign.warnings == [[]],
+                 "%s %s %s %s" % (err, sv.asked, sign.warnings, held(sigs[0]) if sigs else None)) and freshness is not None:
+            c.chk(n + ": VERIFY with revocationFreshness %d" % freshness, validated(sigs[0], freshness) == PASSED, validated(sigs[0], freshness))
+    start(cert=sv.checked_segment, init={"ocsp": {"responderCrlEmbedMaxSize": 100}}); err, sigs = sign("CAdES-B-LT", 0)
+    c.chk("freshness 0, CAdES-B-LT, the CRL segment of the responders is bigger than ocsp.responderCrlEmbedMaxSize: signed with a warning, the CRL is not embedded",
+          err is None and len(sigs) == 1 and sign.warnings == [[TOO_BIG]] and CS in sv.asked and CS not in [x for x, _ in held(sigs[0])], "%s %s %s" % (err, sign.warnings, sv.asked))
+    start(cert=sv.checked_segment, point="/other.crl"); err, sigs = sign("CAdES-B-LT", 0)
+    c.chk("freshness 0, CAdES-B-LT, the CRL at the address of the certificate of the responder is of another segment: not accepted, no signature",
+          err is not None and not sigs and C not in sv.asked, "%s %s" % (err, sv.asked))
+
+    #  Сертифікат відповідача без id-pkix-ocsp-nocheck називає адресу відповідача: його статус дає OCSP, як у VERIFY
+    R = "ocsp R-Responder-OCSP"
+    start(cert=sv.checked_ocsp); err, sigs = sign("CAdES-XL", 0)
+    if c.chk("freshness 0, CAdES-XL, the certificate of the responder is checked by OCSP: signed, its status is asked after the time-stamp", err is None and len(sigs) == 1 and after_stamp(R) and late(R), "%s %s" % (err, sv.asked)):
+        c.chk("freshness 0, CAdES-XL, the certificate of the responder is checked by OCSP: VERIFY with revocationFreshness 0", validated(sigs[0], 0, c) == PASSED, validated(sigs[0], 0, c))
+    start(cert=sv.checked_ocsp, age={R: 300}); err, sigs = sign("CAdES-XL", 0)
+    c.chk("freshness 0, CAdES-XL, the response about the certificate of the responder is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs and after_stamp(R), "%s %s" % (err, sv.asked))
+    #  З 0 СВС, виданий не раніше за позначку (у ту саму секунду), вже відомий: заново він не завантажується
+    start(True, at_once=True); second(); err, sigs = sign("CAdES-C", 0, 2)
+    c.chk("freshness 0, CAdES-C of 2 documents, the time-stamps are given at once: the CRL issued in the same second is known, it is not downloaded again", err is None and len(sigs) == 2 and sv.asked == [C, T, T], "%s %s" % (err, sv.asked))
 
     #  CAdES-B-LT: свіжими мають бути й дані, які бере лише перевірка підпису перед доповненням: з validationByCrl статус підписувача
     #  вона визначає за СВС, а підписання - за OCSP
@@ -869,7 +1016,9 @@ def check_freshness(c, wd, lib):
     start(cert=sv.both, init=by_crls, age={C: 300}); err, sigs = sign("CAdES-B-LT", 0)
     c.chk("freshness 0, CAdES-B-LT, validationByCrl, the CRL is issued 300 s before: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
     start(cert=sv.both, init=by_crls, age={C: 300}); err, sigs = sign("CAdES-B-LT", 120)
-    c.chk("freshness 120, CAdES-B-LT, validationByCrl, the CRL is issued 300 s before and is in force: signed", err is None and len(sigs) == 1, err)
+    c.chk("freshness 120, CAdES-B-LT, validationByCrl, the CRL is issued 300 s before and is in force: CERT_STATUS_UNKNOWN, no signature", err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
+    start(cert=sv.both, init=by_crls, age={C: 30}); err, sigs = sign("CAdES-B-LT", 120)
+    c.chk("freshness 120, CAdES-B-LT, validationByCrl, the CRL is issued 30 s before: signed", err is None and len(sigs) == 1, err)
 
     #  Служби не відповідають, CAdES-BES (позначки часу немає): параметр нічого не робить, підпис - з даними кешу
     for by_crl in (False, True):
@@ -906,6 +1055,117 @@ def check_freshness(c, wd, lib):
         c.chk("freshness 0, %s, the clock of the responder is 5 s ahead: signed, the status is asked again from the network %s" % (fmt, asked),
               err is None and len(sigs) == 1 and sv.asked == asked, "%s %s" % (err, sv.asked))
 
+    #  CAdES-XL і CAdES-A вимагають даних про статус лише підписувача і ЦСК його ланцюжка (RFC 5126, 6.2.2 і 6.3.4): якщо дані про статус
+    #  служби позначок часу свіжості не відповідають або заново не отримані - це не помилка, а те саме, що без параметра, коли статус служби
+    #  з довірчого списку не отримано: зауваження, даних про службу в підписі немає. VERIFY з тим самим значенням і з мережею такий підпис
+    #  приймає: статус служби дає довірчий список або відповідь, яку бібліотека отримує сама (network - чи вона про нього запитує). Без
+    #  мережі і без списку позначка такого підпису часу не доводить: статус її служби невідомий
+    NOT_EMBEDDED = "THE REVOCATION STATUS OF THE TSA CERTIFICATE IS NOT EMBEDDED"
+    def not_embedded(n, err, sigs, asked, freshness, network):
+        if not c.chk(n + ": signed with a warning, no status data of the TSA in the signature",
+                     err is None and len(sigs) == 1 and sign.warnings == [[NOT_EMBEDDED]] and sv.asked == asked and "R-TSA" not in [x for x, _ in held(sigs[0])],
+                     "%s %s %s %s" % (err, sign.warnings, sv.asked, held(sigs[0]) if sigs else None)): return
+        sv.reset(); got = validated(sigs[0], freshness, c)
+        c.chk(n + ": VERIFY with revocationFreshness %d and the network, the status of the TSA is %s" % (freshness, "asked for" if network else "the one the list gives"),
+              got == PASSED and (A in sv.asked) == network, "%s %s" % (got, sv.asked))
+        if network:
+            c.chk(n + ": VERIFY without the network does not take the time-stamp for a proof", validated(sigs[0], freshness)[2] is None, validated(sigs[0], freshness))
+    for fmt, rest in (("CAdES-XL", []), ("CAdES-A", [T])):
+        n = "%s, only the responses about the TSA are issued 300 s before" % fmt
+        start(age={A: 300}); err, sigs = sign(fmt)
+        c.chk("no freshness, %s: signed without a warning, the response is in the signature" % n, err is None and len(sigs) == 1 and sign.warnings == [[]] and "R-TSA" in [x for x, _ in held(sigs[0])], "%s %s" % (err, sign.warnings))
+        for freshness, asked in ((0, [S, T, A, S, A]), (120, [S, T, A, A])):
+            start(age={A: 300}); err, sigs = sign(fmt, freshness)
+            not_embedded("freshness %d, %s" % (freshness, n), err, sigs, asked + rest, freshness, True)
+        start(tsa_revoked=1); err, sigs = sign(fmt, 0)
+        c.chk("freshness 0, %s, the certificate of the TSA is revoked after the time-stamp: CERT_STATUS_REVOKED, no signature" % fmt, err == ERR_REVOKED and not sigs and sv.asked == [S, T, A, S, A], "%s %s" % (err, sv.asked))
+    #  Будь-яка причина, крім скасування: після позначки відповідач каже про службу "unknown"
+    start(tsa_unknown=1); err, sigs = sign("CAdES-XL", 0)
+    c.chk("freshness 0, CAdES-XL, the responder says \"unknown\" about the TSA after the time-stamp: signed with a warning, no status data of the TSA in the signature",
+          err is None and len(sigs) == 1 and sign.warnings == [[NOT_EMBEDDED]] and sv.asked == [S, T, A, S, A] and "R-TSA" not in [x for x, _ in held(sigs[0])],
+          "%s %s %s" % (err, sign.warnings, sv.asked))
+    #  Другий прохід зауважень не повертає
+    start(age={A: 300}); err, sigs = two_passes("CAdES-XL", 0)
+    c.chk("freshness 0, CAdES-XL in two passes, only the responses about the TSA are issued 300 s before: signed, no status data of the TSA in the signature",
+          err is None and len(sigs) == 1 and "R-TSA" not in [x for x, _ in held(sigs[0])], "%s %s" % (err, sv.asked))
+    #  Формати, які вимагають даних про службу позначок (ETSI EN 319 122-1, 6.3, вимога o), і CAdES-T: помилка, як і була
+    for fmt in ("CAdES-B-LT", "CAdES-B-LTA", "CAdES-T"):
+        for freshness in (0, 120):
+            start(age={A: 300}); err, sigs = sign(fmt, freshness)
+            c.chk("freshness %d, %s, only the responses about the TSA are issued 300 s before: CERT_STATUS_UNKNOWN, no signature" % (freshness, fmt), err == ERR_UNKNOWN and not sigs, "%s, signatures %d" % (err, len(sigs)))
+
+    #  Служба позначок часу, названа довірчим списком: її статус дає список, а відповідь OCSP про неї, яка потрапляє в CAdES-XL і CAdES-A,
+    #  оцінюється за тим самим правилом
+    operator = pk.Cert("R-List"); trust = pk.trust_list(operator, 1, [pk.service(sv.tsa, [("granted", "2016-06-30 22:00:00", [])], "TSA/QTST")])
+    def listed(of=None, cert=None, **state):
+        start(init={"trustListCache": {"path": "", "trustListSignerCerts": [b64(operator.der)]}}, cert=cert, **state)
+        e = c.call("ADD_TRUST_LIST", bytes=b64(of or trust))
+        if e[0] != 0: raise RuntimeError("ADD_TRUST_LIST: %d %s" % e[:2])
+    for fmt, rest in (("CAdES-XL", []), ("CAdES-A", [T])):
+        n = "%s, the TSA is named by a trusted list" % fmt
+        listed(age={A: 300}); err, sigs = sign(fmt)
+        c.chk("no freshness, %s: the requests" % n, err is None and sv.asked == [S, T, A] + rest, "%s %s" % (err, sv.asked))
+        for behind in (0, 1):
+            listed(age={A: behind}, at_once=True); second(); err, sigs = sign(fmt, 0)
+            if c.chk("freshness 0, %s, the response about it is %d s behind: signed, it is asked after the time-stamp" % (n, behind), err is None and len(sigs) == 1 and sv.asked == [S, T, A, S, A] + [A] * behind + rest, "%s %s" % (err, sv.asked)):
+                got = [t for x, t in held(sigs[0]) if x == "R-TSA"]
+                c.chk("freshness 0, %s, the response about it is %d s behind: the one in the signature is issued not before the time-stamp" % (n, behind), got and all(t >= sv.stamps[0] for t in got) and not before_stamp(sigs[0]), "%s %s" % (sv.stamps, got))
+        for freshness, asked in ((0, [S, T, A, S, A]), (120, [S, T, A, A])):
+            listed(age={A: 300}); err, sigs = sign(fmt, freshness)
+            not_embedded("freshness %d, %s, the responses about it are issued 300 s before" % (freshness, n), err, sigs, asked + rest, freshness, False)
+        listed(age={A: [300, 0]}); err, sigs = sign(fmt, 120)
+        c.chk("freshness 120, %s, the response of the cache about it is issued 300 s before: asked again once, signed" % n, err is None and len(sigs) == 1 and sv.asked == [S, T, A, A] + rest, "%s %s" % (err, sv.asked))
+    listed(age={A: 300}); err, sigs = sign("CAdES-B-LT", 0)
+    c.chk("freshness 0, CAdES-B-LT, the TSA is named by a trusted list: signed, its status is not asked for", err is None and len(sigs) == 1 and A not in sv.asked, "%s %s" % (err, sv.asked))
+    #  Те саме, але відповідь про службу підписує окремий відповідач (як в українських надавачів), а не ЦСК: з id-pkix-ocsp-nocheck і без
+    #  нього (статус його сертифіката дає СВС: досить чинного на час позначки)
+    for by, crl, who in ((sv.tsa_nocheck, [], "with id-pkix-ocsp-nocheck"), (sv.tsa_checked, [C], "checked by a CRL")):
+        for fmt, rest in (("CAdES-XL", []), ("CAdES-A", [T])):
+            n = "%s, the TSA is named by a trusted list, its responder has a certificate of its own %s" % (fmt, who)
+            listed(age={A: 300}, tsa_by=by); err, sigs = sign(fmt)
+            c.chk("no freshness, %s: the requests" % n, err is None and sv.asked == [S, T, A] + rest, "%s %s" % (err, sv.asked))
+            listed(age={C: 300}, tsa_by=by); err, sigs = sign(fmt, 0)
+            if c.chk("freshness 0, %s, the CRL is issued 300 s before: signed, the status of the TSA is asked after the time-stamp" % n, err is None and len(sigs) == 1 and sv.asked == [S, T, A, S, A] + crl + rest, "%s %s" % (err, sv.asked)):
+                got = [t for x, t in held(sigs[0]) if x == "R-TSA"]
+                c.chk("freshness 0, %s: the response about the TSA in the signature is issued not before the time-stamp" % n, got and all(t >= sv.stamps[0] for t in got) and not before_stamp(sigs[0]), "%s %s" % (sv.stamps, got))
+                c.chk("freshness 0, %s: VERIFY with revocationFreshness 0" % n, validated(sigs[0], 0, c) == PASSED, validated(sigs[0], 0, c))
+            for freshness, asked in ((0, [S, T, A, S, A]), (120, [S, T, A, A])):
+                listed(age={A: 300}, tsa_by=by); err, sigs = sign(fmt, freshness)
+                not_embedded("freshness %d, %s, the responses about the TSA are issued 300 s before" % (freshness, n), err, sigs, asked + rest, freshness, False)
+            listed(age={A: [300, 0], C: 300}, tsa_by=by); err, sigs = sign(fmt, 120)
+            c.chk("freshness 120, %s, the response of the cache about the TSA is issued 300 s before: asked again once, signed" % n, err is None and len(sigs) == 1 and sv.asked == [S, T, A, A] + crl + rest, "%s %s" % (err, sv.asked))
+        listed(age={C: 300}, crl_lasts=-60, tsa_by=by); err, sigs = sign("CAdES-XL", 0)
+        if crl: not_embedded("freshness 0, CAdES-XL, the TSA is named by a trusted list, nextUpdate of the CRL about the certificate of its responder has passed", err, sigs, [S, T, A, S, A, C], 0, False)
+        else: c.chk("freshness 0, CAdES-XL, the TSA is named by a trusted list, its responder has id-pkix-ocsp-nocheck: signed, no CRL is asked for", err is None and len(sigs) == 1 and C not in sv.asked, "%s %s" % (err, sv.asked))
+        listed(age={A: 300}, tsa_by=by); err, sigs = sign("CAdES-B-LT", 0)
+        c.chk("freshness 0, CAdES-B-LT, the TSA is named by a trusted list, its responder has a certificate of its own %s: signed, its status is not asked for" % who, err is None and len(sigs) == 1 and A not in sv.asked, "%s %s" % (err, sv.asked))
+
+    #  Відповідач OCSP, якого довірчий список називає послугою на час відповіді: його сертифікат на скасування не перевіряється - ні за
+    #  СВС, ні за OCSP, з параметром і без нього (як VERIFY). Без списку той самий відповідач перевіряється
+    RL = "ocsp R-Responder-Listed-OCSP"
+    responders = pk.trust_list(operator, 2, [pk.service(x, [("granted", "2016-06-30 22:00:00", [])], "Certstatus/OCSP/QC") for x in (sv.listed, sv.listed_ocsp)])
+    for fmt in ("CAdES-T", "CAdES-XL", "CAdES-B-LT"):
+        for freshness in (None, 0, 120):
+            n = "%s, %s, the responder is named by a trusted list" % ("no freshness" if freshness is None else "freshness %d" % freshness, fmt)
+            listed(responders, sv.checked_listed, age={C: 300}, crl_lasts=-60); err, sigs = sign(fmt, freshness)
+            if c.chk(n + ": signed, no CRL about its certificate is asked for", err is None and len(sigs) == 1 and C not in sv.asked, "%s %s" % (err, sv.asked)) and freshness is not None:
+                c.chk(n + ": VERIFY with revocationFreshness %d, no CRL is asked for" % freshness, validated(sigs[0], freshness, c) == PASSED and C not in sv.asked, "%s %s" % (validated(sigs[0], freshness, c), sv.asked))
+            listed(responders, sv.checked_listed_ocsp, age={RL: 300}); err, sigs = sign(fmt, freshness)
+            c.chk(n + ", its certificate names an OCSP address: signed, the address is not asked", err is None and len(sigs) == 1 and RL not in sv.asked, "%s %s" % (err, sv.asked))
+    start(cert=sv.checked_listed, age={C: 300}, crl_lasts=-60); err, sigs = sign("CAdES-XL", 0)
+    c.chk("freshness 0, CAdES-XL, the same responder without the trusted list, nextUpdate of the CRL has passed: CRL_EXPIRED, no signature", err == ERR_EXPIRED and not sigs, "%s, signatures %d" % (err, len(sigs)))
+    start(cert=sv.checked_listed_ocsp); err, sigs = sign("CAdES-XL")
+    c.chk("no freshness, CAdES-XL, the same responder without the trusted list, its certificate names an OCSP address: the address is asked", err is None and len(sigs) == 1 and RL in sv.asked, "%s %s" % (err, sv.asked))
+    #  Довірчий список називає цей сертифікат, але не послугою OCSP, наданою на цей час (послугу скасовано; послуга іншого типу): відповідач
+    #  перевіряється, як без списку
+    granted, withdrawn = [("granted", "2016-06-30 22:00:00", [])], [("withdrawn", "2020-01-01 00:00:00", []), ("granted", "2016-06-30 22:00:00", [])]
+    for what, periods, kind in (("an OCSP service that is withdrawn", withdrawn, "Certstatus/OCSP/QC"), ("a time-stamping service", granted, "TSA/QTST")):
+        other = pk.trust_list(operator, 3, [pk.service(x, periods, kind) for x in (sv.listed, sv.listed_ocsp)])
+        listed(other, sv.checked_listed, age={C: 300}, crl_lasts=-60); err, sigs = sign("CAdES-XL", 0)
+        c.chk("freshness 0, CAdES-XL, the trusted list names the responder %s, nextUpdate of the CRL has passed: CRL_EXPIRED, no signature" % what, err == ERR_EXPIRED and not sigs, "%s, signatures %d" % (err, len(sigs)))
+        listed(other, sv.checked_listed_ocsp); err, sigs = sign("CAdES-XL")
+        c.chk("no freshness, CAdES-XL, the trusted list names the responder %s, its certificate names an OCSP address: the address is asked" % what, err is None and len(sigs) == 1 and RL in sv.asked, "%s %s" % (err, sv.asked))
+
     #  INIT: ocsp.cacheTime і ocsp.maxFreshness - секунди, у параметрах і в результаті
     r = start()
     c.chk("INIT: ocsp.cacheTime and ocsp.maxFreshness are 1800 and 7200 seconds by default", (r.get("ocsp", {}).get("cacheTime"), r.get("ocsp", {}).get("maxFreshness")) == (1800, 7200), r.get("ocsp"))
@@ -921,6 +1181,15 @@ def check_freshness(c, wd, lib):
     c.chk("INIT ocsp.maxFreshness 60: a response issued 300 s before is refused", err == "4198 OCSP_RESPONSE_INVALID" and not sigs, err)
     start(init={"ocsp": {"maxFreshness": 600}}, age=300); err, sigs = sign("CMS")
     c.chk("INIT ocsp.maxFreshness 600: a response issued 300 s before is used", err is None and len(sigs) == 1, err)
+    #  VERIFY: дані підпису про службу позначок часу, старші за ocsp.maxFreshness секунд, - у мережі запитуються новіші, без мережі - зауваження
+    start(); err, sigs = sign("CAdES-B-LT"); time.sleep(3.1)
+    full = lambda: c.call("VERIFY", signature={"bytes": b64(sigs[0])}, options={"validationType": "FULL"})[2]
+    for seconds in (2, 7200):
+        start(init={"ocsp": {"maxFreshness": seconds}}); full()
+        c.chk("INIT ocsp.maxFreshness %d, VERIFY 3 s after the signature: newer data about the TSA is %s" % (seconds, "asked for" if seconds == 2 else "not asked for"), sv.asked.count(A) == (1 if seconds == 2 else 0), sv.asked)
+        start(init={"offline": True, "ocsp": {"maxFreshness": seconds}}); info = full()
+        c.chk("INIT ocsp.maxFreshness %d, VERIFY offline 3 s after the signature: %s" % (seconds, "a warning that newer data is not obtained" if seconds == 2 else "no warning about the data of the TSA"),
+              ("R-TSA" in json.dumps(info) and "NEWER REVOCATION DATA" in json.dumps(info)) == (seconds == 2), json.dumps(info)[:2500])
     c.call("CLOSE"); c.call("DEINIT"); offline.call("DEINIT")
     sv.server.shutdown()
 

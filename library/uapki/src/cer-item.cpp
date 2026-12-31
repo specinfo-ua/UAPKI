@@ -310,6 +310,7 @@ CertStatusInfo::CertStatusInfo (
     , status(UapkiNS::CertStatus::UNDEFINED)
     , validTime(0)
     , thisUpdate(0)
+    , nextUpdate(0)
 {
 }
 
@@ -333,13 +334,15 @@ void CertStatusInfo::reset (void)
     status = UapkiNS::CertStatus::UNDEFINED;
     validTime = 0;
     thisUpdate = 0;
+    nextUpdate = 0;
 }
 
 int CertStatusInfo::set (
         const UapkiNS::CertStatus aStatus,
         const uint64_t aValidTime,
         const ByteArray* aResult,
-        const uint64_t aThisUpdate
+        const uint64_t aThisUpdate,
+        const uint64_t aNextUpdate
 )
 {
     reset();
@@ -347,6 +350,7 @@ int CertStatusInfo::set (
     this->status = aStatus;
     this->validTime = aValidTime;
     this->thisUpdate = aThisUpdate;
+    this->nextUpdate = aNextUpdate;
     this->baResult = ba_copy_with_alloc(aResult, 0, 0);
     return (this->baResult) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }

@@ -160,14 +160,8 @@ static int complete_signature (
     if (options.hasRevocationFreshness && !is_without_values) {
         //  XAdES-B-LT, XAdES-B-LTA: the data that goes to the signature meets the freshness as well
         augment_params.signatureFormat = sharedData.signatureFormat;
-        ret = Doc::augmentXades(cert_validator.getLibConfig(), cert_validator.getCerStore(), cert_validator.getCrlStore(), doc.document,
-            doc.contents, augment_params, doc.times, doc.warnings, nullptr);
-        if ((ret == RET_UAPKI_CERT_STATUS_UNKNOWN) && (options.revocationFreshness > 0)) {
-            //  The OCSP responses that do not meet the freshness are out of the cache: they are asked again, once
-            ret = Doc::augmentXades(cert_validator.getLibConfig(), cert_validator.getCerStore(), cert_validator.getCrlStore(), doc.document,
-                doc.contents, augment_params, doc.times, doc.warnings, nullptr);
-        }
-        DO(ret);
+        DO(Doc::augmentXades(cert_validator.getLibConfig(), cert_validator.getCerStore(), cert_validator.getCrlStore(), doc.document,
+            doc.contents, augment_params, doc.times, doc.warnings, nullptr));
     }
 
 cleanup:
@@ -251,12 +245,14 @@ int UapkiNS::signXades (
         vba_signatures
     ));
 
+    for (size_t i = 0; i < docs.size(); i++) {
+        DO(complete_signature(sharedData, vba_signatures[i], *docs[i]));
+    }
+
     DO_JSON(json_object_set_value(joResult, "signatures", json_value_init_array()));
     ja_results = json_object_get_array(joResult, "signatures");
     for (size_t i = 0; i < docs.size(); i++) {
-        XadesDoc& doc = *docs[i];
-        DO(complete_signature(sharedData, vba_signatures[i], doc));
-
+        const XadesDoc& doc = *docs[i];
         DO_JSON(json_array_append_value(ja_results, json_value_init_object()));
         JSON_Object* jo_doc = json_array_get_object(ja_results, i);
         DO_JSON(json_object_set_string(jo_doc, "id", doc.id.c_str()));

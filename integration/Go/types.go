@@ -2461,7 +2461,7 @@ type CryptoAlgorithm struct {
 
 // AugmentOptions: Options of the augmentation
 type AugmentOptions struct {
-	// Freshness of the revocation data, seconds, 0-86400; 7200 by default
+	// Freshness of the revocation data, seconds, 0-86400; by default the data of the caches is used as it is
 	RevocationFreshness *int `json:"revocationFreshness,omitzero"`
 	// Use only CRLs
 	OnlyCRL bool `json:"onlyCrl,omitzero"`

@@ -4,7 +4,8 @@
 позначки часу, підписи і довірчі списки складає pkikit.py.
 
   A. Стан сертифіката: дата скасування і дата недійсності, призупинення, кілька відповідей OCSP, скасований відповідач,
-     відповідь "невідомо", noRevAvail (RFC 5280, RFC 6960, RFC 9608, ETSI EN 319 102-1, 5.2.6.4).
+     відповідь "невідомо", noRevAvail (RFC 5280, RFC 6960, RFC 9608, ETSI EN 319 102-1, 5.2.6.4); свіжість даних про статус
+     за політикою (5.2.5.4).
   B. Шлях сертифікації: обмеження імен і політик (RFC 5280, 4.2.1.10, 4.2.1.11, 6.1), кілька шляхів.
   C. Позначки часу: сертифікат, названий у позначці (RFC 5816), кілька позначок, служба, якій не довіряють, архівна
      позначка з іншим гешем, прострочений і скасований сертифікат служби (ETSI EN 319 102-1, 5.5.4, 5.6.3.4).
@@ -33,7 +34,7 @@
 
 Мережа і OpenSSL не потрібні, відповідач OCSP - місцевий.
 """
-import argparse, base64, hashlib, http.server, json, os, sys, tempfile, threading, time
+import argparse, base64, hashlib, http.server, json, os, re, sys, tempfile, threading, time
 from crosscheck import Ctx
 from pkikit import *
 
@@ -219,6 +220,7 @@ def statuses(k):
     no_signed_attributes(k)
     policy_of_init(k)
     freshness_of_policy(k)
+    freshness_rule(k)
     cert_cache(k)
     crl_cache(k)
 
@@ -315,7 +317,8 @@ def policy_of_init(k):
 
 def freshness_of_policy(k):
     """revocationFreshness політики валідації - ціле число секунд від 0 до 86400 (24 години: ETSI TS 119 172-4, REQ-4.2-03 c) ii); інше -
-    INVALID_PARAMETER, у методах VERIFY та INIT. Параметр обмеження revocationFreshnessChecker у звіті FULL-ETSI - те саме значення в секундах"""
+    INVALID_PARAMETER, у методах VERIFY та INIT. Параметр обмеження revocationFreshnessChecker у звіті FULL-ETSI - те саме значення в секундах;
+    політика, яка числа не задає ("UkraineDefault", "EtsiStrict"), параметра не має"""
     data = b64(signed(signer).encode()); setup = dict(cmProviders={"dir": "", "allowedProviders": []}, offline=True, crlCache={"path": ""}, certCache={"path": "", "trustedCerts": [b64(root.der)]})
     def init(**p):
         k.c.call("DEINIT"); return k.c.call("INIT", **dict(setup, **p))
@@ -324,13 +327,76 @@ def freshness_of_policy(k):
         if e: return s
         return next(x.get("validationConstraintParameter", {}).get("value") for x in r["signatureValidationReports"][0]["validationConstraintsEvaluationReport"]["validationConstraints"] if x["validationConstraintIdentifier"] == "revocationFreshnessChecker")
     init()
-    for policy, want in ((DEFAULT, "7200"), (STRICT, "7200"), ({"revocationFreshness": 3600}, "3600"), ({"revocationFreshness": 0}, "0"), ({"revocationFreshness": 86400}, "86400"), ({"basedOn": STRICT, "revocationFreshness": 1}, "1")):
-        k.c.chk("the policy %s: revocationFreshnessChecker reports %s seconds" % (json.dumps(policy), want), reported(validationPolicy=policy) == want, reported(validationPolicy=policy))
+    #  Передвстановлені політики числа не задають: обмеження у звіті параметра не має
+    for policy, want in ((DEFAULT, None), (STRICT, None), ({"basedOn": STRICT}, None), ({"timeStampDelay": 5}, None), ({"revocationFreshness": 3600}, "3600"), ({"revocationFreshness": 0}, "0"), ({"revocationFreshness": 86400}, "86400"), ({"basedOn": STRICT, "revocationFreshness": 1}, "1")):
+        k.c.chk("the policy %s: revocationFreshnessChecker reports %s" % (json.dumps(policy), "%s seconds" % want if want else "no value"), reported(validationPolicy=policy) == want, reported(validationPolicy=policy))
     for bad in (-1, 86401, 525600, 1.5, "0", True, None, [0]):
         init(); k.c.chk("revocationFreshness %s of the policy of VERIFY is refused" % json.dumps(bad), reported(validationPolicy={"revocationFreshness": bad}) == "INVALID_PARAMETER", reported(validationPolicy={"revocationFreshness": bad}))
         e, s, r = init(validationPolicy={"revocationFreshness": bad}); k.c.chk("revocationFreshness %s of the policy of INIT is refused" % json.dumps(bad), s == "INVALID_PARAMETER", s)
     for good in (0, 86400):
         e, s, r = init(validationPolicy={"revocationFreshness": good}); k.c.chk("revocationFreshness %d of the policy of INIT: VERIFY without a policy reports it" % good, e == 0 and reported() == str(good), "%s %s" % (s, reported()))
+
+def freshness_rule(k):
+    """Свіжість даних про статус (ETSI EN 319 102-1, 5.2.5.4) на найкращий час підпису. Політика числа не задає: дані з nextUpdate придатні
+    до нього; дані без nextUpdate - "UkraineDefault": видані пізніше, ніж за ocsp.maxFreshness методу INIT до цього часу, "EtsiStrict": не раніше
+    цього часу. Число revocationFreshness політики - вимога до всіх даних, з nextUpdate чи без нього (крок 1, примітка 1): видані пізніше, ніж
+    за стільки секунд до цього часу, 0 - не раніше нього (примітка 2). Дані з nextUpdate, які вимозі не відповідають, - TRY_LATER, tryAfter - їх
+    nextUpdate. Для сертифіката відповідача OCSP досить СВС, чинного на цей час. Перевірка без мережі: лише за даними підпису і кешу"""
+    s = lambda seconds: seconds / 86400.0; AT = -10    #  час позначки часу підпису, днів від теперішнього
+    NO_CHECK = ext("1.3.6.1.5.5.7.48.1.5", NULL); sure = Cert("OCSP", ca, [NO_CHECK], kind="ocsp"); by_ocsp = Cert("Signer", ca, [OCSP_URL("http://pki.invalid/ocsp")])
+    setup = dict(cmProviders={"dir": "", "allowedProviders": []}, offline=True, crlCache={"path": ""}, certCache={"path": "", "trustedCerts": [b64(root.der)]})
+    def result(signature, policy, crls, **init):
+        """(результат, причина, tryAfter обмеження revocationFreshnessChecker)"""
+        k.c.call("DEINIT"); k.c.call("INIT", **dict(setup, **init)); k.must("ADD_CERT", certificates=[b64(ca.der)])
+        for x in crls: k.must("ADD_CRL", bytes=b64(x))
+        e, st, r = k.c.call("VERIFY", signature={"bytes": b64(signature.encode())}, options={"validationType": "FULL-ETSI", "validationPolicy": policy})
+        report = (r.get("signatureValidationReports") or [{}])[0]; status = report.get("signatureValidationStatus", {})
+        found = [x for x in report.get("validationConstraintsEvaluationReport", {}).get("validationConstraints", []) if x["validationConstraintIdentifier"] == "revocationFreshnessChecker"]
+        after = [m.group(1) for m in re.finditer(r'"type": "tryAfter", "value": "([^"]+)"', json.dumps(found))]
+        return (status.get("mainIndication", "%d %s" % (e, st)), (status.get("subIndications") or [None])[0], after[0] if after else None)
+    number = lambda n: {"revocationFreshness": n}; OK, LATER, NO_DATA = ("TOTAL-PASSED", None, None), ("INDETERMINATE", "TRY_LATER"), "INDETERMINATE"
+    #  Відповідь OCSP про підписувача у підписі; СВС про ЦСК і службу позначок видано після позначки - він свіжий за будь-якою вимогою
+    after = [Crl(root, this=AT + s(60))]
+    def by_response(this, next):
+        return signed(by_ocsp, AT).ocsp_values([ca, sure, tsa, root], [], [basic_ocsp(sure, by_ocsp, GOOD, this, next)])
+    stamp = lambda t: T(t).strftime("%Y-%m-%d %H:%M:%S")
+    for title, this, next, wants in (
+        ("with nextUpdate, issued 300 s before the signature time", AT - s(300), 20,
+            ((DEFAULT, OK), (STRICT, OK), (number(7200), OK), (number(120), LATER + (stamp(20),)), (number(0), LATER + (stamp(20),)))),
+        ("with nextUpdate, issued 3 hours before the signature time", AT - s(10800), 20,
+            ((DEFAULT, OK), (STRICT, OK), (number(86400), OK), (number(7200), LATER + (stamp(20),)), ({"basedOn": STRICT, "revocationFreshness": 7200}, LATER + (stamp(20),)))),
+        ("without nextUpdate, issued 300 s before the signature time", AT - s(300), None,
+            ((DEFAULT, OK), (STRICT, NO_DATA), (number(7200), OK), (number(120), NO_DATA), (number(0), NO_DATA))),
+        ("without nextUpdate, issued 3 hours before the signature time", AT - s(10800), None,
+            ((DEFAULT, NO_DATA), (STRICT, NO_DATA), (number(86400), OK), (number(7200), NO_DATA))),
+        ("without nextUpdate, issued 60 s after the signature time", AT + s(60), None,
+            ((DEFAULT, OK), (STRICT, OK), (number(120), OK), (number(0), OK))),
+        ("with nextUpdate that is before the signature time", AT - s(600), AT - s(300),
+            ((DEFAULT, NO_DATA), (STRICT, NO_DATA), (number(7200), NO_DATA)))):
+        for policy, want in wants:
+            got = result(by_response(this, next), policy, after)
+            k.c.chk("freshness, an OCSP response %s, the policy %s: %s" % (title, json.dumps(policy), want), got == want if isinstance(want, tuple) else got[0] == want, got)
+    #  Значення за замовчуванням для даних без nextUpdate - ocsp.maxFreshness методу INIT; число політики від нього не залежить
+    old = by_response(AT - s(300), None)
+    for seconds, policy, want in ((60, DEFAULT, NO_DATA), (600, DEFAULT, OK[0]), (60, number(7200), OK[0]), (60, STRICT, NO_DATA), (600, STRICT, NO_DATA)):
+        got = result(old, policy, after, ocsp={"maxFreshness": seconds})
+        k.c.chk("freshness, an OCSP response without nextUpdate, issued 300 s before the signature time, INIT ocsp.maxFreshness %d, the policy %s: %s" % (seconds, json.dumps(policy), want), got[0] == want, got)
+    #  СВС про підписувача: виданий за 300 с до часу підпису і чинний
+    crls = [Crl(root, this=AT + s(60)), Crl(ca, this=AT - s(300), next=20)]
+    for policy, want in ((DEFAULT, OK), (STRICT, OK), (number(7200), OK), (number(120), LATER + (stamp(20),)), (number(0), LATER + (stamp(20),))):
+        got = result(signed(signer, AT), policy, crls)
+        k.c.chk("freshness, a CRL issued 300 s before the signature time and in force, the policy %s: %s" % (json.dumps(policy), want), got == want, got)
+    #  Сертифікат відповідача без id-pkix-ocsp-nocheck: його статус дає СВС, і досить СВС, чинного на час підпису, за будь-якої вимоги;
+    #  про підписувача відповідь видано після часу підпису
+    checked = Cert("OCSP checked", ca, kind="ocsp")
+    told = signed(by_ocsp, AT).ocsp_values([ca, checked, tsa, root], [], [basic_ocsp(checked, by_ocsp, GOOD, AT + s(60), None)])
+    for policy in (DEFAULT, STRICT, number(7200), number(120), number(0)):
+        got = result(told, policy, crls)
+        k.c.chk("freshness, the certificate of the OCSP responder by a CRL issued 300 s before the signature time and in force, the policy %s: passed" % json.dumps(policy), got == OK, got)
+    gone = [Crl(root, this=AT + s(60)), Crl(ca, this=AT - s(600), next=AT - s(300))]
+    for policy in (DEFAULT, number(7200), number(0)):
+        got = result(told, policy, gone)
+        k.c.chk("freshness, the certificate of the OCSP responder by a CRL that is out of date at the signature time, the policy %s: not passed" % json.dumps(policy), got[0] != OK[0], got)
 
 def cert_cache(k):
     """Файли кешу сертифікатів: 8 знаків SKI і 16 знаків certId; різні сертифікати не перетирають один одного, перейменування нічого не втрачає"""

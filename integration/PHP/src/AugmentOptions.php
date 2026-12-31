@@ -18,7 +18,8 @@ final class AugmentOptions
     ];
 
     /**
-     * @param int|null $revocationFreshness Freshness of the revocation data, seconds, 0-86400; 7200 by default
+     * @param int|null $revocationFreshness Freshness of the revocation data, seconds, 0-86400; by default the data of
+     *     the caches is used as it is
      * @param bool|null $onlyCrl Use only CRLs
      * @param bool|null $checkCriticalExtensions As in VERIFY
      * @param bool|null $caRemovesExpiredCerts As in VERIFY

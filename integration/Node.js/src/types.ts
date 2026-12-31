@@ -2525,7 +2525,7 @@ export interface CryptoAlgorithm {
 
 /** Options of the augmentation */
 export interface AugmentOptions {
-  /** Freshness of the revocation data, seconds, 0-86400; 7200 by default */
+  /** Freshness of the revocation data, seconds, 0-86400; by default the data of the caches is used as it is */
   revocationFreshness?: number;
   /** Use only CRLs */
   onlyCrl?: boolean;

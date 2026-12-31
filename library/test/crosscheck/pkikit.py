@@ -124,12 +124,12 @@ class Cert:
 class Crl:
     number = 100
     def __new__(cls, issuer, revoked=(), this=-0.04, next=30, extra=(), number=None, alg="sha256"):
-        """revoked: (сертифікат, дата скасування, причина або None[, invalidityDate]); extra - розширення СВС"""
+        """revoked: (сертифікат, дата скасування, причина або None[, invalidityDate]); extra - розширення СВС; next=None - без nextUpdate"""
         cls.number += 1; items = []
         for cert, date, reason, *invalidity in revoked:
             x = ([ext("2.5.29.21", enum(reason))] if reason is not None else []) + [ext("2.5.29.24", gtime(t)) for t in invalidity]
             items.append(seq(integer(cert.serial), utime(date), *([seq(*x)] if x else [])))
-        tbs = seq(integer(1), ECDSA[alg], issuer.subject, utime(this), utime(next), *([seq(*items)] if items else []),
+        tbs = seq(integer(1), ECDSA[alg], issuer.subject, utime(this), *([utime(next)] if next is not None else []), *([seq(*items)] if items else []),
                   der(0xa0, seq(ext("2.5.29.35", seq(der(0x80, issuer.ski))), ext("2.5.29.20", integer(number or cls.number)), *extra)))
         return seq(tbs, ECDSA[alg], bits(issuer.key.sign_der(tbs, alg)))
 

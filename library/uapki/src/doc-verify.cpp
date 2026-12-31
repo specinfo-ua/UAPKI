@@ -497,10 +497,8 @@ VerifiedSignerInfo::VerifiedSignerInfo (void)
     , m_GivenDigestAlgo(HASH_ALG_UNDEFINED)
     , m_LastError(RET_OK)
     , m_NotProcessed(false)
-    , m_RevocationFreshness(0)
     , m_TsaTrustByPoe(false)
     , m_TimeStampOrderToleranceUs(0)
-    , m_RevocationFreshnessStrict(false)
     , m_CerSigner(nullptr)
     , m_ValidationStatus(ValidationStatus::UNDEFINED)
     , m_StatusSignature(SignatureVerifyStatus::UNDEFINED)
@@ -710,8 +708,7 @@ int VerifiedSignerInfo::initForTimeStamp (
     setDeltaCrlRequired(false);
     setCaRemovesExpiredCerts(owner.getCaRemovesExpiredCerts());
     setRevocationMinThisUpdate(owner.getRevocationMinThisUpdate());
-    m_RevocationFreshness = owner.m_RevocationFreshness;
-    m_RevocationFreshnessStrict = owner.m_RevocationFreshnessStrict;
+    setFreshness(owner.getFreshness());
     m_TsaTrustByPoe = owner.m_TsaTrustByPoe;
     m_IsTrustedNowFirst = owner.m_IsTrustedNowFirst;
     m_KnownTime = owner.m_KnownTime;
@@ -1632,11 +1629,6 @@ void VerifiedSignerInfo::setStatusByOcspValues (
         return (a.msThisUpdate != b.msThisUpdate) ? (a.msThisUpdate > b.msThisUpdate) : (a.isRevoked && !b.isRevoked);
     });
 
-    LibraryConfig::OcspParams ocsp_params = getLibConfig()->getOcsp();
-    if (m_RevocationFreshness > 0) {
-        ocsp_params.maxFreshness = m_RevocationFreshness;
-    }
-
     for (const auto& it : candidates) {
         int ret = RET_OK;
         const std::shared_ptr<ResultValidationByOcsp> result = verifyOcspValue(*it.value, cer_subject, cer_issuer, ret);
@@ -1652,14 +1644,13 @@ void VerifiedSignerInfo::setStatusByOcspValues (
             m_UnusedRevocationData.push_back({ &chainItem, WARN_SIGNED_BY_SUBJECT, RET_OK });
             continue;
         }
-        //  Not fresh for the validation time. The strict freshness: a response issued before the time the signature is
-        //  validated for is used up to its nextUpdate (the validation is to be repeated then: the same response would come
-        //  before); after it, or without nextUpdate, a newer one is looked for. A revocation does not get old (step 4 a) is for
-        //  the certificates that are not revoked)
-        const bool is_stale = m_RevocationFreshnessStrict
-            && (single_resp.msThisUpdate < validateTime)
-            && (single_resp.msNextUpdate <= TimeUtil::mtimeNow());
-        if (!it.isFinal && (is_stale || !ocsp_params.isFresh(single_resp.msThisUpdate, single_resp.msNextUpdate, validateTime))) {
+        //  Not fresh for the validation time (ETSI EN 319 102-1, 5.2.5.4). A freshness the policy gives: a response that
+        //  does not meet it is used up to its nextUpdate (the validation is to be repeated then: the same response would
+        //  come before); after it, or without nextUpdate, a newer one is looked for. A revocation does not get old (step 4 a)
+        //  is for the certificates that are not revoked)
+        const bool is_awaited = getFreshness().isGiven && (single_resp.msNextUpdate > TimeUtil::mtimeNow());
+        const bool is_fresh = UapkiNS::CertValidator::isStatusDataFresh(single_resp.msThisUpdate, single_resp.msNextUpdate, validateTime, getFreshness());
+        if (!it.isFinal && !is_fresh && !is_awaited) {
             m_UnusedRevocationData.push_back({ &chainItem, "THE REVOCATION DATA OF THE SIGNATURE IS NOT FRESH", RET_OK });
             if (it.isRevoked && !m_StaleHolds.count(&chainItem)) {
                 m_StaleHolds[&chainItem] = result;
@@ -1746,7 +1737,7 @@ void VerifiedSignerInfo::collectRevocationInstances (void)
             const Ocsp::OcspHelper::SingleResponseInfo& info = result.singleResponseInfo;
             instances.push_back({
                 result.basicOcspResponse.get(), result.cerResponder, result.signHashAlgo,
-                (info.msThisUpdate > 0) ? info.msThisUpdate : result.msProducedAt,
+                (info.msThisUpdate > 0) ? info.msThisUpdate : result.msProducedAt, info.msNextUpdate,
                 (info.certStatus == UapkiNS::CertStatus::REVOKED), info.msRevocationTime, info.revocationReason
             });
         };
@@ -1755,7 +1746,7 @@ void VerifiedSignerInfo::collectRevocationInstances (void)
             const Crl::RevokedCertItem& entry = result.hasRevokedLater ? result.revokedLater : result.revokedCertItem;
             instances.push_back({
                 result.crlItem->getEncoded(), result.cerIssuer, result.crlItem->getSignHashAlgo(), result.crlItem->getThisUpdate(),
-                is_revoked || result.hasRevokedLater, entry.revocationDate, entry.crlReason
+                result.crlItem->getNextUpdate(), is_revoked || result.hasRevokedLater, entry.revocationDate, entry.crlReason
             });
         };
 

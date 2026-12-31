@@ -93,6 +93,7 @@ struct CertStatusInfo {
                 status;
     std::atomic<uint64_t> validTime;
     std::atomic<uint64_t> thisUpdate;  //  of the cached data (OCSP), 0 if unknown
+    std::atomic<uint64_t> nextUpdate;  //  of the cached data (OCSP), 0 - it has none
 
     CertStatusInfo (
         const ValidationType validationType
@@ -107,7 +108,8 @@ struct CertStatusInfo {
         const UapkiNS::CertStatus status,
         const uint64_t validTime,
         const ByteArray* baResult,
-        const uint64_t thisUpdate = 0
+        const uint64_t thisUpdate = 0,
+        const uint64_t nextUpdate = 0
     );
 
 };  //  end struct CertStatusInfo

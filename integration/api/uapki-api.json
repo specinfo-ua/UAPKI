@@ -1769,7 +1769,7 @@
   "AugmentOptions": {
     "doc": "Options of the augmentation",
     "fields": {
-      "revocationFreshness": ["int?", "Freshness of the revocation data, seconds, 0-86400; 7200 by default"],
+      "revocationFreshness": ["int?", "Freshness of the revocation data, seconds, 0-86400; by default the data of the caches is used as it is"],
       "onlyCrl": ["bool?", "Use only CRLs"],
       "checkCriticalExtensions": ["bool?", "As in VERIFY"],
       "caRemovesExpiredCerts": ["bool?", "As in VERIFY"]

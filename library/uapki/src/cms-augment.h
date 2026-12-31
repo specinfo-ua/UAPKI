@@ -60,7 +60,7 @@ namespace Augment {
         bool        hasRevocationFreshness;
         //  SIGN, BUILD_CMS_2PASS, BUILD_XADES_2PASS with the option: the time the freshness is counted for
         //  (CertValidator::freshnessTime), 0 - the option is not given. The revocation data used meets the freshness for
-        //  that time (isRevocationDataFresh), else RET_UAPKI_CERT_STATUS_UNKNOWN
+        //  that time (obtainFreshData), else RET_UAPKI_CERT_STATUS_UNKNOWN
         uint64_t    msFreshnessTime;
 
         Params (void)
@@ -73,9 +73,12 @@ namespace Augment {
     };  //  end struct Params
 
     //  The revocation data that tells the status of the certificates of the signer and of its time-stamps that are used
-    //  meets the freshness for the time (CertChainItem::isStatusDataFresh). An OCSP response that does not meet it is
-    //  removed from the cache: it is asked again the next time
-    bool isRevocationDataFresh (
+    //  meets the freshness for the time (CertChainItem::isStatusDataFresh): what does not meet it is obtained again
+    //  (CertValidator::obtainFreshData)
+    int obtainFreshData (
+        LibraryConfig* libConfig,
+        Cert::CerStore* cerStore,
+        Crl::CrlStore* crlStore,
         const Verify::VerifiedSignerInfo& verifiedInfo,
         const uint64_t msTime,
         const uint32_t freshness

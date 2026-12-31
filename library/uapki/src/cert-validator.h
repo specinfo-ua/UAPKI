@@ -154,6 +154,14 @@ struct ResultValidationByOcsp : public OcspResponseInfo {
 
 class CertChainItem;
 
+//  The requirement to the freshness of status data (ETSI EN 319 102-1, 5.2.5.4, step 1). isGiven - the maximum accepted
+//  freshness is given (a validation policy, options.revocationFreshness): all the data is judged by the seconds. Not
+//  given - data with nextUpdate is fresh up to it, the seconds are for the data without nextUpdate
+struct Freshness {
+    bool        isGiven;
+    uint32_t    seconds;
+};
+
 //  The key of a certificate that is, or was later, revoked. The time-stamps of a TSA (RFC 3161, 4): revoked for a reason that is not a compromise
 //  (affiliationChanged, superseded, cessationOfOperation...) - the ones made before the revocation stay valid, that
 //  is told by the status at their time; revoked for the compromise of a key, or with no reason given (the reason unspecified (0) is a
@@ -316,11 +324,18 @@ public:
         const uint32_t freshness
     ) const;
     //  The revocation data the status is taken from meets the freshness for the time (CertValidator::isStatusDataFresh);
-    //  no data - nothing to judge
+    //  no data - nothing to judge. The certificate of an OCSP responder: a CRL in force at the time meets any freshness
+    bool isStatusDataFresh (
+        const uint64_t msTime,
+        const Freshness& freshness
+    ) const;
+    //  options.revocationFreshness of signing (seconds): the freshness is given
     bool isStatusDataFresh (
         const uint64_t msTime,
         const uint32_t freshness
-    ) const;
+    ) const {
+        return isStatusDataFresh(msTime, Freshness{ true, freshness });
+    }
     //  A revocation is final, except a hold
     bool isRevokedFinally (void) const {
         if (getCertStatus() != CertStatus::REVOKED) return false;
@@ -484,7 +499,8 @@ class CertValidator {
     bool        m_CaRemovesExpiredCerts;
     bool        m_DeltaCrlRequired;
     uint64_t    m_RevocationMinThisUpdate;
-    uint64_t    m_StrictFreshnessTime;
+    uint64_t    m_FreshnessTime;
+    Freshness   m_Freshness;
     std::vector<const Cert::CerItem*>
                 m_ExcludedIssuers;
     struct ExcludedSigner {
@@ -558,14 +574,24 @@ public:
     ) {
         m_RevocationMinThisUpdate = revocationMinThisUpdate;
     }
-    //  The strict freshness of a validation policy: the status must be issued after this time. A cached OCSP
-    //  response issued before it is asked again (it has no nextUpdate as a rule: nothing to wait for); a CRL
-    //  issued before it is used up to its nextUpdate (the same CRL would come) and downloaded again after it.
-    //  0 - no requirement
-    void setStrictFreshnessTime (
-        const uint64_t strictFreshnessTime
+    //  The freshness of the status data by a validation policy (VERIFY); without it - as the library is configured: not
+    //  given, INIT ocsp.maxFreshness for the data without nextUpdate
+    void setFreshness (
+        const Freshness& freshness
     ) {
-        m_StrictFreshnessTime = strictFreshnessTime;
+        m_Freshness = freshness;
+    }
+    const Freshness& getFreshness (void) const {
+        return m_Freshness;
+    }
+    //  The time the freshness is counted for (the best signature time). A cached OCSP response that does not meet the
+    //  freshness for it is asked again; a CRL that does not meet a freshness that is given is used up to its nextUpdate
+    //  (the same CRL would come) and downloaded again after it; for the certificate of an OCSP responder (validateByCrl:
+    //  isResponder) a CRL in force at this time is used after it too. 0 - the data obtained is not judged
+    void setFreshnessTime (
+        const uint64_t freshnessTime
+    ) {
+        m_FreshnessTime = freshnessTime;
     }
     uint64_t getRevocationMinThisUpdate (void) const {
         return m_RevocationMinThisUpdate;
@@ -694,20 +720,24 @@ public:
         const uint64_t validateTime
     );
 
-    //  The status of a delegated OCSP responder is "good" (or is not looked for: id-pkix-ocsp-nocheck, no OCSP URI)
+    //  The status of a delegated OCSP responder is "good" (or is not looked for: id-pkix-ocsp-nocheck, no OCSP URI, an OCSP
+    //  service of a trusted list)
     int checkResponderStatus (
         Cert::CerItem* cerResponder
     );
     //  Signing with options.revocationFreshness (seconds), after getStatus(): the revocation data of the chain that does
     //  not meet the freshness for the time (isStatusDataFresh; 0 - all of it) is obtained again from the network, once
     //  (with 0 an OCSP response issued no more than CLOCKS_DIFFERENCE_MS before the time - up to twice more, a second apart).
-    //  The certificate of an OCSP responder without id-pkix-ocsp-nocheck: its status is determined as VERIFY does it (by
-    //  OCSP if the certificate names a responder, else by CRL), by data that meets the freshness as well. What is
-    //  obtained does not meet the freshness - RET_UAPKI_CERT_STATUS_UNKNOWN
+    //  The certificate of an OCSP responder without id-pkix-ocsp-nocheck that is not an OCSP service of a trusted list: its
+    //  status is determined as VERIFY does it - by OCSP if the certificate names a responder (the response meets the
+    //  freshness as well), else by a CRL in force at the time. What is obtained does not meet the freshness -
+    //  RET_UAPKI_CERT_STATUS_UNKNOWN
     int obtainFreshStatus (
         const uint64_t msTime,
         const uint32_t freshness
     );
+    //  The status data of the chain is left out: nothing of it gets into a signature
+    void dropStatusData (void);
     //  After getStatus() of a TSA that is its own trust anchor (a trusted list): the OCSP response about its certificate
     //  for the validation data of the signature. The trust does not depend on it: a response that is not obtained or
     //  proves nothing is not an error (isObtained = false), only the status "revoked" is
@@ -765,7 +795,8 @@ public:
         const bool needUpdateCert,
         ResultValidationByCrl& resultValidation,
         JSON_Object* joResult = nullptr,
-        const bool onlyKnown = false
+        const bool onlyKnown = false,
+        const bool isResponder = false  //  the certificate of an OCSP responder: see setFreshnessTime()
     );
     int validateByOcsp (
         Cert::CerItem* cerSubject,
@@ -828,6 +859,7 @@ public:
         bool        onlyNewest;     //  The newest CRL known is out of date - an older one that is still in force is not taken
         bool        hasFallback;    //  The status is told without the download too: an address that has not responded lately is not waited for
         uint64_t    msQueued;       //  The time the request began to wait for its turn to download
+        bool        isResponder;    //  The certificate is used as the certificate of an OCSP responder
     };  //  end struct CrlQuery
 
     //  One of the CRLs known that is usable at the time. An error - crlItem is the one whose signature is not verified, if any
@@ -837,6 +869,11 @@ public:
         Crl::CrlItem** crlItem,
         Cert::CerItem** cerCrlSigner
     );
+    //  A CRL meets the freshness a validation policy gives for the time of setFreshnessTime(); a freshness that is not
+    //  given is not judged here: a CRL is used up to its nextUpdate
+    bool isCrlFresh (
+        const Crl::CrlItem& crl
+    ) const;
     int downloadCrl (
         const CrlQuery& query,
         const std::vector<std::string>& uris,
@@ -856,6 +893,7 @@ public:
         const Cert::CerItem* cerSubject,
         const uint64_t validateTime,
         const bool onlyKnown,
+        const bool isResponder,
         ResultValidationByCrl& resultValidation,
         JSON_Object* joResult
     );
@@ -876,12 +914,14 @@ public:
         const bool byOcsp
     );
     //  obtainFreshStatus(): the status of one certificate. The data it has that does not meet the freshness (0 - any) is
-    //  replaced with data obtained from the network
+    //  replaced with data obtained from the network. isObtained: the data it has is obtained from the network after the
+    //  time-stamp and does not meet the freshness 0 - only an OCSP response is asked for again, as obtainFreshStatus() does it
     int obtainFreshData (
         CertChainItem& chainItem,
         const bool byOcsp,
         const uint64_t msTime,
-        const uint32_t freshness
+        const uint32_t freshness,
+        const bool isObtained = false
     );
     //  A revocation is final, except a hold (RFC 5280, 3.3: an entry stays in the CRLs until the certificate expires, and 6.3.3:
     //  the CRLs are checked until one tells it): the newest of the CRLs known that tells it, also an expired one
@@ -1004,16 +1044,24 @@ bool isSignedBySubject (
     const Cert::CerItem* cerIssuer
 );
 
-//  The freshness of status data for a time as the field revocationFreshness of a validation policy tells it (VERIFY,
-//  FULL-ETSI; seconds): 0 - the data is issued not before the time (ETSI EN 319 102-1, 5.2.5.4, NOTE 2); else data with
-//  nextUpdate is in force at the time, an OCSP response without it is issued later than the seconds before the time
-//  (LibraryConfig::OcspParams::isFresh)
+//  The status data is fresh for a time (ETSI EN 319 102-1, 5.2.5.4). Step 1: the freshness is not given and the data
+//  has nextUpdate - the freshness is the interval from thisUpdate to nextUpdate, so the data is fresh up to its
+//  nextUpdate; else it is the seconds. Step 2: the data is issued later than the freshness before the time; 0 - not
+//  before the time (NOTE 2). Data whose nextUpdate is reached at the time is never fresh
 bool isStatusDataFresh (
     const uint64_t msThisUpdate,
     const uint64_t msNextUpdate,
     const uint64_t msTime,
-    const uint32_t freshness
+    const Freshness& freshness
 );
+//  The freshness for a validation at the current time: 0 would accept nothing (5.2.5.4, NOTE 2) - then it is the one
+//  of the library
+inline Freshness freshnessAtCurrentTime (
+    const Freshness& freshness,
+    const uint32_t maxFreshness
+) {
+    return (freshness.seconds > 0) ? freshness : Freshness{ false, maxFreshness };
+}
 
 //  The time the freshness of options.revocationFreshness of signing is counted for: of the signature time-stamp obtained
 //  in the call. 0: the status data is to be issued not earlier than that time, and thisUpdate has whole seconds (RFC 5280,

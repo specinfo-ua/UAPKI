@@ -36,7 +36,7 @@ public class AugmentOptions {
     private Boolean checkCriticalExtensions;
     private Boolean caRemovesExpiredCerts;
 
-    /** Свіжість даних про скасування, секунди 0-86400 (0 - завжди нові дані); за замовчуванням 7200 */
+    /** Свіжість даних про скасування, секунди 0-86400 (0 - завжди нові дані); за замовчуванням дані кешів використовуються як є */
     public Integer getRevocationFreshness() { return revocationFreshness; }
     public AugmentOptions setRevocationFreshness(Integer revocationFreshness) { this.revocationFreshness = revocationFreshness; return this; }
     /** Використовувати виключно СВС (за замовчуванням як "validationByCrl" при ініціалізації) */
