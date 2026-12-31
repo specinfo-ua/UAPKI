@@ -537,7 +537,7 @@ class Signing(Base):
             include_cert=True,
             options=UNCHECKED,
         )
-        info = session.verify(SignedData(bytes=signed), options=STRUCT).signature_infos[0]
+        info = session.verify(SignedData(bytes=signed.bytes), options=STRUCT).signature_infos[0]
         self.assertEqual(
             (step1.content_type, step1.signing_time, info.signing_time, info.status),
             (OID_DATA, time, time, SignatureStatus.TOTAL_VALID),
@@ -563,7 +563,7 @@ class Signing(Base):
         def step2(options: SignOptions | None) -> bytes:
             return session.build_cms_step2(
                 step1.bytes, SignatureFormat.CADES_BES, algo, value, HashAlgo.KUPYNA256, cert_id=name, options=options
-            )
+            ).bytes
 
         for make in (sign, step2):
             with self.subTest(make.__name__):

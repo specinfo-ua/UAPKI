@@ -453,7 +453,18 @@ int SignedDataBuilder::SignerInfo::setSignature (
     if (!aidSignature.isPresent() || !baSignValue) return RET_UAPKI_INVALID_PARAMETER;
 
     //  =signatureAlgorithm=
-    DO(Util::algorithmIdentifierToAsn1(m_SignerInfo->signatureAlgorithm, aidSignature));
+    //  RFC 4055, 5 and RFC 9688, 3.1: the parameters of an RSA PKCS #1 v1.5 signature are NULL
+    static const uint8_t DER_NULL[2] = { 0x05, 0x00 };
+    SmartBA sba_null;
+    const bool is_rsa_pkcs1 = (signature_from_oid(aidSignature.algorithm.c_str()) == SIGN_RSA_PKCS_1_5);
+    if (is_rsa_pkcs1 && (ba_get_len(aidSignature.baParameters) == 0)) {
+        if (!sba_null.set(ba_alloc_from_uint8(DER_NULL, sizeof(DER_NULL)))) return RET_UAPKI_GENERAL_ERROR;
+    }
+    DO(Util::algorithmIdentifierToAsn1(
+        m_SignerInfo->signatureAlgorithm,
+        aidSignature.algorithm.c_str(),
+        sba_null.empty() ? aidSignature.baParameters : sba_null.get()
+    ));
     m_SignAlgo = aidSignature.algorithm;
 
     //  =signature=

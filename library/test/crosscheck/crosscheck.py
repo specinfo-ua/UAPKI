@@ -10,6 +10,8 @@
   D. Перенесення ключів: експорт без шифрування і з паролем (режими загортання ключа), імпорт в інше
      сховище, відмова для неправильного пароля і для застарілих шифрів, сумісність з OpenSSL.
   E. SLH-DSA: приклад ключа з RFC 9909, геш-функція для вмісту CMS за RFC 9814.
+  F. PKCS #12 від OpenSSL з однією ітерацією: MacData.iterations за замовчуванням 1 (RFC 7292, розділ 4), сховище
+     відкривається; те, що бібліотека пише в нього (зміна пароля, новий ключ), має 10000 ітерацій, як нове сховище.
 
     python3 crosscheck.py --lib <libuapki> [--openssl <openssl>] [--verbose]
 
@@ -225,6 +227,8 @@ def part_b(c, wd):
                     st = v["signatureInfos"][0]["status"] if e == 0 and v.get("signatureInfos") else "%d %s" % (e, s)
                     c.chk("%s: that %s verifies" % (name, fmt), st == "TOTAL-VALID", st)
                     why = no_cms_verify(c, kind)
+                    #  RFC 8419, 3.1: Ed448 називає геш як id-shake256-len з довжиною 512, а OpenSSL цього запису не читає
+                    if name == "Ed448": why = "OpenSSL does not read id-shake256-len (RFC 8419, 3.1)"
                     if why:
                         c.skip("%s: OpenSSL verifies that %s" % (name, fmt), why); continue
                     open(p("u.p7s"), "wb").write(base64.b64decode(sig))
@@ -375,6 +379,43 @@ def part_e(c, wd, keys):
         c.chk("%s: SHA-256 for the content is %s" % (name, "taken" if short else "refused, it is too short"), (e == 0) == short, "%d %s" % (e, s))
         c.call("CLOSE")
 
+def part_f(c, wd):
+    print("=== F. PKCS #12 of OpenSSL with few iterations")
+    #  RFC 7292, 4: MacData.iterations is DEFAULT 1 - OpenSSL does not write the value 1. What the library writes
+    #  to such a storage has no fewer iterations than its own new storage (10000)
+    p = lambda f: os.path.join(wd, "f-" + f)
+    def iterations(path, password):
+        """The MAC, the encrypted contents and the key bags: the iteration counts of each kind"""
+        rc, out = c.ossl("pkcs12", "-info", "-in", path, "-passin", "pass:" + password, "-noout")
+        kinds = {"MAC": [], "PKCS7 Encrypted data": [], "Shrouded Keybag": []}
+        for line in out.splitlines():
+            m = re.match(r"(MAC|PKCS7 Encrypted data|Shrouded Keybag): .*Iteration (\d+)", line)
+            if m: kinds[m.group(1)].append(int(m.group(2)))
+        return [sorted(kinds[x]) for x in ("MAC", "PKCS7 Encrypted data", "Shrouded Keybag")]
+    for step in (["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", p("leaf.key")],
+                 ["req", "-x509", "-key", p("leaf.key"), "-subj", "/CN=crosscheck few iterations", "-days", "5", "-out", p("leaf.pem")]):
+        rc, out = c.ossl(*step)
+        if rc != 0: c.skip("PKCS #12 with few iterations", "OpenSSL: " + out.splitlines()[-1][:120]); return
+    for name, option in (("no iterations of the MAC", ["-nomaciter"]), ("one iteration everywhere", ["-iter", "1"])):
+        for action in ("a new password", "a new key"):
+            what = "%s, %s" % (name, action)
+            rc, out = c.ossl("pkcs12", "-export", "-inkey", p("leaf.key"), "-in", p("leaf.pem"), "-out", p("few.p12"), "-passout", "pass:testpassword", *option)
+            if rc != 0 or iterations(p("few.p12"), "testpassword")[0] != [1]: c.skip(what, "OpenSSL did not make such a file"); continue
+            e, s, _ = c.call("OPEN", provider="PKCS12", storage=p("few.p12"), password="testpassword", mode="RW")
+            if not c.chk("%s: the storage opens" % what, e == 0, "%d %s" % (e, s)): continue
+            if action == "a new password":
+                e, s, _ = c.call("CHANGE_PASSWORD", newPassword="otherpassword")
+            else:
+                e, s, _ = c.call("CREATE_KEY", mechanismId="1.2.840.10045.2.1", parameterId="1.2.840.10045.3.1.7", label="new")
+            c.chk("%s: done" % what, e == 0, "%d %s" % (e, s)); c.call("CLOSE")
+            mac, contents, bags = iterations(p("few.p12"), "otherpassword" if action == "a new password" else "testpassword")
+            #  The key bag that was in the file is not rewritten when a key is added
+            ok = mac == [10000] and contents == [10000] and (bags == [10000] if action == "a new password" else (len(bags) == 2 and bags[1] == 10000))
+            c.chk("%s: what is written has 10000 iterations" % what, ok, "MAC %s, contents %s, key bags %s" % (mac, contents, bags))
+            e, s, _ = c.call("OPEN", provider="PKCS12", storage=p("few.p12"), password="otherpassword" if action == "a new password" else "testpassword")
+            n = len(c.call("KEYS")[2].get("keys", [])); c.call("CLOSE")
+            c.chk("%s: the storage opens again with its keys" % what, e == 0 and n == (1 if action == "a new password" else 2), "%d %s, keys: %d" % (e, s, n))
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lib", required=True)
@@ -393,6 +434,7 @@ def main():
         part_c(c, wd)
         part_d(c, wd, keys)
         part_e(c, wd, keys)
+        part_f(c, wd)
     print("TOTAL: passed %d, failed %d, skipped %d" % (c.passed, c.failed, c.skipped))
     return 1 if c.failed else 0
 

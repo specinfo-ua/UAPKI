@@ -671,7 +671,11 @@ static int result_verifyinfo_to_json (
     DO_JSON(json_object_set_string(joSignInfo, "bestSignatureTime", TimeUtil::mtimeToFtime(verifyInfo.getBestSignatureTime()).c_str()));
     DO_JSON(json_object_set_string(joSignInfo, "signAlgo", verifyInfo.getSignerInfo().getSignatureAlgorithm().algorithm.c_str()));
     DO_JSON(json_object_set_string(joSignInfo, "statusSignature", verifyStatusToStr(verifyInfo.getStatusSignature())));
-    DO_JSON(json_object_set_string(joSignInfo, "digestAlgo", verifyInfo.getSignerInfo().getDigestAlgorithm().algorithm.c_str()));
+    {
+        //  id-shake256-len (Ed448: RFC 8419, 3.1) is named as id-shake256: both are SHAKE256 with the output of 512 bits
+        const string& s_digestalgo = verifyInfo.getSignerInfo().getDigestAlgorithm().algorithm;
+        DO_JSON(json_object_set_string(joSignInfo, "digestAlgo", oid_is_equal(OID_SHA3_SHAKE256_LEN, s_digestalgo.c_str()) ? OID_SHA3_SHAKE256 : s_digestalgo.c_str()));
+    }
     DO_JSON(json_object_set_string(joSignInfo, "statusMessageDigest", verifyStatusToStr(verifyInfo.getStatusMessageDigest())));
     if (verifyInfo.getSigningTime() > 0) {
         DO_JSON(json_object_set_string(joSignInfo, "signingTime", TimeUtil::mtimeToFtime(verifyInfo.getSigningTime()).c_str()));
@@ -1911,7 +1915,7 @@ int uapki_verify_signature (
         if (is_digest) {
             //  The digest itself is given, not a file or a memory area with it
             const string s_digestalgo = ParsonHelper::jsonObjectGetString(jo_signature, "digestAlgo");
-            verify_options.digestAlgo = hash_from_oid(s_digestalgo.c_str());
+            verify_options.digestAlgo = UapkiNS::Verify::digestAlgoOfRequest(s_digestalgo.c_str());
             if (
                 (content_hasher.isPresent() && !content_hasher.getContentBytes()) ||
                 (!s_digestalgo.empty() && (verify_options.digestAlgo == HASH_ALG_UNDEFINED))

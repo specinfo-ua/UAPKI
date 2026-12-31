@@ -57,6 +57,8 @@
 #include "hash.h"
 #include "hmac.h"
 #include "pbkdf.h"
+#include "hkdf.h"
+#include "x963kdf.h"
 #include "keywrap.h"
 #include "paddings.h"
 //#include "stacktrace.h"

@@ -43,6 +43,11 @@ import java.util.List;
  * @param certIds      сертифікати відповіді
  * @param certId       сертифікат, яким підписано відповідь
  * @param signedBySubject відповідь підписано ключем самого сертифіката, ЦСК статусу не підтверджує; лише CERT_STATUS_BY_OCSP
+ * @param certificates сертифікати відповіді (DER); лише CERT_STATUS_BY_OCSP
+ * @param responderAuthorization право відповідача відповідати за видавця (RFC 6960, 4.2.2.2): "AUTHORIZED",
+ *                     "NOT_AUTHORIZED"; "NOT_CHECKED" - видавець або сертифікат відповідача невідомий; лише CERT_STATUS_BY_OCSP
+ * @param responderByTrustList право відповідача дає довірчий список; лише CERT_STATUS_BY_OCSP
+ * @param nonceMatches nonce відповіді збігається з nonce запиту; null - запит без nonce; лише CERT_STATUS_BY_OCSP
  */
 public record ValidateByOcspInfo(
         byte[] requestBytes,
@@ -60,7 +65,11 @@ public record ValidateByOcspInfo(
         @SerializedName("nextUpdate") String nextUpdateRaw,
         List<String> certIds,
         String certId,
-        boolean signedBySubject) {
+        boolean signedBySubject,
+        List<byte[]> certificates,
+        String responderAuthorization,
+        boolean responderByTrustList,
+        Boolean nonceMatches) {
 
     public ValidateByOcspInfo {
         status = Util.str(status);

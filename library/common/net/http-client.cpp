@@ -149,6 +149,10 @@ static AnswerHead read_head (
     if ((status_line.size() < 12) || (status_line.compare(0, 7, "HTTP/1.") != 0) || (status_line[8] != ' ')) {
         throw Failure(Error::HTTP_FORMAT);
     }
+    //  status-code = 3DIGIT: a space or the end of the line is after it
+    if ((status_line.size() > 12) && (status_line[12] != ' ')) {
+        throw Failure(Error::HTTP_FORMAT);
+    }
     rv.status = (int)parse_size(status_line.substr(9, 3), 10);
 
     string name;

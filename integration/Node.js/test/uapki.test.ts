@@ -344,7 +344,7 @@ describe("signing", () => {
     const signingTime = new Date("2023-06-01T10:20:30Z");
     const messageDigest = (await session.digest({ hashAlgo: digestAlgo, bytes: TEXT })).bytes;
     const step1 = await session.buildCmsStep1({ messageDigest, digestAlgo, signingTime, certId: signer, includeSigningCert: true });
-    const bytes = await session.buildCmsStep2({
+    const { bytes } = await session.buildCmsStep2({
       bytes: step1.bytes, signatureFormat: "CAdES-BES", signAlgo: algo, signBytes: await signRaw(session, algo, step1.digestBytes!, true), digestAlgo,
       certId: signer, contentBytes: TEXT, includeCert: true, options: UNCHECKED,
     });

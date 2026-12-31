@@ -593,7 +593,7 @@ class SessionMethods(MemoryMethods):
         include_cert: bool | None = None,
         unsigned_attributes: list[t.AttributeInfo] | None = None,
         options: t.SignOptions | None = None,
-    ) -> Bytes:
+    ) -> t.SignedDocument:
         """CMS or CAdES signature by a key outside the library, second pass: the result with the signature
         (BUILD_CMS_2PASS)
 
@@ -625,7 +625,7 @@ class SessionMethods(MemoryMethods):
             "includeCert": (include_cert, "bool?"),
             "unsignedAttributes": (unsigned_attributes, "AttributeInfo[]?"),
             "options": (options, "SignOptions?"),
-        }, "bytes: bytes")
+        }, "SignedDocument")
 
     def build_xades_step1(
         self,

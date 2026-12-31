@@ -230,6 +230,8 @@ public partial class Uapki
     {
         public string SignerCertificate { get; init; } = string.Empty;
         public string? Signer { get; init; }
+        /// <summary>true: the subject name of the certificate has the pseudonym attribute</summary>
+        public bool? Pseudonym { get; init; }
     }
 
     /// <summary>

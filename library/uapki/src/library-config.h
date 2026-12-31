@@ -49,7 +49,8 @@ struct ValidationPolicy;
 class LibraryConfig {
 public:
     struct OcspParams {
-        static const size_t NONCE_LEN_DEFAULT = 20;
+        //  RFC 9654, 2.1: "MUST use a minimum length of 32 octets for Nonce"
+        static const size_t NONCE_LEN_DEFAULT = 32;
         //  Seconds. A cached response without nextUpdate is used up to thisUpdate + cacheTime; a response
         //  without nextUpdate is fresh if issued after the validation time - maxFreshness (EN 319 102-1, 5.2.5.4):
         //  by default the time to publish a change of the status. cacheTime < maxFreshness: the responses

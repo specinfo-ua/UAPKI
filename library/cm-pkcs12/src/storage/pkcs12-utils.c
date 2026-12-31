@@ -104,7 +104,11 @@ int pkcs12_get_data_and_calc_mac (const PFX_t * pfx, const char * pass,
         SET_ERROR(RET_CM_UNSUPPORTED_ALG);
     }
     DO(asn_OCTSTRING2ba(&pfx->macData->macSalt, &salt));
-    DO(asn_INTEGER2ulong(pfx->macData->iterations, &iter));
+    //  iterations is DEFAULT 1 (RFC 7292, 4): a file written without it is a valid one
+    iter = 1;
+    if (pfx->macData->iterations != NULL) {
+        DO(asn_INTEGER2ulong(pfx->macData->iterations, &iter));
+    }
 
     DO(pbkdf1(pass, salt, 3, iter, 0, hash_algo, &dk));
     DO(cinfo_get_data(&pfx->authSafe, baAuthsafe));

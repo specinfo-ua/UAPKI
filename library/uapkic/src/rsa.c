@@ -779,6 +779,8 @@ static int rsa_init_public(RsaCtx* ctx, const ByteArray* n, const ByteArray* e)
 
     wa_free(ctx->e);
     CHECK_NOT_NULL(ctx->e = wa_alloc_from_be(e->buf, e->len));
+    /* RFC 8017, 3.1: e від 3 до n - 1; взаємно просте з парним lambda(n) - непарне */
+    CHECK_PARAM(((ctx->e->buf[0] & 1) == 1) && (int_bit_len(ctx->e) > 1));
 
     gfp_free(ctx->gfp);
     ctx->gfp = NULL;

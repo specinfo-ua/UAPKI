@@ -2382,6 +2382,11 @@ void VerifiedSignerInfo::validateStatusCerts (
         validation_status.setIndeterminate();
         addWarning(UapkiNS::CertValidator::chainConstraintToStr(UapkiNS::CertValidator::ChainConstraint::TSP_KEY_PURPOSE));
     }
+    //  RFC 5280, 4.2.1.12: the key of a TSA or of an OCSP responder signs no documents
+    if (!m_Owner && m_CerSigner && !UapkiNS::CertValidator::checkSignerKeyPurpose(m_CerSigner, m_SignerInfo.getContentType())) {
+        validation_status.setIndeterminate();
+        addWarning(UapkiNS::CertValidator::chainConstraintToStr(UapkiNS::CertValidator::ChainConstraint::SIGNER_KEY_PURPOSE));
+    }
 
     //  The order of the time-stamps is not kept (ETSI EN 319 102-1, 5.5.4, step 4 e: TIMESTAMP_ORDER_FAILURE)
     if (!getTimeStampOrderFailures(true).empty()) {
@@ -3123,7 +3128,12 @@ const char* VerifiedSignerInfo::getSignatureFormatName (void) const
     if (!m_Xades) return signatureFormatToStr(m_SignatureFormat);
     //  Neither a reference to the signing certificate nor the certificate itself is signed: as CMS, not CAdES
     if ((m_StatusEssCert == DataVerifyStatus::NOT_PRESENT) && !m_Xades->isKeyInfoSigned()) return "XMLDSig";
-    const bool is_baseline = m_Xades->isBaseline();
+    //  EN 319 132-1, 6.3, table 2, requirement a): the signing certificate is in ds:KeyInfo
+    const auto& certs = m_Xades->certValues;
+    const bool is_in_keyinfo = m_CerSigner && std::any_of(certs.begin(), certs.end(), [this](const unique_ptr<Xades::CertValue>& it) {
+        return !it->property && (ba_cmp(it->encoded.get(), m_CerSigner->getEncoded()) == 0);
+    });
+    const bool is_baseline = m_Xades->isBaseline() && is_in_keyinfo;
     switch (m_SignatureFormat) {
     case SignatureFormat::CADES_BES:    return is_baseline ? "XAdES-B-B" : "XAdES-BES";
     case SignatureFormat::CADES_T:      return is_baseline ? "XAdES-B-T" : "XAdES-T";
@@ -3651,7 +3661,9 @@ int VerifySignedDoc::getContent (
             bool is_same = false, is_other = false;
             for (const auto& it : algorithms) {
                 SmartBA sba_hash;
-                if (::hash(hash_from_oid(it.c_str()), sdataParser.getEncapContentInfo().baEncapContent, &sba_hash) != RET_OK) continue;
+                //  id-shake256-len (RFC 8419, 2.3) is SHAKE256 of 512 bits; its parameter is checked with the SignerInfo
+                const HashAlg hash_alg = oid_is_equal(OID_SHA3_SHAKE256_LEN, it.c_str()) ? HASH_ALG_SHAKE256 : hash_from_oid(it.c_str());
+                if (::hash(hash_alg, sdataParser.getEncapContentInfo().baEncapContent, &sba_hash) != RET_OK) continue;
                 is_same = is_same || (ba_cmp(sba_hash.get(), sba_givendigest.get()) == 0);
                 is_other = is_other || (sba_hash.size() == sba_givendigest.size());
             }

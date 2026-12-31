@@ -303,6 +303,7 @@ Gost34311Ctx *gost34311_copy_with_alloc(const Gost34311Ctx *ctx)
     Gost34311Ctx *out = NULL;
     int ret = RET_OK;
 
+    CHECK_PARAM(ctx != NULL);
     CALLOC_CHECKED(out, sizeof(Gost34311Ctx));
     memcpy(out, ctx, sizeof(Gost34311Ctx));
     CHECK_NOT_NULL(out->gost = gost28147_copy_with_alloc(ctx->gost));

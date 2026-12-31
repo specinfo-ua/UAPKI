@@ -427,7 +427,10 @@ export interface ValidateByOcspInfo {
   responseStatus?: string;
   /** Responder: the SHA-1 hash of its key or its name */
   responderId?: string | Record<string, string>;
-  /** Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED" */
+  /**
+   * Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED"; "INDETERMINATE" - not verified:
+   * the certificate of the responder is not found
+   */
   statusSignature?: VerifyStatus | (string & {});
   /** OCSP response creation time */
   producedAt?: Date;
@@ -441,6 +444,19 @@ export interface ValidateByOcspInfo {
   certId?: string;
   /** The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only) */
   signedBySubject?: boolean;
+  /** Certificates of the response (CERT_STATUS_BY_OCSP only) */
+  certificates?: Uint8Array[];
+  /**
+   * The right of the responder to answer for the issuer (RFC 6960, 4.2.2.2): "AUTHORIZED", "NOT_AUTHORIZED";
+   * "NOT_CHECKED" - the issuer or the certificate of the responder is not known (CERT_STATUS_BY_OCSP only)
+   */
+  responderAuthorization?: string;
+  /** The right of the responder is given by a trusted list (CERT_STATUS_BY_OCSP only) */
+  responderByTrustList?: boolean;
+  /**
+   * The nonce of the response is the one of the request; absent - the request has no nonce (CERT_STATUS_BY_OCSP only)
+   */
+  nonceMatches?: boolean;
 }
 
 /** Result of the validation of a certificate */
@@ -1844,6 +1860,8 @@ export interface SignerInformation {
   signerCertificate: string;
   /** Name of the signer */
   signer?: string;
+  /** true: the subject name of the certificate has the pseudonym attribute */
+  pseudonym?: boolean;
 }
 
 /**

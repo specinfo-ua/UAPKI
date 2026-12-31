@@ -37,6 +37,7 @@
 #include "store-json.h"
 #include "time-util.h"
 #include "uapki-ns.h"
+#include "uapki-ns-verify.h"
 #include "uapki-debug.h"
 
 
@@ -107,7 +108,7 @@ static int step1_encodesa (
     sba_messagedigest.set(json_object_get_base64(joStep1Params, "messageDigest"));
     if (!shared_data.aidDigest.isPresent() || s_contenttype.empty() || sba_messagedigest.empty()) return RET_UAPKI_INVALID_PARAMETER;
 
-    shared_data.hashDigest = hash_from_oid(shared_data.aidDigest.algorithm.c_str());
+    shared_data.hashDigest = UapkiNS::Verify::digestAlgoOfRequest(shared_data.aidDigest);
     shared_data.hashSignature = shared_data.hashDigest;
     if (shared_data.hashDigest == HashAlg::HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
@@ -115,6 +116,7 @@ static int step1_encodesa (
     if (hash_get_size(shared_data.hashDigest) != sba_messagedigest.size()) {
         SET_ERROR(RET_UAPKI_INVALID_HASH_SIZE);
     }
+    DO(shared_data.setupAuxDigest());
     if (!oid_is_valid(s_contenttype.c_str())) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
@@ -132,10 +134,21 @@ static int step1_encodesa (
         SmartBA sba_certid;
         if (!sba_certid.set(json_object_get_base64(joStep1Params, "certId"))) return RET_UAPKI_INVALID_PARAMETER;
         DO(cert_validator.getCerStore()->getCertByCertId(sba_certid.get(), &shared_data.cerSigner));
+        //  An ML-DSA or SLH-DSA key: its identifier is the one of the signature algorithm (RFC 9882, 2; RFC 9909, 3) -
+        //  it is known here for the attribute CMSAlgorithmProtection
+        const SignAlg key_alg = signature_from_oid(shared_data.cerSigner->getKeyAlgo().c_str());
+        if ((key_alg == SIGN_ML_DSA) || (key_alg == SIGN_SLH_DSA)) {
+            shared_data.aidSignature.algorithm = shared_data.cerSigner->getKeyAlgo();
+        }
+        //  The identifier of an EdDSA or SLH-DSA key is the one of its signature algorithm too (RFC 8410, 3; RFC 9909, 3)
+        DO(Doc::Sign::SharedData::checkDigestOfSignature(shared_data.cerSigner->getKeyAlgo(), shared_data.hashDigest));
     }
     if (ParsonHelper::jsonObjectGetBoolean(joStep1Params, "includeSigningCert", false)) {
         //  is CAdES-signature
-        if (!CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner)) {
+        if (
+            !CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner) ||
+            !CertValidator::checkSignerKeyPurpose(shared_data.cerSigner, s_contenttype)
+        ) {
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
         }
         DO(shared_data.encodeSigningCertificate());
@@ -192,6 +205,7 @@ static int step2_encodesd (
     LibraryConfig& config = *cert_validator.getLibConfig();
     Doc::Sign::SigningDoc sdoc;
     SmartBA sba_content, sba_encodedsa, sba_signvalue;
+    Cert::CerItem* cer_purpose = nullptr;
 
     shared_data.signatureFormat = signatureFormatFromString(
         ParsonHelper::jsonObjectGetString(joStep2Params, "signatureFormat")
@@ -245,10 +259,13 @@ static int step2_encodesd (
     if (oid_is_equal(OID_RSA_PSS, shared_data.aidSignature.algorithm.c_str()) && (ba_get_len(shared_data.aidSignature.baParameters) == 0)) {
         SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
     }
-    shared_data.hashDigest = hash_from_oid(shared_data.aidDigest.algorithm.c_str());
+    shared_data.hashDigest = UapkiNS::Verify::digestAlgoOfRequest(shared_data.aidDigest);
     if (shared_data.hashDigest == HashAlg::HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }
+    //  As SIGN
+    DO(Doc::Sign::SharedData::checkDigestOfSignature(shared_data.aidSignature.algorithm, shared_data.hashDigest));
+    DO(shared_data.setupAuxDigest());
 
     if (ParsonHelper::jsonObjectHasValue(joStep2Params, "contentBytes", JSONString)) {
         if (!sba_content.set(json_object_get_base64(joStep2Params, "contentBytes"))) return RET_UAPKI_INVALID_PARAMETER;
@@ -309,6 +326,15 @@ static int step2_encodesd (
     }
     DO(sdoc.setupSignerIdentifier());
     DO(sdoc.importSignedAttributes(sba_encodedsa.get()));
+    //  As SIGN: the key of a TSA signs only TSTInfo, the key of an OCSP responder signs no documents. CMS without the
+    //  certificate: the purpose of the key is known when the library knows the certificate of the key
+    cer_purpose = shared_data.cerSigner;
+    if (!cer_purpose && !shared_data.keyId.empty()) {
+        (void)cert_validator.getCerStore()->getCertByKeyId(shared_data.keyId.get(), &cer_purpose);
+    }
+    if (cer_purpose && !CertValidator::checkSignerKeyPurpose(cer_purpose, sdoc.contentType)) {
+        SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
+    }
     DO(sdoc.setSignature(sba_signvalue.pop()));
 
     //  Add unsigned attrs before call buildSignedData
@@ -327,7 +353,7 @@ static int step2_encodesd (
         //  archive-time-stamp-v3 with ats-hash-index-v3 in its token (EN 319 122-1, 5.5.2, 5.5.3)
         ByteArray* ba_archived = nullptr;
         ret = Doc::Augment::addArchiveTimeStamp(&config, cert_validator.getCerStore(), cert_validator.getCrlStore(),
-            sdoc.getEncoded(), 0, Pkcs7::AtsV3::IndexType::EN_319_122, &ba_archived);
+            sdoc.getEncoded(), sdoc.contentHasher, false, 0, Pkcs7::AtsV3::IndexType::EN_319_122, &ba_archived);
         (void)sdoc.augmented.set(ba_archived);
         DO(ret);
     }
@@ -357,13 +383,21 @@ static int step2_encodesd (
             shared_data.detachedData,
             augment_params,
             &ba_augmented,
-            nullptr
+            nullptr,
+            &sdoc.warnings
         );
         (void)sdoc.augmented.set(ba_augmented);
         DO(ret);
     }
 
     DO(json_object_set_base64(joResult, "bytes", sdoc.getEncoded()));
+    //  As SIGN
+    if (!sdoc.warnings.empty()) {
+        DO_JSON(json_object_set_value(joResult, "warnings", json_value_init_array()));
+        for (const auto& it : sdoc.warnings) {
+            DO_JSON(json_array_append_string(json_object_get_array(joResult, "warnings"), it.c_str()));
+        }
+    }
 
 cleanup:
 

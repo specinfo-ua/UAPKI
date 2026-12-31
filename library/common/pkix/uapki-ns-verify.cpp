@@ -333,7 +333,7 @@ cleanup:
     return ret;
 }
 
-static int dstu4145_params_get_ecparamsid (const ByteArray* baAlgoParam, EcParamsId* ecParamsId)
+static int dstu4145_params_get_ecparamsid (const OBJECT_IDENTIFIER_t* algorithm, const ByteArray* baAlgoParam, EcParamsId* ecParamsId)
 {
     int ret = RET_OK;
     DSTU4145Params_t* dstu_params = nullptr;
@@ -351,7 +351,7 @@ static int dstu4145_params_get_ecparamsid (const ByteArray* baAlgoParam, EcParam
         SET_ERROR(RET_INVALID_EC_PARAMS);
     }
 
-    DO(dstu4145_params_get_std_oid(ellipticCurve, &s_oidcurve));
+    DO(dstu4145_params_get_std_oid(algorithm, ellipticCurve, &s_oidcurve));
     if (s_oidcurve) {
         *ecParamsId = ecid_from_oid(s_oidcurve);
     }
@@ -374,7 +374,7 @@ static int parse_dstu_spki (const SubjectPublicKeyInfo_t* spki, EcParamsId* ecPa
     if (!sba_params.set(ba_alloc_from_uint8(spki->algorithm.parameters->buf, spki->algorithm.parameters->size))) {
         SET_ERROR(RET_UAPKI_GENERAL_ERROR);
     }
-    DO(dstu4145_params_get_ecparamsid(sba_params.get(), ecParamsId));
+    DO(dstu4145_params_get_ecparamsid(&spki->algorithm.algorithm, sba_params.get(), ecParamsId));
     DO(Util::bitStringEncapOctetFromAsn1(&spki->subjectPublicKey, baPubkey));
 
 cleanup:
@@ -813,6 +813,46 @@ HashAlg Verify::digestHashAlgo (
     const bool is_512 = (ba_get_len(baParameters) == sizeof(LEN_512)) &&
         std::equal(LEN_512, LEN_512 + sizeof(LEN_512), ba_get_buf_const(baParameters));
     return is_512 ? HASH_ALG_SHAKE256 : HASH_ALG_UNDEFINED;
+}
+
+HashAlg Verify::digestAlgoOfRequest (
+        const char* digestAlgo
+)
+{
+    return oid_is_equal(OID_SHA3_SHAKE256_LEN, digestAlgo) ? HASH_ALG_SHAKE256 : hash_from_oid(digestAlgo);
+}
+
+HashAlg Verify::digestAlgoOfRequest (
+        AlgorithmIdentifier& aidDigest
+)
+{
+    if (!oid_is_equal(OID_SHA3_SHAKE256_LEN, aidDigest.algorithm.c_str())) return hash_from_oid(aidDigest.algorithm.c_str());
+
+    if (aidDigest.baParameters && (digestHashAlgo(aidDigest.algorithm.c_str(), aidDigest.baParameters) == HASH_ALG_UNDEFINED)) {
+        return HASH_ALG_UNDEFINED;
+    }
+    ba_free(aidDigest.baParameters);
+    aidDigest.baParameters = nullptr;
+    aidDigest.algorithm = std::string(OID_SHA3_SHAKE256);
+    return HASH_ALG_SHAKE256;
+}
+
+int Verify::auxDigestAlgo (
+        const AlgorithmIdentifier& aidDigest,
+        HashAlg& hashAlgo,
+        AlgorithmIdentifier& aidHash
+)
+{
+    const HashAlg digest_algo = digestHashAlgo(aidDigest.algorithm.c_str(), aidDigest.baParameters);
+    hashAlgo = (digest_algo == HASH_ALG_SHAKE128) ? HASH_ALG_SHA3_256
+        : ((digest_algo == HASH_ALG_SHAKE256) ? HASH_ALG_SHA3_512 : digest_algo);
+    if (hashAlgo == HASH_ALG_UNDEFINED) return RET_UAPKI_UNSUPPORTED_ALG;
+
+    if (hashAlgo != digest_algo) {
+        aidHash.algorithm = std::string(hash_to_oid(hashAlgo));
+        return RET_OK;
+    }
+    return aidHash.copy(aidDigest) ? RET_OK : RET_UAPKI_GENERAL_ERROR;
 }
 
 //  EdDSA and SLH-DSA have no message representative: they hash the message with values of the signature, so no

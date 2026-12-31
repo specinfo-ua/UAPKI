@@ -457,7 +457,7 @@ int CrlStore::loadDir (void)
         }
 
         const string s_fullpath = m_Path + s_name;
-        if (!is_dir(s_fullpath.c_str())) {
+        if (is_file(s_fullpath.c_str())) {
             SmartBA sba_encoded;
             int ret = ba_alloc_from_file(s_fullpath.c_str(), &sba_encoded);
             if (ret != RET_OK) continue;

@@ -57,8 +57,9 @@ public partial class Uapki
     /// </summary>
     public class CmsStep1Params
     {
-        /// <summary>Алгоритм гешування: ним обчислено MessageDigest і ним гешуються підписані атрибути</summary>
-        public HashAlgo DigestAlgo { get; init; }
+        /// <summary>Алгоритм гешування: ним обчислено MessageDigest і ним гешуються підписані атрибути. Обов'язковий:
+        /// значення за замовчуванням немає</summary>
+        public HashAlgo? DigestAlgo { get; init; }
         /// <summary>Параметри алгоритму гешування (DER)</summary>
         public byte[]? DigestAlgoParams { get; init; }
         /// <summary>Геш повідомлення (контенту)</summary>
@@ -87,12 +88,14 @@ public partial class Uapki
         /// <summary>Підписані атрибути з першого проходу</summary>
         public byte[] SignedAttributes { get; init; } = Array.Empty<byte>();
         public SignatureFormat SignatureFormat { get; init; } = SignatureFormat.CAdES_BES;
-        public SignAlgo SignAlgo { get; init; }
+        /// <summary>Алгоритм підпису, яким обчислено Signature. Обов'язковий: значення за замовчуванням немає</summary>
+        public SignAlgo? SignAlgo { get; init; }
         /// <summary>Параметри алгоритму підпису (DER)</summary>
         public byte[]? SignAlgoParams { get; init; }
         /// <summary>Значення підпису підписаних атрибутів у кодуванні алгоритму (ECDSA - DER)</summary>
         public byte[] Signature { get; init; } = Array.Empty<byte>();
-        public HashAlgo DigestAlgo { get; init; }
+        /// <summary>Алгоритм гешування першого проходу. Обов'язковий: значення за замовчуванням немає</summary>
+        public HashAlgo? DigestAlgo { get; init; }
         /// <summary>Параметри алгоритму гешування (DER)</summary>
         public byte[]? DigestAlgoParams { get; init; }
         /// <summary>Сертифікат підписувача в кеші сертифікатів; для CAdES обов'язковий</summary>
@@ -147,7 +150,7 @@ public partial class Uapki
         return CallTwoPass(Request("BUILD_CMS_2PASS", p =>
         {
             p.WriteStartObject("step1");
-            p.WriteString("digestAlgo", parameters.DigestAlgo.Oid());
+            WriteOptional(p, "digestAlgo", parameters.DigestAlgo?.Oid());
             WriteOptional(p, "digestAlgoParams", parameters.DigestAlgoParams);
             WriteOptional(p, "contentType", parameters.ContentType);
             p.WriteBase64String("messageDigest", parameters.MessageDigest);
@@ -162,9 +165,9 @@ public partial class Uapki
     }
 
     /// <summary>
-    /// Другий прохід двопрохідного підпису PKCS#7 (BUILD_CMS_2PASS, step2): готовий підпис
+    /// Другий прохід двопрохідного підпису PKCS#7 (BUILD_CMS_2PASS, step2): готовий підпис і зауваження до нього
     /// </summary>
-    public byte[] BuildCmsStep2(CmsStep2Params parameters)
+    public SignedDocument BuildCmsStep2(CmsStep2Params parameters)
     {
         CheckInit();
 
@@ -173,10 +176,10 @@ public partial class Uapki
             p.WriteStartObject("step2");
             p.WriteBase64String("bytes", parameters.SignedAttributes);
             p.WriteString("signatureFormat", SignatureFormatString(parameters.SignatureFormat));
-            p.WriteString("signAlgo", parameters.SignAlgo.Oid());
+            WriteOptional(p, "signAlgo", parameters.SignAlgo?.Oid());
             WriteOptional(p, "signAlgoParams", parameters.SignAlgoParams);
             p.WriteBase64String("signBytes", parameters.Signature);
-            p.WriteString("digestAlgo", parameters.DigestAlgo.Oid());
+            WriteOptional(p, "digestAlgo", parameters.DigestAlgo?.Oid());
             WriteOptional(p, "digestAlgoParams", parameters.DigestAlgoParams);
             WriteOptional(p, "certId", parameters.CertId);
             WriteOptional(p, "keyId", parameters.KeyId);
@@ -185,7 +188,7 @@ public partial class Uapki
             p.WriteBoolean("includeCert", parameters.IncludeCert);
             WriteSignOptions(p, parameters.IgnoreCertStatus, parameters.CheckTrustedRoot, parameters.RevocationFreshness);
             p.WriteEndObject();
-        }), "step2", jsonCtx.TwoPassTbs).Bytes;
+        }), "step2", jsonCtx.SignedDocument);
     }
 
     /// <summary>

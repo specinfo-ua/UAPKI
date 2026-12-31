@@ -34,6 +34,7 @@
 #include "sha1.h"
 #include "sha2.h"
 #include "sha3.h"
+#include "sha3-internal.h"
 #include "sm3.h"
 #include "gost34311.h"
 #include "dstu7564.h"
@@ -65,6 +66,8 @@ static int shake_final(Sha3Ctx* ctx, size_t len, ByteArray** out)
     CHECK_PARAM(out != NULL);
     CHECK_NOT_NULL(digest = ba_alloc_by_len(len));
     DO(sha3_shake_final(ctx, digest));
+    /* Як і решта гешів, після результату контекст готовий до нового повідомлення */
+    DO(sha3_init(ctx, ctx->variant));
     *out = digest;
     digest = NULL;
 

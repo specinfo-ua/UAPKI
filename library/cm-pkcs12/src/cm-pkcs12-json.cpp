@@ -29,6 +29,7 @@
 #include "cm-errors.h"
 #include "cm-pkcs12.h"
 #include "oids.h"
+#include "oid-utils.h"
 #include "parson.h"
 #include "parson-helper.h"
 
@@ -420,10 +421,16 @@ CM_ERROR CmPkcs12::signAlgoByMechanismId (
     }
 
     CM_ERROR cm_err = RET_OK;
+    //  ECDSA: the algorithm with the hash of the size of the curve goes first (RFC 5753, 8)
+    const char* first = (sign_algos == SIGN_ALGOS_ECDSA) ? ecdsa_signalgo_by_curve(parameterId) : nullptr;
     if (mldsa_name(oid)) {
         DO_JSON(json_array_append_string(jaSignAlgos, oid));
     }
+    if (first) {
+        DO_JSON(json_array_append_string(jaSignAlgos, first));
+    }
     for (size_t i = 0; i < cnt; i++) {
+        if (first && oid_is_equal(first, sign_algos[i])) continue;
         DO_JSON(json_array_append_string(jaSignAlgos, sign_algos[i]));
     }
 

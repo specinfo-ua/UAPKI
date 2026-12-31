@@ -39,6 +39,7 @@
 #include "tsp-helper.h"
 #include "uapki-errors.h"
 #include "uapki-ns-util.h"
+#include "uapki-ns-verify.h"
 #include <algorithm>
 
 
@@ -471,6 +472,8 @@ int addArchiveTimeStamp (
         Cert::CerStore* cerStore,
         Crl::CrlStore* crlStore,
         const ByteArray* baSignature,
+        const ContentHasher& contentHasher,
+        const bool isDigest,
         const size_t idxSigner,
         const Pkcs7::AtsV3::IndexType indexType,
         ByteArray** baResult
@@ -479,7 +482,7 @@ int addArchiveTimeStamp (
     int ret = RET_OK;
     Pkcs7::SignedDataParser sdata_parser;
     Pkcs7::SignedDataParser::SignerInfo signer_info;
-    SmartBA sba_hashindex, sba_hash, sba_token, sba_tokenindex, sba_next;
+    SmartBA sba_hashindex, sba_hashcontent, sba_hash, sba_token, sba_tokenindex, sba_next;
     vector<uint8_t> encoded_index, encoded_attr;
     ByteArray* ba_token = nullptr;
 
@@ -491,31 +494,44 @@ int addArchiveTimeStamp (
     }
     DO(sdata_parser.parseSignerInfo(idxSigner, signer_info));
     {
-        //  The hash algorithm of the index and of the message imprint: the digest algorithm of the signature
+        //  The hash algorithm of the index and of the message imprint: the digest algorithm of the signature, SHA-3
+        //  instead of SHAKE
         const AlgorithmIdentifier& aid_digest = signer_info.getDigestAlgorithm();
-        const HashAlg hash_alg = hash_from_oid(aid_digest.algorithm.c_str());
-        if (hash_alg == HASH_ALG_UNDEFINED) {
-            SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-        }
+        const ByteArray* ba_content = sdata_parser.getEncapContentInfo().baEncapContent;
+        AlgorithmIdentifier aid_hash;
+        HashAlg hash_alg = HASH_ALG_UNDEFINED;
+        DO(UapkiNS::Verify::auxDigestAlgo(aid_digest, hash_alg, aid_hash));
         DO(Pkcs7::AtsV3::buildHashIndex(
             indexType,
-            aid_digest.algorithm,
+            aid_hash.algorithm,
             sdata_parser.getCerts(),
             sdata_parser.getCrls(),
             signer_info.getAsn1Data(),
             &sba_hashindex
         ));
-        //  The hash of the signed data by the digest algorithm of the signature: its message-digest
+        //  The hash of the signed data by the hash algorithm of the time-stamp (EN 319 122-1, 5.5.3, step 2): the
+        //  message-digest, and for SHAKE the content is hashed
+        if (aid_hash.algorithm != aid_digest.algorithm) {
+            if (ba_content) {
+                DO(::hash(hash_alg, ba_content, &sba_hashcontent));
+            }
+            else if (!isDigest && contentHasher.isPresent()) {
+                DO(contentHasher.digestWithAffixes(hash_alg, vector<uint8_t>(), vector<uint8_t>(), &sba_hashcontent));
+            }
+            else {
+                SET_ERROR(RET_UAPKI_CONTENT_NOT_PRESENT);
+            }
+        }
         DO(Pkcs7::AtsV3::calcMessageImprint(
             hash_alg,
             signer_info.getContentType(),
-            signer_info.getMessageDigest(),
+            sba_hashcontent.empty() ? signer_info.getMessageDigest() : sba_hashcontent.get(),
             signer_info.getAsn1Data(),
             sba_hashindex.get(),
             &sba_hash
         ));
         DO(request_timestamp_of_good_tsa(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
-            aid_digest, sba_hash.get(), sba_token));
+            aid_hash, sba_hash.get(), sba_token));
     }
 
     DO(encode_attribute(Pkcs7::AtsV3::indexAttrType(indexType), sba_hashindex.get(), encoded_index));
@@ -637,16 +653,15 @@ int augmentCms (
             if (has_signature_timestamp(verify_sdoc, sba_current.get(), contentHasher, isDigest, idx)) continue;
         }
 
-        const AlgorithmIdentifier& aid_digest = signer_info.getDigestAlgorithm();
-        const HashAlg hash_alg = hash_from_oid(aid_digest.algorithm.c_str());
+        //  The hash algorithm of the message imprint: the digest algorithm of the signature, SHA-3 instead of SHAKE
+        AlgorithmIdentifier aid_hash;
+        HashAlg hash_alg = HASH_ALG_UNDEFINED;
         SmartBA sba_hash, sba_token, sba_next;
         vector<uint8_t> encoded_attr;
-        if (hash_alg == HASH_ALG_UNDEFINED) {
-            SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
-        }
+        DO(UapkiNS::Verify::auxDigestAlgo(signer_info.getDigestAlgorithm(), hash_alg, aid_hash));
         DO(::hash(hash_alg, signer_info.getSignature(), &sba_hash));
         DO(request_timestamp_of_good_tsa(libConfig, cerStore, crlStore, tsp_uris(libConfig, cerStore, sdata_parser, signer_info),
-            aid_digest, sba_hash.get(), sba_token, &ms_timestamp));
+            aid_hash, sba_hash.get(), sba_token, &ms_timestamp));
         DO(encode_attribute(OID_PKCS9_TIMESTAMP_TOKEN, sba_token.get(), encoded_attr));
         DO(rebuild_signed_data(sba_current.get(), VectorBA(), VectorBA(), idx, encoded_attr, sba_next));
         (void)sba_current.reset(sba_next.pop());
@@ -860,7 +875,7 @@ int augmentCms (
             size_t idx = 0;
             ByteArray* ba_next = nullptr;
             DO(find_signer(sba_current.get(), it, idx));
-            ret = addArchiveTimeStamp(libConfig, cerStore, crlStore, sba_current.get(), idx,
+            ret = addArchiveTimeStamp(libConfig, cerStore, crlStore, sba_current.get(), contentHasher, isDigest, idx,
                 Pkcs7::AtsV3::IndexType::EN_319_122, &ba_next);
             (void)sba_current.reset(ba_next);
             DO(ret);

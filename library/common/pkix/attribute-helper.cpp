@@ -232,6 +232,30 @@ int decodeAlgorithmProtection (
     return (len == 0) ? RET_OK : RET_UAPKI_INVALID_STRUCT;
 }
 
+int encodeAlgorithmProtection (
+        const UapkiNS::AlgorithmIdentifier& digestAlgorithm,
+        const UapkiNS::AlgorithmIdentifier& signatureAlgorithm,
+        ByteArray** baEncoded
+)
+{
+    int ret = RET_OK;
+    SmartBA sba_digest, sba_signature;
+    vector<uint8_t> body, encoded;
+
+    DO(Util::encodeAlgorithmIdentifier(digestAlgorithm.algorithm, digestAlgorithm.baParameters, &sba_digest));
+    DO(Util::encodeAlgorithmIdentifier(signatureAlgorithm.algorithm, signatureAlgorithm.baParameters, &sba_signature));
+    //  signatureAlgorithm [1] IMPLICIT
+    DO(ba_set_byte(sba_signature.get(), 0, 0xA1));
+
+    body.assign(sba_digest.buf(), sba_digest.buf() + sba_digest.size());
+    body.insert(body.end(), sba_signature.buf(), sba_signature.buf() + sba_signature.size());
+    encoded = Der::wrap(0x30, body);
+    CHECK_NOT_NULL(*baEncoded = ba_alloc_from_uint8(encoded.data(), encoded.size()));
+
+cleanup:
+    return ret;
+}
+
 int decodeIssuerSerial (
         const ByteArray* baEncoded,
         AttrCertId::IssuerSerial& issuerSerial

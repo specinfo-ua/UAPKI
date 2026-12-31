@@ -430,7 +430,7 @@ try
             ("SIGN", (freshness, ignoreCertStatus) => fresh.Sign(new[] { new Uapki.SignSource() { Bytes = data } },
                 new Uapki.SignParams() { SignAlgo = algo, RevocationFreshness = freshness, IgnoreCertStatus = ignoreCertStatus }).Signatures.Count == 1),
             ("BUILD_CMS_2PASS", (freshness, ignoreCertStatus) => fresh.BuildCmsStep2(new Uapki.CmsStep2Params() { SignedAttributes = step1.Bytes, SignAlgo = algo,
-                Signature = value, DigestAlgo = hash, CertId = certId, RevocationFreshness = freshness, IgnoreCertStatus = ignoreCertStatus }).Length > 0),
+                Signature = value, DigestAlgo = hash, CertId = certId, RevocationFreshness = freshness, IgnoreCertStatus = ignoreCertStatus }).Bytes.Length > 0),
             ("SIGN, XAdES", (freshness, ignoreCertStatus) => fresh.SignXades(System.Text.Encoding.UTF8.GetBytes("<doc/>"),
                 new Uapki.XadesSignParams() { SignAlgo = Uapki.SignAlgo.Dstu4145_Gost34311, RevocationFreshness = freshness, IgnoreCertStatus = ignoreCertStatus }).Bytes.Length > 0),
             ("BUILD_XADES_2PASS", (freshness, ignoreCertStatus) => fresh.BuildXadesStep2(xadesStep1, xadesValue, document,

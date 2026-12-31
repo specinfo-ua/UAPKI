@@ -6,7 +6,6 @@ aux_source_directory(${PATH_COMMON}/net NET_SOURCES)
 add_library(net-objects OBJECT
     ${NET_SOURCES}
     ${PATH_COMMON}/pkix/ba-utils.c
-    ${PATH_COMMON}/pkix/hkdf.c
     ${PATH_COMMON}/pkix/http-helper.cpp
 )
 target_include_directories(net-objects PUBLIC ${PATH_COMMON}/net ${PATH_COMMON}/pkix ${PATH_COMMON}/../uapki/include PRIVATE ${PATH_COMMON}/cm-api ${PATH_COMMON}/macros)

@@ -384,7 +384,7 @@ final class UapkiTest
             $step1->bytes, SignatureFormat::CADES_BES, $algo, $this->raw($session, $algo, $step1->digestBytes, true), HashAlgo::KUPYNA256,
             certId: $certId, contentBytes: self::TEXT, includeCert: true, options: $this->unchecked,
         );
-        $info = $this->info($session, new SignedData(bytes: $signed));
+        $info = $this->info($session, new SignedData(bytes: $signed->bytes));
         self::equal(['1.2.840.113549.1.7.1', $time, $time, SignatureStatus::TOTAL_VALID], [$step1->contentType, $step1->signingTime, $info->signingTime, $info->status]);
     }
 
@@ -400,7 +400,7 @@ final class UapkiTest
         $sign = fn (?SignOptions $options): string => $this->sign($session, $algo, $options);
         $step2 = fn (?SignOptions $options): string => $session->buildCmsStep2(
             $step1->bytes, SignatureFormat::CADES_BES, $algo, $value, HashAlgo::KUPYNA256, certId: $certId, options: $options,
-        );
+        )->bytes;
         foreach ([$sign, $step2] as $signed) {
             self::true($signed(null) !== '');
             self::fails(0x1005, 'INVALID_PARAMETER', fn () => $signed(new SignOptions(revocationFreshness: 86401)));

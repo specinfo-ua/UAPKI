@@ -138,13 +138,14 @@ int ba_alloc_from_file(const char * utf8path, ByteArray **out)
         SET_ERROR(RET_UAPKI_FILE_OPEN_ERROR);
     }
 
-    fseek(p_file, 0, SEEK_END);
-    file_size = ftell(p_file);
-    rewind(p_file);
-
-    if (file_size == (file_size) - 1L) {
-        SET_ERROR(RET_UAPKI_FILE_GET_SIZE_ERROR);
+    {
+        const long position = (fseek(p_file, 0, SEEK_END) == 0) ? ftell(p_file) : -1L;
+        if (position < 0) {
+            SET_ERROR(RET_UAPKI_FILE_GET_SIZE_ERROR);
+        }
+        file_size = (size_t)position;
     }
+    rewind(p_file);
 
     CHECK_NOT_NULL(ba = ba_alloc_by_len(file_size));
 

@@ -134,6 +134,11 @@ namespace Util {
         const ASN__PRIMITIVE_TYPE_t& primType1,
         const ASN__PRIMITIVE_TYPE_t& primType2
     );
+    //  The same algorithm and the same parameters, or none in both
+    bool equalAlgorithmIdentifier (
+        const AlgorithmIdentifier_t& algorithm1,
+        const AlgorithmIdentifier_t& algorithm2
+    );
 
     int genTimeFromAsn1 (
         const GeneralizedTime_t* genTime,

@@ -348,6 +348,7 @@ int ec_get_params(const EcCtx* ctx, EcFieldType* field_type, ByteArray** p, int*
     size_t params_len;
 
     CHECK_PARAM(ctx != NULL);
+    CHECK_PARAM(field_type != NULL);
     *field_type = ctx->params->ec_field;
 
     if (EC_FIELD_PRIME == *field_type) {
@@ -550,11 +551,12 @@ int ec_point_decompress(const EcCtx* ctx, const ByteArray* q, int compressed_y, 
 
     if (ctx->params->ec_field == EC_FIELD_PRIME) {
         GfpCtx* gfp = ctx->params->ecp->gfp;
-        DO(wa_change_len(x, ctx->params->ecp->len));
 
-        if (int_cmp(x, gfp->p) >= 0 || int_is_zero(x)) {
+        /* Порівнюється число повної довжини: скорочення до довжини поля відкинуло б старші октети */
+        if (int_cmp(x, gfp->p) >= 0) {
             SET_ERROR(RET_INVALID_PARAM);
         }
+        DO(wa_change_len(x, ctx->params->ecp->len));
 
         CHECK_NOT_NULL(y = wa_alloc(ctx->params->ecp->len));
         gfp_mod_sqr(gfp, x, y);

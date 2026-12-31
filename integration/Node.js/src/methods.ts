@@ -480,8 +480,8 @@ export abstract class SessionMethods extends MemoryMethods {
     unsignedAttributes?: t.AttributeInfo[];
     /** Options */
     options?: t.SignOptions;
-  }): Promise<Uint8Array> {
-    return this.request("BUILD_CMS_2PASS.step2", parameters, "bytes: bytes") as Promise<Uint8Array>;
+  }): Promise<t.SignedDocument> {
+    return this.request("BUILD_CMS_2PASS.step2", parameters, "SignedDocument") as Promise<t.SignedDocument>;
   }
 
   /** XAdES signature by a key outside the library, first pass: what the key signs (BUILD_XADES_2PASS) */

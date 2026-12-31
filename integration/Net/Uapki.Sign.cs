@@ -51,7 +51,8 @@ public partial class Uapki
     /// </summary>
     public class SignParams
     {
-        public SignAlgo SignAlgo { get; init; }
+        /// <summary>The signature algorithm; null - the library takes it by the key</summary>
+        public SignAlgo? SignAlgo { get; init; }
         public SignatureFormat SignatureFormat { get; init; } = SignatureFormat.CAdES_BES;
         /// <summary>The hash of the data; null - the hash of the signature algorithm</summary>
         public HashAlgo? DigestAlgo { get; init; }
@@ -76,11 +77,11 @@ public partial class Uapki
     }
 
     /// <summary>
-    /// One of the signatures made by a call of Sign
+    /// A signature made by Sign or BuildCmsStep2
     /// </summary>
     public class SignedDocument
     {
-        /// <summary>The number of the data in the request, the first is 0</summary>
+        /// <summary>Sign: the number of the data in the request, the first is 0</summary>
         public string Id { get; init; } = string.Empty;
         public byte[] Bytes { get; init; } = Array.Empty<byte>();
         public string? ContentType { get; init; }
@@ -146,7 +147,7 @@ public partial class Uapki
         {
             p.WriteStartObject("signParams");
             p.WriteString("signatureFormat", SignatureFormatString(parameters.SignatureFormat));
-            p.WriteString("signAlgo", parameters.SignAlgo.Oid());
+            WriteOptional(p, "signAlgo", parameters.SignAlgo?.Oid());
             WriteOptional(p, "digestAlgo", parameters.DigestAlgo?.Oid());
             p.WriteBoolean("detachedData", parameters.DetachedData);
             p.WriteBoolean("includeCert", parameters.IncludeCert);
@@ -195,8 +196,9 @@ public partial class Uapki
         p.WriteEndObject();
     }
 
+    /// <param name="algo">the signature algorithm; null - the library takes it by the key</param>
     /// <param name="checkTrustedRoot">the chain of the signer certificate must end in a trusted root (with the certificate status check)</param>
-    public List<byte[]> Sign(List<byte[]> datas, SignAlgo algo, SignatureFormat signFormat, bool detachedData, bool includeCert = true, bool ignoreCertStatus = false, bool isDigest = false, bool checkTrustedRoot = false)
+    public List<byte[]> Sign(List<byte[]> datas, SignAlgo? algo, SignatureFormat signFormat, bool detachedData, bool includeCert = true, bool ignoreCertStatus = false, bool isDigest = false, bool checkTrustedRoot = false)
     {
         return SignForBytes(datas.Select(data => new SignSource() { Bytes = data, IsDigest = isDigest }), algo, signFormat, detachedData, includeCert, ignoreCertStatus, checkTrustedRoot);
     }
@@ -205,7 +207,7 @@ public partial class Uapki
     /// Detached signatures of files in one SIGN call; the library reads the files in blocks.
     /// Returns the signatures in the order of the files; nothing is written to disk
     /// </summary>
-    public List<byte[]> SignFilesDetached(string[] files, SignAlgo algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
+    public List<byte[]> SignFilesDetached(string[] files, SignAlgo? algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
     {
         return SignForBytes(files.Select(file => new SignSource() { File = file }), algo, signFormat, true, includeCert, ignoreCertStatus, checkTrustedRoot);
     }
@@ -214,12 +216,12 @@ public partial class Uapki
     /// Detached signatures of files or content in memory in one SIGN call.
     /// Returns the signatures in the order of the sources; nothing is written to disk
     /// </summary>
-    public List<byte[]> SignDetached(IReadOnlyList<SignSource> sources, SignAlgo algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
+    public List<byte[]> SignDetached(IReadOnlyList<SignSource> sources, SignAlgo? algo, SignatureFormat signFormat, bool includeCert = true, bool ignoreCertStatus = false, bool checkTrustedRoot = false)
     {
         return SignForBytes(sources, algo, signFormat, true, includeCert, ignoreCertStatus, checkTrustedRoot);
     }
 
-    private List<byte[]> SignForBytes(IEnumerable<SignSource> sources, SignAlgo algo, SignatureFormat signFormat, bool detachedData, bool includeCert, bool ignoreCertStatus, bool checkTrustedRoot)
+    private List<byte[]> SignForBytes(IEnumerable<SignSource> sources, SignAlgo? algo, SignatureFormat signFormat, bool detachedData, bool includeCert, bool ignoreCertStatus, bool checkTrustedRoot)
     {
         return Sign(sources.ToList(), new SignParams()
         {

@@ -450,7 +450,8 @@ class ValidateByOcspInfo:
     response_status: str | None = None
     #: Responder: the SHA-1 hash of its key or its name
     responder_id: str | dict[str, str] | None = None
-    #: Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED"
+    #: Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED"; "INDETERMINATE" - not verified:
+    #: the certificate of the responder is not found
     status_signature: VerifyStatus | str | None = None
     #: OCSP response creation time
     produced_at: datetime | None = None
@@ -464,6 +465,15 @@ class ValidateByOcspInfo:
     cert_id: str | None = None
     #: The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only)
     signed_by_subject: bool | None = None
+    #: Certificates of the response (CERT_STATUS_BY_OCSP only)
+    certificates: list[Bytes] | None = None
+    #: The right of the responder to answer for the issuer (RFC 6960, 4.2.2.2): "AUTHORIZED", "NOT_AUTHORIZED";
+    #: "NOT_CHECKED" - the issuer or the certificate of the responder is not known (CERT_STATUS_BY_OCSP only)
+    responder_authorization: str | None = None
+    #: The right of the responder is given by a trusted list (CERT_STATUS_BY_OCSP only)
+    responder_by_trust_list: bool | None = None
+    #: The nonce of the response is the one of the request; absent - the request has no nonce (CERT_STATUS_BY_OCSP only)
+    nonce_matches: bool | None = None
 
 
 @dataclass(kw_only=True, slots=True)
@@ -1988,6 +1998,8 @@ class SignerInformation:
     signer_certificate: str
     #: Name of the signer
     signer: str | None = None
+    #: true: the subject name of the certificate has the pseudonym attribute
+    pseudonym: bool | None = None
 
 
 @dataclass(kw_only=True, slots=True)
@@ -2951,6 +2963,10 @@ FIELDS: dict[type, tuple[tuple[str, str, str], ...]] = {
         ("cert_ids", "certIds", "string[]?"),
         ("cert_id", "certId", "string?"),
         ("signed_by_subject", "signedBySubject", "bool?"),
+        ("certificates", "certificates", "bytes[]?"),
+        ("responder_authorization", "responderAuthorization", "string?"),
+        ("responder_by_trust_list", "responderByTrustList", "bool?"),
+        ("nonce_matches", "nonceMatches", "bool?"),
     ),
     CertValidation: (
         ("validate_time", "validateTime", "time"),
@@ -3611,6 +3627,7 @@ FIELDS: dict[type, tuple[tuple[str, str, str], ...]] = {
     SignerInformation: (
         ("signer_certificate", "signerCertificate", "string"),
         ("signer", "signer", "string?"),
+        ("pseudonym", "pseudonym", "bool?"),
     ),
     SignatureQuality: (
         ("signature_quality_information", "signatureQualityInformation", "string[]?"),

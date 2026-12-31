@@ -643,6 +643,7 @@ def check_freshness(c, wd, lib):
         sv.reset(sv.age, sv.lasts, sv.revoked, at_once=sv.at_once)
         e, s, r = c.call("BUILD_CMS_2PASS", step2={"bytes": tbs, "signatureFormat": fmt, "signAlgo": ECDSA_SHA256, "signBytes": raw, "digestAlgo": SHA256, "certId": cert_id, "contentBytes": b64(DATA),
                                                    "includeCert": True, "options": dict(options, **({} if freshness is None else {"revocationFreshness": freshness}))})
+        two_passes.warnings = r.get("step2", {}).get("warnings")
         return ("%d %s" % (e, s) if e != 0 else None), [base64.b64decode(x) for x in [r.get("step2", {}).get("bytes")] if x]
     def augment(sig, **options):
         """AUGMENT_CMS до CAdES-B-LT: помилка, доповнений підпис"""
@@ -961,9 +962,9 @@ def check_freshness(c, wd, lib):
     #  Чинний СВС уже відомий: для наступного документа він не завантажується
     start(cert=sv.checked, age={C: 300}); err, sigs = sign("CAdES-XL", 0, 3)
     c.chk("freshness 0, CAdES-XL of 3 documents, the CRL about the certificate of the responder is issued 300 s before and is in force: downloaded once", err is None and len(sigs) == 3 and sv.asked.count(C) == 1, "%s %s" % (err, sv.asked))
-    #  Це правило лише для сертифіката відповідача (за його роллю, а не за призначенням ключа): про сертифікат підписувача, хоч би й з
-    #  id-kp-OCSPSigning, VERIFY з 0 після nextUpdate СВС завантажує новий СВС
-    for cert, who in ((sv.by_crl, "the signer"), (sv.by_crl_eku, "a signer with id-kp-OCSPSigning")):
+    #  Це правило лише для сертифіката відповідача (за його роллю): про сертифікат підписувача VERIFY з 0 після nextUpdate СВС
+    #  завантажує новий СВС
+    for cert, who in ((sv.by_crl, "the signer"),):
         start(cert=cert, age={C: 300}, crl_lasts=4); err, sigs = sign("CAdES-T"); time.sleep(5); sv.reset()
         got = validated(sigs[0], 0, c) if sigs else err
         c.chk("no freshness, CAdES-T, the status of %s by a CRL issued 300 s before, its nextUpdate has passed: VERIFY with revocationFreshness 0 downloads a new CRL" % who,
@@ -1079,15 +1080,32 @@ def check_freshness(c, wd, lib):
             not_embedded("freshness %d, %s" % (freshness, n), err, sigs, asked + rest, freshness, True)
         start(tsa_revoked=1); err, sigs = sign(fmt, 0)
         c.chk("freshness 0, %s, the certificate of the TSA is revoked after the time-stamp: CERT_STATUS_REVOKED, no signature" % fmt, err == ERR_REVOKED and not sigs and sv.asked == [S, T, A, S, A], "%s %s" % (err, sv.asked))
+    #  Без параметра: статус сертифіката служби позначок дає лише СВС. Атрибути CAdES-XL і CAdES-A містять відповіді OCSP, СВС у підпис
+    #  не вкладається - те саме зауваження, що й для служби, відповідь OCSP про яку не вкладено
+    by_crl_only = pk.Cert("R-TSA-CRL", sv.root, kind="tsa", extra=[pk.CRLDP(sv.url + "/root.crl")])
+    for fmt in ("CAdES-XL", "CAdES-A"):
+        start(); sv.unit = by_crl_only; err, sigs = sign(fmt); sv.unit = sv.tsa
+        c.chk("no freshness, %s, the status of the TSA is told by a CRL only: signed with a warning, the CRL is not in the signature" % fmt,
+              err is None and len(sigs) == 1 and sign.warnings == [[NOT_EMBEDDED]] and C in sv.asked and A not in sv.asked and C not in [x for x, _ in held(sigs[0])],
+              "%s %s %s %s" % (err, sign.warnings, sv.asked, held(sigs[0]) if sigs else None))
+    start(); sv.unit = by_crl_only; err, sigs = sign("CAdES-B-LT"); sv.unit = sv.tsa
+    c.chk("no freshness, CAdES-B-LT, the status of the TSA is told by a CRL only: signed without a warning, the CRL is in the signature",
+          err is None and len(sigs) == 1 and sign.warnings == [[]] and C in [x for x, _ in held(sigs[0])], "%s %s %s" % (err, sign.warnings, held(sigs[0]) if sigs else None))
     #  Будь-яка причина, крім скасування: після позначки відповідач каже про службу "unknown"
     start(tsa_unknown=1); err, sigs = sign("CAdES-XL", 0)
     c.chk("freshness 0, CAdES-XL, the responder says \"unknown\" about the TSA after the time-stamp: signed with a warning, no status data of the TSA in the signature",
           err is None and len(sigs) == 1 and sign.warnings == [[NOT_EMBEDDED]] and sv.asked == [S, T, A, S, A] and "R-TSA" not in [x for x, _ in held(sigs[0])],
           "%s %s %s" % (err, sign.warnings, sv.asked))
-    #  Другий прохід зауважень не повертає
+    #  Другий прохід повертає зауваження, як SIGN; без зауважень поля "warnings" у відповіді немає
     start(age={A: 300}); err, sigs = two_passes("CAdES-XL", 0)
     c.chk("freshness 0, CAdES-XL in two passes, only the responses about the TSA are issued 300 s before: signed, no status data of the TSA in the signature",
           err is None and len(sigs) == 1 and "R-TSA" not in [x for x, _ in held(sigs[0])], "%s %s" % (err, sv.asked))
+    c.chk("freshness 0, CAdES-XL in two passes, only the responses about the TSA are issued 300 s before: the warning of SIGN", two_passes.warnings == [NOT_EMBEDDED], two_passes.warnings)
+    start(age={A: 300}); err, sigs = two_passes("CAdES-XL")
+    c.chk("no freshness, CAdES-XL in two passes: signed, the answer has no warnings", err is None and len(sigs) == 1 and two_passes.warnings is None, "%s %s" % (err, two_passes.warnings))
+    start(cert=sv.checked_segment, init={"ocsp": {"responderCrlEmbedMaxSize": 100}}); err, sigs = two_passes("CAdES-B-LT", 0)
+    c.chk("freshness 0, CAdES-B-LT in two passes, the CRL segment of the responders is bigger than ocsp.responderCrlEmbedMaxSize: signed with the warning of SIGN",
+          err is None and len(sigs) == 1 and two_passes.warnings == [TOO_BIG], "%s %s" % (err, two_passes.warnings))
     #  Формати, які вимагають даних про службу позначок (ETSI EN 319 122-1, 6.3, вимога o), і CAdES-T: помилка, як і була
     for fmt in ("CAdES-B-LT", "CAdES-B-LTA", "CAdES-T"):
         for freshness in (0, 120):

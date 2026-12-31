@@ -532,6 +532,19 @@ bool Util::equalValuePrimitiveType (
     );
 }
 
+bool Util::equalAlgorithmIdentifier (
+        const AlgorithmIdentifier_t& algorithm1,
+        const AlgorithmIdentifier_t& algorithm2
+)
+{
+    if (!equalValuePrimitiveType(algorithm1.algorithm, algorithm2.algorithm)) return false;
+    if (!algorithm1.parameters || !algorithm2.parameters) return (algorithm1.parameters == algorithm2.parameters);
+    return (
+        (algorithm1.parameters->size == algorithm2.parameters->size) &&
+        (memcmp(algorithm1.parameters->buf, algorithm2.parameters->buf, (size_t)algorithm2.parameters->size) == 0)
+    );
+}
+
 int Util::genTimeFromAsn1 (
         const GeneralizedTime_t* genTime,
         uint64_t& msTime

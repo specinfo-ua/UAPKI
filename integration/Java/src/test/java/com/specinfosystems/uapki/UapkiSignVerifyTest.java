@@ -173,7 +173,7 @@ class UapkiSignVerifyTest {
         TwoPassTbs step1 = uapki.buildCmsStep1(new CmsStep1Params(HashAlgo.GOST34311, uapki.getDigest(content, HashAlgo.GOST34311))
                 .setCertId(certId).setIncludeSigningCert(true).setIncludeTime(true));
         byte[] signature = uapki.buildCmsStep2(new CmsStep2Params(step1.bytes(), SignatureFormat.CADES_BES, SignAlgo.DSTU4145_GOST34311,
-                signRaw(step1.bytes()), HashAlgo.GOST34311).setCertId(certId).setContent(content).setIncludeCert(true));
+                signRaw(step1.bytes()), HashAlgo.GOST34311).setCertId(certId).setContent(content).setIncludeCert(true)).bytes();
         ValidationResult result = uapki.verify(signature, null, "STRUCT");
         assertStatus("TOTAL-VALID", result);
         assertEquals("CAdES-BES", result.signatureInfos().get(0).signatureFormat());
@@ -201,7 +201,7 @@ class UapkiSignVerifyTest {
         assertEquals(0x1005, errorCode(() -> uapki.sign(sources, cades.get().setRevocationFreshness(86401))));
         assertEquals(0x1005, errorCode(() -> uapki.sign(sources, cades.get().setRevocationFreshness(0).setIgnoreCertStatus(true))));
 
-        assertTrue(uapki.buildCmsStep2(step2.get()).length > 0);
+        assertTrue(uapki.buildCmsStep2(step2.get()).bytes().length > 0);
         assertEquals(0x1005, errorCode(() -> uapki.buildCmsStep2(step2.get().setRevocationFreshness(86401))));
         assertEquals(0x1005, errorCode(() -> uapki.buildCmsStep2(step2.get().setRevocationFreshness(0).setIgnoreCertStatus(true))));
 

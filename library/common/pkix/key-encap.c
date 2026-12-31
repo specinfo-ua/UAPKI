@@ -103,50 +103,20 @@ cleanup:
     return ret;
 }
 
-//  KDF2 (ANSI X9.44; RFC 9690, B.1): T = T || Hash(Z || D || otherInfo), D is a 32-bit counter from 1
+//  KDF2 (ANSI X9.44; RFC 9690, B.1): T = T || Hash(Z || D || otherInfo), D is a 32-bit counter from 1 - the function of
+//  ANSI X9.63
 static int kdf2 (const HashAlg hashAlgo, const ByteArray* baZ, const ByteArray* baInfo, const size_t len, ByteArray** baKey)
 {
     int ret = RET_OK;
     const size_t hash_size = hash_get_size(hashAlgo);
-    HashCtx* ctx = NULL;
-    ByteArray* ba_counter = NULL;
-    ByteArray* ba_block = NULL;
-    ByteArray* ba_key = NULL;
-    size_t offset = 0;
-    uint8_t counter[4] = { 0, 0, 0, 0 };
 
     if ((hash_size == 0) || (len > 255 * hash_size)) {
         SET_ERROR(RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG);
     }
 
-    CHECK_NOT_NULL(ba_key = ba_alloc_by_len(len));
-    while (offset < len) {
-        const size_t n = (len - offset < hash_size) ? (len - offset) : hash_size;
-        counter[3]++;
-        CHECK_NOT_NULL(ba_counter = ba_alloc_from_uint8(counter, sizeof(counter)));
-        CHECK_NOT_NULL(ctx = hash_alloc(hashAlgo));
-        DO(hash_update(ctx, baZ));
-        DO(hash_update(ctx, ba_counter));
-        DO(hash_update(ctx, baInfo));
-        DO(hash_final(ctx, &ba_block));
-        memcpy(ba_get_buf(ba_key) + offset, ba_get_buf_const(ba_block), n);
-        offset += n;
-        ba_free(ba_counter);
-        ba_counter = NULL;
-        ba_free_private(ba_block);
-        ba_block = NULL;
-        hash_free(ctx);
-        ctx = NULL;
-    }
-
-    *baKey = ba_key;
-    ba_key = NULL;
+    DO(x963_kdf(hashAlgo, baZ, baInfo, len, baKey));
 
 cleanup:
-    hash_free(ctx);
-    ba_free(ba_counter);
-    ba_free_private(ba_block);
-    ba_free_private(ba_key);
     return ret;
 }
 

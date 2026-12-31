@@ -107,6 +107,10 @@ def main():
             e, s, r = c.call("SIGN", signParams={"signatureFormat": "CAdES-BES", "includeCert": True, "detachedData": False}, options={"ignoreCertStatus": ignore}, dataTbs=[{"id": "0", "bytes": b64(DATA)}])
             c.call("CLOSE")
             return s, r["signatures"][0]["bytes"] if e == 0 else None
+        def sign_by_openssl(name):
+            with open(k.path("data"), "wb") as f: f.write(DATA)
+            k.run("cms", "-sign", "-binary", "-nodetach", "-md", "sha256", "-in", k.path("data"), "-signer", k.path(name + ".pem"), "-inkey", k.path(name + ".key"), "-outform", "DER", "-out", k.path(name + ".p7s"))
+            return b64(rd(k.path(name + ".p7s")))
 
         #  VERIFY_CERT: очікуваний стан, чий статус запитано
         init()
@@ -130,7 +134,9 @@ def main():
             e, s, _ = c.call("VERIFY_CERT", bytes=cert(name), validationType="OCSP", checkTrustedRoot=True)
             c.chk("VERIFY_CERT %s, checkTrustedRoot: %s" % (name, "accepted" if ok else "the extension is forbidden"), s == ("" if ok else "INVALID_KEY_USAGE"), "%d %s" % (e, s))
 
-        #  SIGN: помилка (None - підпис є), чий статус запитано; VERIFY такого підпису, зробленого попри помилку
+        #  SIGN: помилка (None - підпис є), чий статус запитано; VERIFY такого підпису, зробленого попри помилку.
+        #  Сертифікатом з id-kp-OCSPSigning (RFC 5280, 4.2.1.12) бібліотека не підписує і з ignoreCertStatus: такий підпис
+        #  для VERIFY тим самим ключем робить OpenSSL
         for name, error, status, names in (
             ("good", None, "TOTAL-VALID", ["good"]), ("revoked", "CERT_STATUS_REVOKED", "TOTAL-FAILED", ["revoked"]),
             ("nocheck", "INVALID_KEY_USAGE", "INDETERMINATE", ["nocheck"]), ("nocheck-revoked", "CERT_STATUS_REVOKED", "TOTAL-FAILED", ["nocheck-revoked"]),
@@ -146,7 +152,10 @@ def main():
             c.chk("SIGN %s: %s" % (name, error or "signed"), s == (error or ""), s or "signed")
             asked("SIGN " + name, *names)
             s, signature = sign(name, True)
-            if not c.chk("SIGN %s with ignoreCertStatus" % name, signature, s): continue
+            if name.startswith("responder-as-signer"):
+                c.chk("SIGN %s with ignoreCertStatus: INVALID_KEY_USAGE" % name, s == "INVALID_KEY_USAGE", s or "signed")
+                signature = sign_by_openssl(name)
+            elif not c.chk("SIGN %s with ignoreCertStatus" % name, signature, s): continue
             init()
             e, s, r = c.call("VERIFY", signature={"bytes": signature}, options={"validationType": "FULL"})
             i = r.get("signatureInfos", [{}])[0]

@@ -306,6 +306,7 @@ GO_CONSTANT_WORDS = {"CADES": "CAdES", "XADES": "XAdES", "XMLDSIG": "XMLDSig", *
 #: false is not the same as no value
 GO_BOOL_POINTERS = {("CrlCacheParams", "useDeltaCrl"), ("SignParams", "detachedData"), ("ValidationPolicy", "caRemovesExpiredCerts"),
                     ("ValidationPolicy", "checkCriticalExtensions"), ("SignatureQuality", "confirmedByTrustedList"), ("KeyState", "buttonPressed"),
+                    ("ValidateByOcspInfo", "nonceMatches"),
                     ("SELF_TEST", "run"), ("VERIFY", "returnContent"), ("CRL_INFO", "showRevokedCerts")}
 
 

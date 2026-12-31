@@ -786,7 +786,8 @@ int parseCrl (
     if (version < 1) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT_VERSION);
     }
-    if (!Util::equalValuePrimitiveType(tbs->signature.algorithm, x509_tbs->signAlgo.algorithm)) {
+    //  RFC 5280, 5.1.1.2: the same algorithm identifier, with its parameters
+    if (!Util::equalAlgorithmIdentifier(tbs->signature, x509_tbs->signAlgo)) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT);
     }
     DO(asn_encode_ba(get_Name_desc(), &tbs->issuer, &sba_issuer));

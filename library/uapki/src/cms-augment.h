@@ -85,12 +85,15 @@ namespace Augment {
     );
 
     //  An archive-time-stamp-v3 with its hash index in the token (TS 101 733 6.4.2-6.4.3: ats-hash-index;
-    //  EN 319 122-1 5.5.2-5.5.3: ats-hash-index-v3) added to the SignerInfo idxSigner of the signature
+    //  EN 319 122-1 5.5.2-5.5.3: ats-hash-index-v3) added to the SignerInfo idxSigner of the signature. The content
+    //  (detached, not its hash) is needed when the digest algorithm of the signature is SHAKE
     int addArchiveTimeStamp (
         LibraryConfig* libConfig,
         Cert::CerStore* cerStore,
         Crl::CrlStore* crlStore,
         const ByteArray* baSignature,
+        const ContentHasher& contentHasher,
+        const bool isDigest,
         const size_t idxSigner,
         const Pkcs7::AtsV3::IndexType indexType,
         ByteArray** baResult

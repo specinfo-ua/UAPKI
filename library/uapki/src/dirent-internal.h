@@ -48,6 +48,7 @@ struct dirent *readdir(DIR *);
 void          rewinddir(DIR *);
 
 bool          is_dir(const char* path);
+bool          is_file(const char* path);
 
 #else
 #  ifdef __unix__
@@ -55,6 +56,8 @@ bool          is_dir(const char* path);
 #  endif /* __unix__ */
 #  include <dirent.h>
     bool      is_dir(const char* path);
+    //  A regular file: not a directory, a pipe or a device, which a cache must not read
+    bool      is_file(const char* path);
 #endif /* _WIN32 */
 
 #ifdef __cplusplus

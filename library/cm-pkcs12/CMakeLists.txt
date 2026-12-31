@@ -76,7 +76,6 @@ set(COMMON_SOURCES
     ${PATH_COMMON_PKIX}/ba-utils.c
     ${PATH_COMMON_PKIX}/dstu4145-params.c
     ${PATH_COMMON_PKIX}/ecdsa-params.c
-    ${PATH_COMMON_PKIX}/hkdf.c
     ${PATH_COMMON_PKIX}/iconv-utils.c
     ${PATH_COMMON_PKIX}/iso15946.c
     ${PATH_COMMON_PKIX}/key-encap.c
@@ -87,6 +86,7 @@ set(COMMON_SOURCES
     ${PATH_COMMON_PKIX}/pkcs5.c
     ${PATH_COMMON_PKIX}/private-key.c
     ${PATH_COMMON_PKIX}/uapki-ns-util.cpp
+    ${PATH_COMMON_PKIX}/uapki-ns-verify.cpp
 )
 if(WIN32)
     set(RESOURCE_RC resource.rc)

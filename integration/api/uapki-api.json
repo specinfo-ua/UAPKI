@@ -391,13 +391,17 @@
       "revocationTime": ["time?", "Revocation time"],
       "responseStatus": ["string?", "OCSP response status: \"UNDEFINED\", \"SUCCESSFUL\", \"MALFORMED_REQUEST\", \"INTERNAL_ERROR\", \"TRY_LATER\", \"SIG_REQUIRED\", \"UNAUTHORIZED\""],
       "responderId": ["hex|string{}?", "Responder: the SHA-1 hash of its key or its name"],
-      "statusSignature": ["VerifyStatus?", "Status of the OCSP response's electronic signature: \"VALID\", \"INVALID\", \"FAILED\""],
+      "statusSignature": ["VerifyStatus?", "Status of the OCSP response's electronic signature: \"VALID\", \"INVALID\", \"FAILED\"; \"INDETERMINATE\" - not verified: the certificate of the responder is not found"],
       "producedAt": ["time?", "OCSP response creation time"],
       "thisUpdate": ["time?", "Creation time of the current OCSP record"],
       "nextUpdate": ["time?", "Creation time of the next OCSP record"],
       "certIds": ["string[]?", "Certificates of the response"],
       "certId": ["string?", "Certificate the response is signed with"],
-      "signedBySubject": ["bool?", "The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only)"]
+      "signedBySubject": ["bool?", "The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only)"],
+      "certificates": ["bytes[]?", "Certificates of the response (CERT_STATUS_BY_OCSP only)"],
+      "responderAuthorization": ["string?", "The right of the responder to answer for the issuer (RFC 6960, 4.2.2.2): \"AUTHORIZED\", \"NOT_AUTHORIZED\"; \"NOT_CHECKED\" - the issuer or the certificate of the responder is not known (CERT_STATUS_BY_OCSP only)"],
+      "responderByTrustList": ["bool?", "The right of the responder is given by a trusted list (CERT_STATUS_BY_OCSP only)"],
+      "nonceMatches": ["bool?", "The nonce of the response is the one of the request; absent - the request has no nonce (CERT_STATUS_BY_OCSP only)"]
     }
   },
   "CertValidation": {
@@ -1312,7 +1316,8 @@
     "doc": "The signer",
     "fields": {
       "signerCertificate": ["string", "The certificate of the signer"],
-      "signer": ["string?", "Name of the signer"]
+      "signer": ["string?", "Name of the signer"],
+      "pseudonym": ["bool?", "true: the subject name of the certificate has the pseudonym attribute"]
     }
   },
   "SignatureQuality": {
@@ -2100,7 +2105,7 @@
       "unsignedAttributes": ["AttributeInfo[]?", "Unsigned attributes"],
       "options": ["SignOptions?", "Options"]
     },
-    "result": "bytes: bytes"
+    "result": "SignedDocument"
   },
   "BUILD_XADES_2PASS.step1": {
     "name": "buildXadesStep1",

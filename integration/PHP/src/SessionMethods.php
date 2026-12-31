@@ -399,7 +399,7 @@ abstract class SessionMethods extends MemoryMethods
         ?bool $includeCert = null,
         ?array $unsignedAttributes = null,
         ?SignOptions $options = null,
-    ): string {
+    ): SignedDocument {
         return $this->call('BUILD_CMS_2PASS.step2', [
             'bytes' => [$bytes, 'bytes'],
             'signatureFormat' => [$signatureFormat, 'SignatureFormat'],
@@ -414,7 +414,7 @@ abstract class SessionMethods extends MemoryMethods
             'includeCert' => [$includeCert, 'bool?'],
             'unsignedAttributes' => [$unsignedAttributes, 'AttributeInfo[]?'],
             'options' => [$options, 'SignOptions?'],
-        ], 'bytes: bytes');
+        ], 'SignedDocument');
     }
 
     /**

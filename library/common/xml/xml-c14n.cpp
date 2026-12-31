@@ -89,6 +89,17 @@ void escapeAttribute (const std::string& value, std::string& out)
 
 namespace {
 
+//  The URI begins with a scheme (RFC 3986, 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"); one without it is a
+//  relative reference (4.2)
+bool has_scheme (const string& uri)
+{
+    const auto is_alpha = [](const char c) { return ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')); };
+    if (uri.empty() || !is_alpha(uri[0])) return false;
+    size_t i = 1;
+    while ((i < uri.size()) && (is_alpha(uri[i]) || ((uri[i] >= '0') && (uri[i] <= '9')) || (uri[i] == '+') || (uri[i] == '-') || (uri[i] == '.'))) i++;
+    return (i < uri.size()) && (uri[i] == ':');
+}
+
 class Canonicalizer {
     const NodeSet&  m_NodeSet;
     const set<const Node*>
@@ -132,6 +143,8 @@ class Canonicalizer {
         for (const Node* node = &element; node; node = is_apex ? node->parent : nullptr) {
             for (const auto& it : node->nsDeclarations) {
                 if (!step()) return rv;
+                //  A relative namespace URI has no scheme: the document is refused, whether the declaration is written or not
+                if (!it.uri.empty() && !has_scheme(it.uri)) m_Error = Error::NAMESPACE;
                 if (is_inclusive(it.prefix)) {
                     rv.insert(make_pair(it.prefix, &it.uri));
                 }
@@ -198,7 +211,7 @@ class Canonicalizer {
         for (const auto& it : nsDeclarations) {
             if (!step()) return;
             //  A relative namespace URI has no scheme
-            if (!it.second->empty() && (it.second->find(':') == string::npos)) m_Error = Error::NAMESPACE;
+            if (!it.second->empty() && !has_scheme(*it.second)) m_Error = Error::NAMESPACE;
             m_Out += it.first.empty() ? string(" xmlns") : (" xmlns:" + it.first);
             m_Out += "=\"";
             escapeAttribute(*it.second, m_Out);

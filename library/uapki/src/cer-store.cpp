@@ -909,7 +909,7 @@ int CerStore::getStoredTrustLists (
         const size_t len_ext = strlen(TRUST_LIST_EXT);
         if ((s_name.length() <= len_ext) || (s_name.compare(s_name.length() - len_ext, len_ext, TRUST_LIST_EXT) != 0)) continue;
         const string s_fullpath = path + s_name;
-        if (!is_dir(s_fullpath.c_str())) {
+        if (is_file(s_fullpath.c_str())) {
             fileNames.push_back(s_fullpath);
         }
     }
@@ -1466,12 +1466,12 @@ int CerStore::loadDir (void)
         const string s_name = string(in_file->d_name);
         const string s_fullpath = m_Path + s_name;
         if (has_extension(s_name, BUNDLE_EXT)) {
-            if (!is_dir(s_fullpath.c_str())) {
+            if (is_file(s_fullpath.c_str())) {
                 bundles.push_back(s_fullpath);
             }
             continue;
         }
-        if (!has_extension(s_name, CER_EXT) || is_dir(s_fullpath.c_str())) continue;
+        if (!has_extension(s_name, CER_EXT) || !is_file(s_fullpath.c_str())) continue;
 
         SmartBA sba_encoded;
         CerItem* parsed_item = nullptr;

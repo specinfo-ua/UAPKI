@@ -198,6 +198,10 @@ int sha3_update(Sha3Ctx* ctx, const ByteArray* msg)
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(msg != NULL);
+    /* Після sha3_shake_final стан - це вихід функції: нові дані в нього не додаються */
+    if (ctx->xof_flag) {
+        SET_ERROR(RET_INVALID_CTX_MODE);
+    }
 
     inlen = msg->len;
 
@@ -263,6 +267,9 @@ int sha3_final(Sha3Ctx *ctx, ByteArray **hash_code)
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(hash_code != NULL);
+    if (ctx->xof_flag) {
+        SET_ERROR(RET_INVALID_CTX_MODE);
+    }
 
     CHECK_NOT_NULL(*hash_code = ba_alloc_by_len(ctx->capacity_words * 4));
     sha3_final_to(ctx, (*hash_code)->buf);
@@ -319,6 +326,7 @@ Sha3Ctx* sha3_copy_with_alloc(const Sha3Ctx* ctx)
     Sha3Ctx* out = NULL;
     int ret = RET_OK;
 
+    CHECK_PARAM(ctx != NULL);
     CALLOC_CHECKED(out, sizeof(Sha3Ctx));
     memcpy(out, ctx, sizeof(Sha3Ctx));
 

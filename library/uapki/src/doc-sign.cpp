@@ -92,14 +92,16 @@ static void add_unique_cert (
 }   //  add_unique_cert
 
 
-//  A signed attribute that occurs once is repeated (RFC 5652, 11.1 - 11.3; RFC 5035, 3 and 5; EN 319 122-1, 5.2.9.1)
+//  A signed attribute that occurs once is repeated (RFC 5652, 11.1 - 11.3; RFC 5035, 3 and 5; EN 319 122-1, 5.2.9.1;
+//  RFC 6211, 2)
 static bool has_repeated_attr (
         const Attributes_t* attrs
 )
 {
     for (const char* type : {
         OID_PKCS9_CONTENT_TYPE, OID_PKCS9_MESSAGE_DIGEST, OID_PKCS9_SIGNING_TIME,
-        OID_PKCS9_SIGNING_CERTIFICATE, OID_PKCS9_SIGNING_CERTIFICATE_V2, OID_PKCS9_SIG_POLICY_ID
+        OID_PKCS9_SIGNING_CERTIFICATE, OID_PKCS9_SIGNING_CERTIFICATE_V2, OID_PKCS9_SIG_POLICY_ID,
+        OID_PKCS9_ALGORITHM_PROTECTION
     }) {
         int count = 0;
         for (int i = 0; i < attrs->list.count; i++) {
@@ -122,7 +124,7 @@ int SharedData::encodeSignaturePolicy (
 {
     //  The hash of the policy is not known: the hash algorithm of the signature and a zero-hash value of its length
     //  (EN 319 122-1, 5.2.9.1)
-    return AttributeHelper::encodeSignaturePolicy(sigPolicyiId, aidDigest, hash_get_size(hashDigest), &encodedSignPolicy);
+    return AttributeHelper::encodeSignaturePolicy(sigPolicyiId, aidAux, hash_get_size(hashAux), &encodedSignPolicy);
 }
 
 int SharedData::encodeSigningCertificate (void)
@@ -132,7 +134,7 @@ int SharedData::encodeSigningCertificate (void)
 
     CHECK_PARAM(cerSigner != nullptr);
 
-    DO(cerSigner->generateEssCertId(aidDigest, &ess_certid));
+    DO(cerSigner->generateEssCertId(aidAux, &ess_certid));
     DO(AttributeHelper::encodeSigningCertificate(*ess_certid, &encodedSigningCert));
 
 cleanup:
@@ -189,7 +191,7 @@ int SharedData::setupAlgorithms (void)
         //  for the signature (RFC 4056, 3). The parameters of the signature algorithm: this hash, MGF1 with it,
         //  the salt of its length (RFC 4055, 3.1). The modulus of the key is not less than 2 * hash length + 2 bytes
         hashSignature = aidDigest.algorithm.empty()
-            ? HashAlg::HASH_ALG_SHA256 : hash_from_oid(aidDigest.algorithm.c_str());
+            ? HashAlg::HASH_ALG_SHA256 : UapkiNS::Verify::digestAlgoOfRequest(aidDigest);
         if (hashSignature == HashAlg::HASH_ALG_UNDEFINED) {
             SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
         }
@@ -240,21 +242,41 @@ int SharedData::setupAlgorithms (void)
         aidDigest.algorithm = string(hash_to_oid(hashDigest));
     }
     else {
-        hashDigest = hash_from_oid(aidDigest.algorithm.c_str());
+        hashDigest = UapkiNS::Verify::digestAlgoOfRequest(aidDigest);
     }
     if (hashDigest == HashAlg::HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }
-    if (signature_from_oid(aidSignature.algorithm.c_str()) == SIGN_SLH_DSA) {
-        //  RFC 9814, 4: the hash of the content is at least twice the hash of the SLH-DSA tree - as long as the public key
-        const int params = slhdsa_params_from_oid(aidSignature.algorithm.c_str());
-        if (hash_get_size(hashDigest) < slhdsa_pubkey_size((SlhdsaParams)params)) {
-            SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
-        }
-    }
+    DO(checkDigestOfSignature(aidSignature.algorithm, hashDigest, !isXades));
+    DO(setupAuxDigest());
 
 cleanup:
     return ret;
+}
+
+int SharedData::checkDigestOfSignature (
+        const string& signAlgo,
+        const HashAlg hashDigest,
+        const bool isCms
+)
+{
+    //  RFC 8419, 2.3 and 3.1 (EdDSA in CMS): the content is hashed by SHA-512 for Ed25519, by SHAKE256 of 512 bits for Ed448
+    if (isCms) {
+        if (oid_is_equal(OID_ED25519, signAlgo.c_str()) && (hashDigest != HashAlg::HASH_ALG_SHA512)) return RET_UAPKI_INVALID_PARAMETER;
+        if (oid_is_equal(OID_ED448, signAlgo.c_str()) && (hashDigest != HashAlg::HASH_ALG_SHAKE256)) return RET_UAPKI_INVALID_PARAMETER;
+    }
+
+    if (signature_from_oid(signAlgo.c_str()) == SIGN_SLH_DSA) {
+        //  RFC 9814, 4: the hash of the content is at least twice the hash of the SLH-DSA tree - as long as the public key
+        const int params = slhdsa_params_from_oid(signAlgo.c_str());
+        if (hash_get_size(hashDigest) < slhdsa_pubkey_size((SlhdsaParams)params)) return RET_UAPKI_INVALID_PARAMETER;
+    }
+    return RET_OK;
+}
+
+int SharedData::setupAuxDigest (void)
+{
+    return UapkiNS::Verify::auxDigestAlgo(aidDigest, hashAux, aidAux);
 }
 
 int SharedData::setupTsp (
@@ -316,7 +338,20 @@ int SigningDoc::init (
         if (ret != RET_OK) return ret;
 
         signerInfo = builder.getSignerInfo(0);
-        signerInfo->setDigestAlgorithm(sharedData->aidDigest);
+        if (
+            oid_is_equal(OID_ED448, sharedData->aidSignature.algorithm.c_str()) &&
+            (sharedData->hashDigest == HashAlg::HASH_ALG_SHAKE256)
+        ) {
+            //  Ed448 (RFC 8419, 3.1): digestAlgorithm is id-shake256-len with the parameter 512
+            static const uint8_t LEN_512[] = { 0x02, 0x02, 0x02, 0x00 };
+            const UapkiNS::AlgorithmIdentifier aid_shake256len(
+                string(OID_SHA3_SHAKE256_LEN), ba_alloc_from_uint8(LEN_512, sizeof(LEN_512))
+            );
+            DO(signerInfo->setDigestAlgorithm(aid_shake256len));
+        }
+        else {
+            DO(signerInfo->setDigestAlgorithm(sharedData->aidDigest));
+        }
 
         //  CAdES-A: the archive time-stamp is added to the encoded signature by Augment::addArchiveTimeStamp
         DO(m_ArchiveTsHelper.init(nullptr));
@@ -367,11 +402,21 @@ int SigningDoc::addTimestamp (
 
     switch (tsAttr) {
     case TsAttr::CONTENT_TIMESTAMP:
-        DO(tsp_helper.setMessageImprint(sharedData->aidDigest, messageDigest.get()));
+        if (sharedData->hashAux == sharedData->hashDigest) {
+            DO(tsp_helper.setMessageImprint(sharedData->aidAux, messageDigest.get()));
+        }
+        else {
+            //  The message-digest is of SHAKE: the content itself is hashed (EN 319 122-1, 5.2.8)
+            if (isDigest || !contentHasher.isPresent()) {
+                SET_ERROR(RET_UAPKI_CONTENT_NOT_PRESENT);
+            }
+            DO(contentHasher.digestWithAffixes(sharedData->hashAux, vector<uint8_t>(), vector<uint8_t>(), &sba_hashvalue));
+            DO(tsp_helper.setMessageImprint(sharedData->aidAux, sba_hashvalue.get()));
+        }
         break;
     case TsAttr::TIMESTAMP_TOKEN:
         DO(digestSignature(&sba_hashvalue));
-        DO(tsp_helper.setMessageImprint(sharedData->aidDigest, sba_hashvalue.get()));
+        DO(tsp_helper.setMessageImprint(sharedData->aidAux, sba_hashvalue.get()));
         break;
     case TsAttr::ARCHIVE_TIMESTAMP:
         DO(tsp_helper.setMessageImprint(sharedData->aidDigest, getAtsHash()));
@@ -419,6 +464,7 @@ int SigningDoc::addUnsignedAttribute (
 int SigningDoc::buildSignedAttributes (void)
 {
     int ret = RET_OK;
+    const SignAlg sign_alg = signature_from_oid(sharedData->aidSignature.algorithm.c_str());
 
     //  Add mandatory attrs (CMS/CAdES)
     DO(signerInfo->addSignedAttrContentType(contentType));
@@ -436,6 +482,12 @@ int SigningDoc::buildSignedAttributes (void)
     }
     if (!sharedData->encodedSignPolicy.empty()) {
         DO(signerInfo->addSignedAttr(OID_PKCS9_SIG_POLICY_ID, sharedData->encodedSignPolicy.get()));
+    }
+    //  ML-DSA, SLH-DSA: the algorithms of the SignerInfo are protected (RFC 9882, 4; RFC 9814, 5; RFC 6211, 2)
+    if ((sign_alg == SIGN_ML_DSA) || (sign_alg == SIGN_SLH_DSA)) {
+        SmartBA sba_protection;
+        DO(AttributeHelper::encodeAlgorithmProtection(sharedData->aidDigest, sharedData->aidSignature, &sba_protection));
+        DO(signerInfo->addSignedAttr(OID_PKCS9_ALGORITHM_PROTECTION, sba_protection.get()));
     }
 
     //  Add other signed attrs
@@ -577,7 +629,7 @@ int SigningDoc::digestSignature (
 
     CHECK_PARAM(baHash != nullptr);
 
-    DO(::hash(sharedData->hashDigest, signature.get(), baHash));
+    DO(::hash(sharedData->hashAux, signature.get(), baHash));
 
 cleanup:
     return ret;
@@ -1016,6 +1068,13 @@ int SigningDoc::addTspValidationData (void)
         bool has_ocspvalues = false;
         for (const auto it : tsp_certs) {
             has_ocspvalues = has_ocspvalues || !it->getResultValidationByOcsp().basicOcspResponse.empty();
+            //  The status of the TSA certificate is told by a CRL only: the attribute holds OCSP responses, the CRL is not embedded
+            if (
+                (it->getCertEntity() == CertValidator::CertEntity::TSP) &&
+                it->getResultValidationByCrl().crlItem && it->getResultValidationByOcsp().basicOcspResponse.empty()
+            ) {
+                warnTsaStatusNotEmbedded();
+            }
         }
         if (has_ocspvalues) {
             DO(encodeRevocationValues(tsp_certs, &sba_revocvalues));
@@ -1104,8 +1163,8 @@ int SigningDoc::encodeCertificateRefs (
         const Cert::CerItem& cer_item = *it->getSubject();
         OtherCertId& dst_othercertid = other_certids[idx++];
 
-        DO(::hash(sharedData->hashDigest, cer_item.getEncoded(), &dst_othercertid.baHashValue));
-        if (!dst_othercertid.hashAlgorithm.copy(sharedData->aidDigest)) return RET_UAPKI_GENERAL_ERROR;
+        DO(::hash(sharedData->hashAux, cer_item.getEncoded(), &dst_othercertid.baHashValue));
+        if (!dst_othercertid.hashAlgorithm.copy(sharedData->aidAux)) return RET_UAPKI_GENERAL_ERROR;
 
         DO(Cert::issuerToGeneralNames(cer_item.getIssuer(), &dst_othercertid.issuerSerial.baIssuer));
         CHECK_NOT_NULL(dst_othercertid.issuerSerial.baSerialNumber = ba_copy_with_alloc(cer_item.getSerialNumber(), 0, 0));
@@ -1139,13 +1198,13 @@ int SigningDoc::encodeRevocationRefs (
         case SignatureFormat::CADES_C:
             pcrl_item = it->getResultValidationByCrl().crlItem;
             if (pcrl_item) {
-                DO(pcrl_item->generateHash(sharedData->aidDigest, &pcrl_hash));
+                DO(pcrl_item->generateHash(sharedData->aidAux, &pcrl_hash));
                 DO(p_crlocspref->addCrlValidatedId(*pcrl_hash, pcrl_item->getCrlIdentifier()));
             }
             //  The status is told by a delta CRL: the full CRL it completes is referenced as well (EN 319 122-1, A.1.2.1)
             if (it->getResultValidationByCrl().crlFull && (it->getResultValidationByCrl().crlFull != pcrl_item)) {
                 pcrl_item = it->getResultValidationByCrl().crlFull;
-                DO(pcrl_item->generateHash(sharedData->aidDigest, &pcrl_hash));
+                DO(pcrl_item->generateHash(sharedData->aidAux, &pcrl_hash));
                 DO(p_crlocspref->addCrlValidatedId(*pcrl_hash, pcrl_item->getCrlIdentifier()));
             }
             break;
@@ -1156,7 +1215,7 @@ int SigningDoc::encodeRevocationRefs (
                 if (!it->getResultValidationByOcsp().ocspResponse.empty()) {
                     DO(Ocsp::generateOtherHash(
                         it->getResultValidationByOcsp().ocspResponse.get(),
-                        sharedData->aidDigest,
+                        sharedData->aidAux,
                         &sba_ocspresphash
                     ));
                 }
@@ -1249,7 +1308,8 @@ int verifySignedData (
     if (!sdata_parser.isContainDigestAlgorithm(signer_info.getDigestAlgorithm())) {
         SET_ERROR(RET_UAPKI_INVALID_STRUCT);
     }
-    hash_alg = hash_from_oid(signer_info.getDigestAlgorithm().algorithm.c_str());
+    //  As VERIFY: id-shake256-len of a TSA with an Ed448 key (RFC 8419, 3.1) as well
+    hash_alg = UapkiNS::Verify::digestHashAlgo(signer_info.getDigestAlgorithm().algorithm.c_str(), signer_info.getDigestAlgorithm().baParameters);
     if (hash_alg == HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }

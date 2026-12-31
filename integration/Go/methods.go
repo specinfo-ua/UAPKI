@@ -209,8 +209,8 @@ func (m SessionMethods) BuildCMSStep1(request BuildCMSStep1Request) (*TwoPassTBS
 
 // BuildCMSStep2 (BUILD_CMS_2PASS): CMS or CAdES signature by a key outside the library, second pass: the result with
 // the signature
-func (m SessionMethods) BuildCMSStep2(request BuildCMSStep2Request) ([]byte, error) {
-	return call[[]byte](m.caller, "BUILD_CMS_2PASS.step2", "bytes", request)
+func (m SessionMethods) BuildCMSStep2(request BuildCMSStep2Request) (*SignedDocument, error) {
+	return callObject[SignedDocument](m.caller, "BUILD_CMS_2PASS.step2", "", request)
 }
 
 // BuildXAdESStep1 (BUILD_XADES_2PASS): XAdES signature by a key outside the library, first pass: what the key signs

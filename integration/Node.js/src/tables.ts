@@ -90,6 +90,10 @@ export const FIELDS: Record<string, Record<string, string>> = {
     certIds: "string[]?",
     certId: "string?",
     signedBySubject: "bool?",
+    certificates: "bytes[]?",
+    responderAuthorization: "string?",
+    responderByTrustList: "bool?",
+    nonceMatches: "bool?",
   },
   CertValidation: {
     validateTime: "time",
@@ -750,6 +754,7 @@ export const FIELDS: Record<string, Record<string, string>> = {
   SignerInformation: {
     signerCertificate: "string",
     signer: "string?",
+    pseudonym: "bool?",
   },
   SignatureQuality: {
     signatureQualityInformation: "string[]?",

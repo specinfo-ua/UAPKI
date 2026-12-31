@@ -759,6 +759,12 @@ public:
         const uint64_t msTrustTime = 0,
         const uint64_t msValidTime = 0
     );
+    //  The chain built as for signing and VERIFY ends in a trusted root, every link verified, the constraints of
+    //  the chain met; else RET_UAPKI_CERT_NOT_TRUSTED or the error of the chain. The trust is decided at validateTime
+    int verifyTrustedPath (
+        Cert::CerItem* cerSubject,
+        const uint64_t validateTime
+    );
     int addChainItem (
         std::vector<CertChainItem*>& chainItems,
         const CertEntity certEntity,
@@ -1018,6 +1024,13 @@ bool checkCertUsage (
     const Cert::CerItem* cerItem
 );
 
+//  A key with the purpose id-kp-timeStamping or id-kp-OCSPSigning signs no documents (RFC 5280, 4.2.1.12); the key of a
+//  TSA signs the content TSTInfo (RFC 3161, 2.3). Other key purposes, or none, do not restrict the signer
+bool checkSignerKeyPurpose (
+    const Cert::CerItem* cerItem,
+    const std::string& contentType
+);
+
 //  The certificate has a path to a trust anchor, every link verified. Whether it has does not depend on the time: a certificate
 //  that may be a trust anchor (of INIT or of a trusted list, whatever its service is now) ends the path. A search of the path
 //  that was stopped by its limit gives no path
@@ -1084,7 +1097,8 @@ enum class ChainConstraint : uint32_t {
                                         //  noRevAvail in a CA certificate or in one that names a source of its
                                         //  revocation status (RFC 9608, 2 and 4), as EU DSS
     NAME_CONSTRAINTS            = 7,    //  RFC 5280, 4.2.1.10: nameConstraints of a CA above
-    POLICY_CONSTRAINTS          = 8     //  RFC 5280, 4.2.1.11: a CA above requires a valid policy, there is none
+    POLICY_CONSTRAINTS          = 8,    //  RFC 5280, 4.2.1.11: a CA above requires a valid policy, there is none
+    SIGNER_KEY_PURPOSE          = 9     //  RFC 5280, 4.2.1.12: checkSignerKeyPurpose()
 };  //  end enum ChainConstraint
 
 //  One check for SIGN, VERIFY_CERT and VERIFY: the certificate of chainItem and its issuers in chain

@@ -111,6 +111,12 @@ namespace AttributeHelper {
         const ByteArray* baEncoded,
         std::string& sigPolicyId
     );
+    //  CMSAlgorithmProtection of a SignerInfo (RFC 6211, 2): its digestAlgorithm and signatureAlgorithm
+    int encodeAlgorithmProtection (
+        const UapkiNS::AlgorithmIdentifier& digestAlgorithm,
+        const UapkiNS::AlgorithmIdentifier& signatureAlgorithm,
+        ByteArray** baEncoded
+    );
     int decodeSigningCertificate (
         const ByteArray* baEncoded,
         std::vector<EssCertId>& essCertIds

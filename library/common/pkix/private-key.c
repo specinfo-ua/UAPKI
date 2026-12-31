@@ -639,13 +639,13 @@ int private_key_generate(const char *alg, const char* param, ByteArray** key)
     return RET_CM_UNSUPPORTED_ALG;
 }
 
-static int private_key_get_param_dstu(ANY_t *params, char** param)
+static int private_key_get_param_dstu(const AlgorithmIdentifier_t* aid, char** param)
 {
     int ret = RET_OK;
     DSTU4145Params_t* dstu4145_params = NULL;
 
-    CHECK_NOT_NULL(dstu4145_params = asn_any2type(params, get_DSTU4145Params_desc()));
-    DO(dstu4145_params_get_std_oid(&dstu4145_params->ellipticCurve, param));
+    CHECK_NOT_NULL(dstu4145_params = asn_any2type(aid->parameters, get_DSTU4145Params_desc()));
+    DO(dstu4145_params_get_std_oid(&aid->algorithm, &dstu4145_params->ellipticCurve, param));
 
 cleanup:
     asn_free(get_DSTU4145Params_desc(), dstu4145_params);
@@ -738,7 +738,7 @@ int private_key_get_info(const ByteArray* key, char** alg, char** param)
 
     if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, algo) ||
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo)) {
-        DO(private_key_get_param_dstu(privkey->privateKeyAlgorithm.parameters, &params));
+        DO(private_key_get_param_dstu(&privkey->privateKeyAlgorithm, &params));
     }
     else if (oid_is_equal(OID_EC_KEY, algo) ||
         oid_is_equal(OID_SM2, algo)) {
@@ -1159,7 +1159,7 @@ int spki_get_algo_param(const ByteArray* baSpki, char** algo, char** algoParam)
     }
     else if (oid_is_parent(OID_DSTU4145_WITH_GOST3411, s_algo) ||
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, s_algo)) {
-        DO(private_key_get_param_dstu(spki->algorithm.parameters, &s_param));
+        DO(private_key_get_param_dstu(&spki->algorithm, &s_param));
     }
     else if (oid_is_equal(OID_EC_KEY, s_algo) ||
         oid_is_equal(OID_SM2, s_algo)) {

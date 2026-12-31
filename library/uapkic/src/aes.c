@@ -1400,6 +1400,7 @@ int aes_generate_key(size_t key_len, ByteArray **key)
     int ret = RET_OK;
     ByteArray* k = NULL;
 
+    CHECK_PARAM(key != NULL);
     CHECK_PARAM(key_len == 16 || key_len == 24 || key_len == 32);
 
     CHECK_NOT_NULL(k = ba_alloc_by_len(key_len));
@@ -1955,7 +1956,8 @@ int aes_init_gcm(AesCtx* ctx, const ByteArray* key, const ByteArray* iv, const s
     CHECK_PARAM(key != NULL);
     CHECK_PARAM(iv != NULL);
 
-    if ((tag_len < 4) || (tag_len > 16)) {
+    /* SP 800-38D, 5.2.1.2: 128, 120, 112, 104 або 96 бітів, для окремих застосувань - 64 або 32 */
+    if ((tag_len != 4) && (tag_len != 8) && ((tag_len < 12) || (tag_len > 16))) {
         SET_ERROR(RET_INVALID_PARAM);
     }
 
@@ -2008,6 +2010,8 @@ static int aes_encrypt_gcm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(tag != NULL);
 
+    /* Один вектор ініціалізації - одне повідомлення (SP 800-38D, 8): далі потрібен aes_init_gcm */
+    ctx->mode_id = AES_MODE_NONE;
     block_encrypt(ctx, ctx->iv, mask);
     if (plain_text) {
         CHECK_NOT_NULL(ba_ct = ba_alloc_by_len(plain_text->len));
@@ -2039,7 +2043,10 @@ static int aes_decrypt_gcm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
 
     CHECK_PARAM(ctx != NULL);
     CHECK_PARAM(tag != NULL);
+    CHECK_PARAM((cipher_text == NULL) || (plain_text != NULL));
 
+    /* Лічильник змінюється під час розшифрування: далі потрібен aes_init_gcm */
+    ctx->mode_id = AES_MODE_NONE;
     block_encrypt(ctx, ctx->iv, mask);
     gcm_tag(ctx, auth_data, cipher_text, mask, full_tag);
     if ((tag->len != ctx->tag_len) || !secure_equal(full_tag, tag->buf, ctx->tag_len)) {
@@ -2111,6 +2118,11 @@ static int aes_encrypt_ccm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
 
     if (auth_data) {
         aad_len = auth_data->len;
+    }
+
+    //  SP 800-38C, A.2.2: a length from 2^32 has an encoding of ten octets, which is not made here
+    if ((uint64_t)aad_len > 0xFFFFFFFFULL) {
+        SET_ERROR(RET_INVALID_PARAM);
     }
 
     if (plain_text) {
@@ -2247,6 +2259,11 @@ static int aes_decrypt_ccm(AesCtx* ctx, const ByteArray* auth_data, const ByteAr
 
     if (auth_data) {
         aad_len = auth_data->len;
+    }
+
+    //  SP 800-38C, A.2.2: a length from 2^32 has an encoding of ten octets, which is not made here
+    if ((uint64_t)aad_len > 0xFFFFFFFFULL) {
+        SET_ERROR(RET_INVALID_PARAM);
     }
 
     if (cipher_text) {

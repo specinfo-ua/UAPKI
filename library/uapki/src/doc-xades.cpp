@@ -460,7 +460,10 @@ int augmentXades (
             if ((params.msFreshnessTime > 0) && (params.revocationFreshness == 0)) {
                 for (const auto* time_stamps : { &verified_info.getContentTSs(), &verified_info.getSignatureTSs() }) {
                     for (const auto& it : *time_stamps) {
-                        if (it->cerSigner) it->cerSigner->getCertStatusByOcsp().thisUpdate = 0;
+                        if (!it->cerSigner) continue;
+                        //  The cached status is shared by the threads: changed under its mutex, as validateByOcsp() does
+                        std::lock_guard<std::mutex> lock(it->cerSigner->getStatusMutex());
+                        it->cerSigner->getCertStatusByOcsp().thisUpdate = 0;
                     }
                 }
             }

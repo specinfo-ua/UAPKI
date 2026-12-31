@@ -260,7 +260,7 @@ static class Methods
         {
             SignedAttributes = step1.Bytes, SignatureFormat = Uapki.SignatureFormat.CAdES_BES, SignAlgo = Uapki.SignAlgo.Dstu4145_Kupyna256, Signature = raw, DigestAlgo = Uapki.HashAlgo.Kupyna256,
             CertId = signCertId, Content = data, IncludeCert = true, IgnoreCertStatus = true, UnsignedAttributes = new() { new Uapki.AttributeInfo() { Type = "1.2.3.6", Bytes = attribute } }
-        });
+        }).Bytes;
         signature = u.Verify(twoPass, null, structure).SignatureInfos![0];
         check(step1.ContentType == OID_DATA && step1.SigningTime == signature.SigningTime && signature.ValidSignatures && signature.ValidDigests && signature.SignedAttributes!.Any(a => a.Type == "1.2.3.5")
             && signature.UnsignedAttributes!.Any(a => a.Type == "1.2.3.6"), "BUILD_CMS_2PASS: a given signing time and additional attributes");

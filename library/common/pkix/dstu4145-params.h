@@ -35,7 +35,10 @@
 extern "C" {
 #endif
 
-int dstu4145_params_get_std_oid(const DSTUEllipticCurve_t* dstu_ec, char** curve);
+/* The identifier of the curve of the key: the named one, or the one of the table whose explicit parameters are given in
+   the order of octets and in the basis that the algorithm identifier of the key names (algorithm NULL - it is not
+   known: in any of them). NULL in curve - the curve is not of the table */
+int dstu4145_params_get_std_oid(const OBJECT_IDENTIFIER_t* algorithm, const DSTUEllipticCurve_t* dstu_ec, char** curve);
 int dstu4145_params_get_ec(const AlgorithmIdentifier_t* aid, EcCtx** ec_ctx);
 
 #ifdef __cplusplus

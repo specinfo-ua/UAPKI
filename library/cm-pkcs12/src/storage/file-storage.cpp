@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #endif
 #include "file-storage.h"
+#include <algorithm>
 #include "cm-errors.h"
 #include "ba-utils.h"
 #include "content-info.h"
@@ -405,6 +406,8 @@ int FileStorage::decodePkcs12 (
     }
 
     DO(pkcs12_get_data_and_calc_mac(pfx, aPassword, &m_StorageParam.macAlgo, &m_StorageParam.iterations, &sba_authsafe, &sba_mac_calc));
+    //  What is written to this storage later (a new key, a new password) has no fewer iterations than a new storage
+    m_StorageParam.iterations = max(m_StorageParam.iterations, DEFAULT_ITERATIONS);
     DO(asn_OCTSTRING2ba(&pfx->macData->mac.digest, &sba_mac_actual));
     DEBUG_OUTCON(printf("FileStorage::decodePkcs12(),\n ba_calc_mac: "); ba_print(stdout, sba_mac_calc.get()));
     DEBUG_OUTCON(printf(" ba_actual_mac: ");ba_print(stdout, sba_mac_actual.get()));

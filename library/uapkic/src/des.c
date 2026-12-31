@@ -1854,6 +1854,7 @@ int des_generate_key(size_t key_len, ByteArray **key)
     int ret = RET_OK;
     ByteArray* k = NULL;
 
+    CHECK_PARAM(key != NULL);
     CHECK_PARAM(key_len == 8 || key_len == 16 || key_len == 24);
 
     CHECK_NOT_NULL(k = ba_alloc_by_len(key_len));

@@ -654,6 +654,17 @@ cleanup:
     secure_zero(k, sizeof(k));
     secure_zero(x2, sizeof(x2));
     secure_zero(z2, sizeof(z2));
+    secure_zero(x3, sizeof(x3));
+    secure_zero(z3, sizeof(z3));
+    secure_zero(a, sizeof(a));
+    secure_zero(aa, sizeof(aa));
+    secure_zero(b, sizeof(b));
+    secure_zero(bb, sizeof(bb));
+    secure_zero(e, sizeof(e));
+    secure_zero(cc, sizeof(cc));
+    secure_zero(d, sizeof(d));
+    secure_zero(da, sizeof(da));
+    secure_zero(cb, sizeof(cb));
     return ret;
 }
 

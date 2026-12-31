@@ -86,6 +86,11 @@ struct Params {
     bool        detachedData;
     HashAlg     hashDigest;
     HashAlg     hashSignature;
+    //  aidDigest and hashDigest, but SHA-3 instead of SHAKE: for the time-stamp imprints, the certificate hashes and
+    //  the hashes of references (UapkiNS::Verify::auxDigestAlgo)
+    AlgorithmIdentifier
+                aidAux;
+    HashAlg     hashAux;
     bool        includeCert;
     bool        includeTime;
     bool        includeContentTS;
@@ -105,6 +110,7 @@ struct Params {
         , detachedData(true)
         , hashDigest(HashAlg::HASH_ALG_UNDEFINED)
         , hashSignature(HashAlg::HASH_ALG_UNDEFINED)
+        , hashAux(HashAlg::HASH_ALG_UNDEFINED)
         , includeCert(false)
         , includeTime(false)
         , includeContentTS(false)
@@ -145,6 +151,14 @@ struct SharedData : Params {
     int paramsBySignatureFormat (void);
     //  hashSignature, hashDigest and the parameters of the signature algorithm - by aidSignature and aidDigest
     int setupAlgorithms (void);
+    //  aidAux and hashAux - by aidDigest
+    int setupAuxDigest (void);
+    //  The hash of the content that the signature algorithm requires: EdDSA in CMS (RFC 8419, 2.3), SLH-DSA (RFC 9814, 4)
+    static int checkDigestOfSignature (
+        const std::string& signAlgo,
+        const HashAlg hashDigest,
+        const bool isCms = true
+    );
     int setupTsp (
         const LibraryConfig::TspParams& tspParams
     );

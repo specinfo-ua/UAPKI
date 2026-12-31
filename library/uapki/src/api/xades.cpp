@@ -293,7 +293,10 @@ static int step1_create (
     DO(shared_data.setupAlgorithms());
 
     DO(cert_validator.getCerStore()->getCertByCertId(sba_certid.get(), &shared_data.cerSigner));
-    if (!CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner)) {
+    if (
+        !CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner) ||
+        !CertValidator::checkSignerKeyPurpose(shared_data.cerSigner, string())
+    ) {
         SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
     }
 

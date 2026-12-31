@@ -683,6 +683,7 @@ int gost28147_generate_key(ByteArray **key)
     int ret = RET_OK;
     ByteArray *k = NULL;
 
+    CHECK_PARAM(key != NULL);
     CHECK_NOT_NULL(k = ba_alloc_by_len(32));
     DO(drbg_random(k));
 

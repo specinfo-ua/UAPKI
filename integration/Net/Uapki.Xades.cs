@@ -62,13 +62,15 @@ public partial class Uapki
     public class XadesSignaturePolicy
     {
         public string SigPolicyId { get; init; } = string.Empty;
-        public HashAlgo DigestAlgo { get; init; }
+        /// <summary>The algorithm of the hash DigestValue. It has no default value</summary>
+        public HashAlgo? DigestAlgo { get; init; }
         public byte[] DigestValue { get; init; } = Array.Empty<byte>();
     }
 
     public class XadesSignParams
     {
-        public SignAlgo SignAlgo { get; init; }
+        /// <summary>The signature algorithm; null - SIGN takes it by the key. BUILD_XADES_2PASS has no default value</summary>
+        public SignAlgo? SignAlgo { get; init; }
         /// <summary>XAdES_B_B, XAdES_B_T, XAdES_B_LT or XAdES_B_LTA</summary>
         public SignatureFormat SignatureFormat { get; init; } = SignatureFormat.XAdES_B_B;
         public XadesPackaging Packaging { get; init; }
@@ -210,7 +212,7 @@ public partial class Uapki
 
     private static void WriteXadesSignParams(Utf8JsonWriter p, XadesSignParams parameters)
     {
-        p.WriteString("signAlgo", parameters.SignAlgo.Oid());
+        WriteOptional(p, "signAlgo", parameters.SignAlgo?.Oid());
         p.WriteString("packaging", parameters.Packaging.ToString().ToUpperInvariant());
         WriteOptional(p, "digestAlgo", parameters.DigestAlgo?.Oid());
         if (parameters.EnvelopedSignatureTransform)
@@ -221,7 +223,7 @@ public partial class Uapki
         {
             p.WriteStartObject("signaturePolicy");
             p.WriteString("sigPolicyId", parameters.SignaturePolicy.SigPolicyId);
-            p.WriteString("digestAlgo", parameters.SignaturePolicy.DigestAlgo.Oid());
+            WriteOptional(p, "digestAlgo", parameters.SignaturePolicy.DigestAlgo?.Oid());
             p.WriteBase64String("digestValue", parameters.SignaturePolicy.DigestValue);
             p.WriteEndObject();
         }

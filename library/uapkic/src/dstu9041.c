@@ -147,12 +147,13 @@ static void ctx_close(Ctx *c)
 
 static int ctx_open(Dstu9041Params params, Ctx *c)
 {
-    const Curve *cv = &curves[(int)params - 1];
+    const Curve *cv;
     size_t i;
     int ret = RET_OK;
 
     memset(c, 0, sizeof(Ctx));
     CHECK_PARAM(params >= DSTU9041_E256_1 && params <= DSTU9041_E768_5);
+    cv = &curves[(int)params - 1];
 
     c->size = (size_t)cv->bits / 8;
     c->hash_size = (cv->bits == 256) ? 4 : (cv->bits == 768) ? 16 : 8;
@@ -228,6 +229,8 @@ static void point_mul(const Ctx *c, const word_t *k, const word_t *x, const word
         memset(yr, 0, sizeof(Fe));
         fe_mul(&c->ed, r.x, zi, yr);
     }
+    secure_zero(&r, sizeof(r));
+    secure_zero(zi, sizeof(zi));
 }
 
 /* Відкритий ключ: координати менші за p, точка на кривій і не нейтральна (1, 0) */
@@ -377,7 +380,7 @@ static int message_hash(const Ctx *c, const uint8_t *m, uint8_t *out)
 
 cleanup:
     dstu7564_free(ctx);
-    ba_free(h);
+    ba_free_private(h);
     return ret;
 }
 
@@ -552,6 +555,7 @@ cleanup:
     ba_free_private(m);
     secure_zero(k, sizeof(k));
     secure_zero(xt, sizeof(xt));
+    secure_zero(h, sizeof(h));
     return ret;
 }
 

@@ -348,6 +348,23 @@ cleanup:
     return ret;
 }   //  sign_contents
 
+//  The certificate of the selected key that the library knows
+static int cert_of_selected_key (
+        Cert::CerStore& cerStore,
+        CmStorageProxy& storage,
+        Cert::CerItem** cerItem
+)
+{
+    if (storage.getPairedCertId()) return cerStore.getCertByCertId(storage.getPairedCertId(), cerItem);
+
+    //  DSTU 4145: the certificate by keyId (GOST 34.311) or keyId2 (DSTU 7564-256), see SELECT_KEY
+    int ret = cerStore.getCertByKeyId(storage.getSelectedKeyId(), cerItem);
+    if ((ret == RET_UAPKI_CERT_NOT_FOUND) && storage.getSelectedKeyId2()) {
+        ret = cerStore.getCertByKeyId(storage.getSelectedKeyId2(), cerItem);
+    }
+    return ret;
+}   //  cert_of_selected_key
+
 int uapki_sign (
         Context& context,
         JSON_Object* joParams,
@@ -369,6 +386,7 @@ int uapki_sign (
     size_t cnt_docs = 0;
     JSON_Array* ja_results = nullptr;
     JSON_Array* ja_sources = nullptr;
+    Cert::CerItem* cer_purpose = nullptr;
     vector<Doc::Sign::SigningDoc> signing_docs;
 
     DO(parse_sign_params(
@@ -403,17 +421,7 @@ int uapki_sign (
     }
 
     if (shared_data.isCertUsed()) {
-        if (storage->getPairedCertId()) {
-            DO(cer_store.getCertByCertId(storage->getPairedCertId(), &shared_data.cerSigner));
-        }
-        else {
-            //  DSTU 4145: the certificate by keyId (GOST 34.311) or keyId2 (DSTU 7564-256), see SELECT_KEY
-            ret = cer_store.getCertByKeyId(storage->getSelectedKeyId(), &shared_data.cerSigner);
-            if ((ret == RET_UAPKI_CERT_NOT_FOUND) && storage->getSelectedKeyId2()) {
-                ret = cer_store.getCertByKeyId(storage->getSelectedKeyId2(), &shared_data.cerSigner);
-            }
-            DO(ret);
-        }
+        DO(cert_of_selected_key(cer_store, *storage, &shared_data.cerSigner));
         DO(json_object_set_base64(joResult, "signerCertId", shared_data.cerSigner->getCertId()));
         if (!CertValidator::checkCertUsage(CertValidator::CertEntity::SIGNER, shared_data.cerSigner)) {
             SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
@@ -443,7 +451,16 @@ int uapki_sign (
         DO(shared_data.setupTsp(config.getTsp()));
     }
 
+    //  CMS without the certificate: the purpose of the key is known when the library knows the certificate of the key
+    cer_purpose = shared_data.cerSigner;
+    if (!cer_purpose && (shared_data.signatureFormat == SignatureFormat::CMS_SID_KEYID)) {
+        (void)cert_of_selected_key(cer_store, *storage, &cer_purpose);
+    }
+
     if (shared_data.isXades) {
+        if (!CertValidator::checkSignerKeyPurpose(shared_data.cerSigner, string())) {
+            SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
+        }
         DO(signXades(*storage, shared_data, joParams, joResult));
         return RET_OK;
     }
@@ -454,6 +471,10 @@ int uapki_sign (
         Doc::Sign::SigningDoc& sdoc = signing_docs[i];
         DO(sdoc.init(&shared_data));
         DO(parse_doc_from_json(sdoc, json_array_get_object(ja_sources, i)));
+        //  The key of a TSA signs only TSTInfo, the key of an OCSP responder signs no documents
+        if (cer_purpose && !CertValidator::checkSignerKeyPurpose(cer_purpose, sdoc.contentType)) {
+            SET_ERROR(RET_UAPKI_INVALID_KEY_USAGE);
+        }
         if (
             (sdoc.contentHasher.getSourceType() != ContentHasher::SourceType::BYTEARRAY) &&
             (shared_data.detachedData == false) &&
@@ -496,7 +517,7 @@ int uapki_sign (
                 //  archive-time-stamp-v3 with ats-hash-index-v3 in its token (EN 319 122-1, 5.5.2, 5.5.3)
                 ByteArray* ba_archived = nullptr;
                 ret = Doc::Augment::addArchiveTimeStamp(&config, &cer_store, cert_validator.getCrlStore(),
-                    sdoc.getEncoded(), 0, Pkcs7::AtsV3::IndexType::EN_319_122, &ba_archived);
+                    sdoc.getEncoded(), sdoc.contentHasher, sdoc.isDigest, 0, Pkcs7::AtsV3::IndexType::EN_319_122, &ba_archived);
                 (void)sdoc.augmented.set(ba_archived);
                 DO(ret);
             }
@@ -505,11 +526,14 @@ int uapki_sign (
                 (shared_data.signatureFormat == SignatureFormat::CADES_B_LTA)
             ) {
                 //  The B-T signature validated and augmented by the code of AUGMENT_CMS; the revocation data
-                //  obtained when signing is used (cache). The content: the encapsulated one, or its hash
+                //  obtained when signing is used (cache). The content: the encapsulated one, or the hash of the
+                //  detached one. The detached content itself is given (and hashed again) only when the hashes beside
+                //  the signature are not the hash of the signature (SHAKE: Verify::auxDigestAlgo)
+                const bool is_aux_other = (shared_data.hashAux != shared_data.hashDigest);
                 ContentHasher content_digest;
                 Doc::Augment::Params augment_params;
                 ByteArray* ba_augmented = nullptr;
-                if (shared_data.detachedData) {
+                if (shared_data.detachedData && !is_aux_other) {
                     DO(content_digest.setContent(sdoc.messageDigest.get(), false));
                 }
                 augment_params.signatureFormat = shared_data.signatureFormat;
@@ -523,8 +547,8 @@ int uapki_sign (
                     &cer_store,
                     cert_validator.getCrlStore(),
                     sdoc.getEncoded(),
-                    content_digest,
-                    shared_data.detachedData,
+                    (shared_data.detachedData && is_aux_other) ? sdoc.contentHasher : content_digest,
+                    shared_data.detachedData && (!is_aux_other || sdoc.isDigest),
                     augment_params,
                     &ba_augmented,
                     nullptr,

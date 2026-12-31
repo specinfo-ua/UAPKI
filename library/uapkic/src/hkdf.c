@@ -25,11 +25,12 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#define FILE_MARKER "common/pkix/hkdf.c"
+#define FILE_MARKER "uapkic/hkdf.c"
 
 #include <string.h>
 #include "hkdf.h"
-#include "cm-errors.h"
+#include "hmac.h"
+#include "self-test-internal.h"
 #include "macros-internal.h"
 
 
@@ -57,8 +58,12 @@ int hkdf_extract (const HashAlg hashAlgo, const ByteArray* baSalt, const ByteArr
     const size_t hash_size = hash_get_size(hashAlgo);
     ByteArray* ba_zeros = NULL;
 
+    if (self_test_require(SELF_TEST_ID_HKDF) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     if (hash_size == 0) {
-        SET_ERROR(RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG);
+        SET_ERROR(RET_UNSUPPORTED);
     }
 
     CHECK_NOT_NULL(ba_zeros = ba_alloc_by_len(hash_size));
@@ -81,8 +86,12 @@ int hkdf_expand (const HashAlg hashAlgo, const ByteArray* baPrk, const ByteArray
     size_t offset = 0;
     uint8_t counter = 0;
 
+    if (self_test_require(SELF_TEST_ID_HKDF) != RET_OK) {
+        return RET_SELF_TEST_FAIL;
+    }
+
     if ((hash_size == 0) || (len > 255 * hash_size)) {
-        SET_ERROR(RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG);
+        SET_ERROR(RET_UNSUPPORTED);
     }
 
     //  T(i) = HMAC(PRK, T(i-1) || info || i)
@@ -125,3 +134,5 @@ cleanup:
     ba_free_private(ba_prk);
     return ret;
 }
+
+#include "self-test/hkdf.inc"

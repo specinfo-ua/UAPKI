@@ -437,7 +437,8 @@ type ValidateByOCSPInfo struct {
 	ResponseStatus string `json:"responseStatus,omitzero"`
 	// Responder: the SHA-1 hash of its key or its name
 	ResponderID *Responder `json:"responderId,omitzero"`
-	// Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED"
+	// Status of the OCSP response's electronic signature: "VALID", "INVALID", "FAILED"; "INDETERMINATE" - not verified:
+	// the certificate of the responder is not found
 	StatusSignature VerifyStatus `json:"statusSignature,omitzero"`
 	// OCSP response creation time
 	ProducedAt Time `json:"producedAt,omitzero"`
@@ -451,6 +452,15 @@ type ValidateByOCSPInfo struct {
 	CertID string `json:"certId,omitzero"`
 	// The certificate tells its status itself: the response is signed with its key (CERT_STATUS_BY_OCSP only)
 	SignedBySubject bool `json:"signedBySubject,omitzero"`
+	// Certificates of the response (CERT_STATUS_BY_OCSP only)
+	Certificates [][]byte `json:"certificates,omitzero"`
+	// The right of the responder to answer for the issuer (RFC 6960, 4.2.2.2): "AUTHORIZED", "NOT_AUTHORIZED";
+	// "NOT_CHECKED" - the issuer or the certificate of the responder is not known (CERT_STATUS_BY_OCSP only)
+	ResponderAuthorization string `json:"responderAuthorization,omitzero"`
+	// The right of the responder is given by a trusted list (CERT_STATUS_BY_OCSP only)
+	ResponderByTrustList bool `json:"responderByTrustList,omitzero"`
+	// The nonce of the response is the one of the request; absent - the request has no nonce (CERT_STATUS_BY_OCSP only)
+	NonceMatches *bool `json:"nonceMatches,omitzero"`
 }
 
 // CertValidation: Result of the validation of a certificate
@@ -1806,6 +1816,8 @@ type SignerInformation struct {
 	SignerCertificate string `json:"signerCertificate"`
 	// Name of the signer
 	Signer string `json:"signer,omitzero"`
+	// true: the subject name of the certificate has the pseudonym attribute
+	Pseudonym bool `json:"pseudonym,omitzero"`
 }
 
 // SignatureQuality: The quality of a signature that passed, by a trusted list; without a list (Basis "certificate") the

@@ -186,6 +186,7 @@ int pbkdf1(const char* pass, const ByteArray* salt, uint8_t id, size_t iter, siz
         n = u;
     }
     CHECK_PARAM(n <= sizeof(out));
+    CHECK_PARAM(iter > 0);              /* RFC 7292, B.2: A = H^r(D || I); для r = 0 тут вийшло б H^1 */
 
     DO(utf8_to_utf16be(pass, &pass_utf16, &pass_utf16_len));
 
@@ -291,6 +292,7 @@ int pbkdf2(const char* pass, const ByteArray* salt, size_t iterations, size_t ke
     CHECK_PARAM(pass != NULL);
     CHECK_PARAM(salt != NULL);
     CHECK_PARAM(dk != NULL);
+    CHECK_PARAM(iterations > 0);        /* RFC 8018, 5.2: c - додатне ціле */
 
     CHECK_NOT_NULL(out = ba_alloc());
 
@@ -349,7 +351,7 @@ int pbkdf2(const char* pass, const ByteArray* salt, size_t iterations, size_t ke
         }
 
         // Додаємо результат до T
-        ba_append(key, 0, cplen, out);
+        DO(ba_append(key, 0, cplen, out));
 		// Збільшуємо лічильник
         count++;
         key_len -= cplen;

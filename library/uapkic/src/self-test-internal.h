@@ -68,6 +68,8 @@ typedef enum {
     SELF_TEST_ID_DSTU9212,
     SELF_TEST_ID_DSTU8961,
     SELF_TEST_ID_SLHDSA,
+    SELF_TEST_ID_HKDF,
+    SELF_TEST_ID_X963_KDF,
     SELF_TEST_ID_COUNT
 } SelfTestId;
 
@@ -133,6 +135,8 @@ int mlkem_self_test(void);
 int dstu9212_self_test(void);
 int dstu8961_self_test(void);
 int slhdsa_self_test(void);
+int hkdf_self_test(void);
+int x963_kdf_self_test(void);
 
 #ifdef  __cplusplus
 }

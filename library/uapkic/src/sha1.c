@@ -223,6 +223,7 @@ Sha1Ctx *sha1_copy_with_alloc(const Sha1Ctx *ctx)
     Sha1Ctx *out = NULL;
     int ret = RET_OK;
 
+    CHECK_PARAM(ctx != NULL);
     CALLOC_CHECKED(out, sizeof(Sha1Ctx));
     memcpy(out, ctx, sizeof(Sha1Ctx));
 

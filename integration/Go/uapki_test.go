@@ -592,11 +592,11 @@ func TestCMSTwoPass(t *testing.T) {
 	step1 := must[*TwoPassTBS](t)(session.BuildCMSStep1(BuildCMSStep1Request{
 		MessageDigest: digest(t, session, HashAlgoKUPYNA256, text), DigestAlgo: HashAlgoKUPYNA256, SigningTime: TimeOf(at), CertID: certID, IncludeSigningCert: true,
 	}))
-	signed := must[[]byte](t)(session.BuildCMSStep2(BuildCMSStep2Request{
+	signed := must[*SignedDocument](t)(session.BuildCMSStep2(BuildCMSStep2Request{
 		Bytes: step1.Bytes, SignatureFormat: SignatureFormatCAdES_BES, SignAlgo: SignAlgoDSTU4145_KUPYNA256, SignBytes: raw(t, session, SignAlgoDSTU4145_KUPYNA256, step1.DigestBytes, true),
 		DigestAlgo: HashAlgoKUPYNA256, CertID: certID, ContentBytes: text, IncludeCert: true, Options: unchecked,
 	}))
-	info := verify(t, session, SignedData{Bytes: signed}, structOnly).SignatureInfos[0]
+	info := verify(t, session, SignedData{Bytes: signed.Bytes}, structOnly).SignatureInfos[0]
 	equal(t, []any{step1.ContentType, step1.SigningTime.Equal(at), info.SigningTime.Equal(at), info.Status}, []any{oidData, true, true, SignatureStatusTotalValid})
 }
 

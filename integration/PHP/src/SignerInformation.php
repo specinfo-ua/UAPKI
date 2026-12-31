@@ -13,15 +13,18 @@ final class SignerInformation
     public const array FIELDS = [
         'signerCertificate' => 'string',
         'signer' => 'string?',
+        'pseudonym' => 'bool?',
     ];
 
     /**
      * @param string $signerCertificate The certificate of the signer
      * @param string|null $signer Name of the signer
+     * @param bool|null $pseudonym true: the subject name of the certificate has the pseudonym attribute
      */
     public function __construct(
         public string $signerCertificate,
         public ?string $signer = null,
+        public ?bool $pseudonym = null,
     ) {
     }
 }

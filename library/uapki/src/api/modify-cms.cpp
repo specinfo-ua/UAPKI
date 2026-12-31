@@ -36,6 +36,7 @@
 #include "store-json.h"
 #include "uapki-errors.h"
 #include "uapki-ns.h"
+#include "uapki-ns-verify.h"
 
 
 using namespace std;
@@ -56,6 +57,14 @@ struct RemoveParams {
     bool crls;
 };  //  end struct RemoveParams
 
+
+//  id-shake256-len (Ed448: RFC 8419, 3.1) is named as id-shake256, as in SIGN, VERIFY and DIGEST
+static const char* hash_name (
+        const string& oid
+)
+{
+    return oid_is_equal(OID_SHA3_SHAKE256_LEN, oid.c_str()) ? OID_SHA3_SHAKE256 : oid.c_str();
+}
 
 static int result_signinfo_to_json (
         JSON_Object* joSignInfo,
@@ -83,7 +92,7 @@ static int result_signinfo_to_json (
     }
 
     DO_JSON(json_object_set_string(joSignInfo, "signAlgo", signerInfo.getSignatureAlgorithm().algorithm.c_str()));
-    DO_JSON(json_object_set_string(joSignInfo, "digestAlgo", signerInfo.getDigestAlgorithm().algorithm.c_str()));
+    DO_JSON(json_object_set_string(joSignInfo, "digestAlgo", hash_name(signerInfo.getDigestAlgorithm().algorithm)));
     DO_JSON(json_object_set_string(joSignInfo, "contentType", signerInfo.getContentType().c_str()));
     DO(json_object_set_base64(joSignInfo, "messageDigest", signerInfo.getMessageDigest()));
 
@@ -212,7 +221,7 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
         json_object_set_value(joResult, "digestAlgorithms", json_value_init_array());
         JSON_Array* ja_digestalgos = json_object_get_array(joResult, "digestAlgorithms");
         for (const auto& it : sdata_parser.getDigestAlgorithms()) {
-            DO(json_array_append_string(ja_digestalgos, it.c_str()));
+            DO(json_array_append_string(ja_digestalgos, hash_name(it)));
         }
     }
     json_object_set_value(joResult, "content", json_value_init_object());
@@ -262,7 +271,10 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
                 SET_ERROR(RET_UAPKI_INVALID_PARAMETER);
             }
 
-            hash_alg = hash_from_oid(parsed_signerinfos[0].getDigestAlgorithm().algorithm.c_str());
+            //  id-shake256-len of an Ed448 signature (RFC 8419, 3.1) as well
+            hash_alg = UapkiNS::Verify::digestHashAlgo(
+                parsed_signerinfos[0].getDigestAlgorithm().algorithm.c_str(), parsed_signerinfos[0].getDigestAlgorithm().baParameters
+            );
             if (hash_alg == HashAlg::HASH_ALG_UNDEFINED) {
                 SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
             }
@@ -331,7 +343,9 @@ int uapki_modify_cms (Context& context, JSON_Object* joParams, JSON_Object* joRe
                 //  combining signatures that use different digest algorithms
                 //  (e.g. independently produced DSTU/Kupyna and GOST-34.311
                 //  signatures over the same document).
-                const HashAlg hash_alg2 = hash_from_oid(parsed2_signerinfo.getDigestAlgorithm().algorithm.c_str());
+                const HashAlg hash_alg2 = UapkiNS::Verify::digestHashAlgo(
+                    parsed2_signerinfo.getDigestAlgorithm().algorithm.c_str(), parsed2_signerinfo.getDigestAlgorithm().baParameters
+                );
                 if (hash_alg2 == HashAlg::HASH_ALG_UNDEFINED) {
                     SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
                 }

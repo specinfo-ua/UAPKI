@@ -28,7 +28,8 @@
 package com.specinfosystems.uapki;
 
 /**
- * Підписувач: ідентифікатор його сертифіката і назва власника сертифіката
+ * Підписувач: ідентифікатор його сертифіката, назва власника сертифіката; pseudonym - true, якщо в імені власника
+ * сертифіката є атрибут pseudonym, інакше null
  */
-public record SignerInformation(String signerCertificate, String signer) {
+public record SignerInformation(String signerCertificate, String signer, Boolean pseudonym) {
 }

@@ -1350,15 +1350,14 @@ const char* CryptokiStorage::signAlgoByDefault (
     case KeyAlgo::DSTU:
         rv_signalgo = (!m_SupportedSignAlgos.dstu.empty()) ? m_SupportedSignAlgos.dstu[0].c_str() : nullptr;
         break;
-    case KeyAlgo::ECDSA:
-        rv_signalgo = (!m_SupportedSignAlgos.ecdsa.empty()) ? m_SupportedSignAlgos.ecdsa[0].c_str() : nullptr;
-        break;
     case KeyAlgo::RSA:
         rv_signalgo = (!m_SupportedSignAlgos.rsa.empty()) ? m_SupportedSignAlgos.rsa[0].c_str() : nullptr;
         break;
+    case KeyAlgo::ECDSA:
     case KeyAlgo::EDDSA:
     case KeyAlgo::PQ_SIGN:
-        //  The identifier of the key is its only signature algorithm
+        //  ECDSA: the first algorithm of the key is the one of its curve; EdDSA and the post-quantum keys: the identifier
+        //  of the key is its only signature algorithm
         rv_signalgo = (!keyInfo.signAlgo.empty()) ? keyInfo.signAlgo[0].c_str() : nullptr;
         break;
     default:
@@ -1918,7 +1917,9 @@ CM_ERROR CryptokiStorage::getKeyInfoEcdsa (
     );
     if (cm_err != RET_OK) return cm_err;
 
+    //  The algorithm with the hash of the size of the curve goes first (RFC 5753, 8)
     keyInfo.signAlgo = m_SupportedSignAlgos.ecdsa;
+    reorder_signalgos(keyInfo.signAlgo, string(ecdsa_signalgo_by_curve(keyInfo.parameterId.c_str())));
     return RET_OK;
 }
 
@@ -2732,7 +2733,7 @@ bool CryptokiStorage::decodeDstuParams (
     if (!dstu_params) return false;
 
     char* s_curve = nullptr;
-    const int ret = dstu4145_params_get_std_oid(&dstu_params->ellipticCurve, &s_curve);
+    const int ret = dstu4145_params_get_std_oid(nullptr, &dstu_params->ellipticCurve, &s_curve);
     if ((ret == RET_OK) && s_curve) {
         namedCurve = string(s_curve);
     }

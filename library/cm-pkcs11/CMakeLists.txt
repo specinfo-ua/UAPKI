@@ -91,7 +91,6 @@ set(COMMON_PKIX_SOURCES
     ${PATH_COMMON_PKIX}/dstu4145-params.c
     ${PATH_COMMON_PKIX}/ecdsa-params.c
     ${PATH_COMMON_PKIX}/extnreq-helper.cpp
-    ${PATH_COMMON_PKIX}/hkdf.c
     ${PATH_COMMON_PKIX}/iconv-utils.c
     ${PATH_COMMON_PKIX}/iso15946.c
     ${PATH_COMMON_PKIX}/key-encap.c

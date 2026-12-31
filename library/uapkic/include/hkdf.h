@@ -25,22 +25,44 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef UAPKI_HKDF_H
-#define UAPKI_HKDF_H
+#ifndef UAPKIC_HKDF_H
+#define UAPKIC_HKDF_H
 
-#include "uapkic.h"
+#include "byte-array.h"
+#include "hash.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-//  The two steps of HKDF (RFC 5869, 2.2, 2.3): baPrk = HMAC(baSalt, baIkm); len bytes of a key from baPrk
-int hkdf_extract (const HashAlg hashAlgo, const ByteArray* baSalt, const ByteArray* baIkm, ByteArray** baPrk);
-int hkdf_expand (const HashAlg hashAlgo, const ByteArray* baPrk, const ByteArray* baInfo, const size_t len, ByteArray** baOkm);
+/**
+ * Перший крок HKDF (RFC 5869, 2.2): prk = HMAC(salt, ikm).
+ *
+ * @param hash_alg геш-функція
+ * @param salt сіль; NULL або порожня - нулі довжини геш-значення
+ * @param ikm вхідний ключовий матеріал
+ * @param prk псевдовипадковий ключ
+ * @return код помилки
+ */
+UAPKIC_EXPORT int hkdf_extract(HashAlg hash_alg, const ByteArray *salt, const ByteArray *ikm, ByteArray **prk);
 
-//  HKDF (RFC 5869): len bytes of a key from the secret baIkm. baSalt - NULL if there is no salt (zeros then)
-int hkdf_derive (const HashAlg hashAlgo, const ByteArray* baSalt, const ByteArray* baIkm, const ByteArray* baInfo,
-        const size_t len, ByteArray** baOkm);
+/**
+ * Другий крок HKDF (RFC 5869, 2.3): len октетів ключа з prk.
+ *
+ * @param hash_alg геш-функція
+ * @param prk псевдовипадковий ключ
+ * @param info контекст, може бути NULL
+ * @param len довжина ключа, не більше 255 геш-значень
+ * @param okm ключ
+ * @return код помилки
+ */
+UAPKIC_EXPORT int hkdf_expand(HashAlg hash_alg, const ByteArray *prk, const ByteArray *info, size_t len, ByteArray **okm);
+
+/**
+ * HKDF (RFC 5869): обидва кроки.
+ */
+UAPKIC_EXPORT int hkdf_derive(HashAlg hash_alg, const ByteArray *salt, const ByteArray *ikm, const ByteArray *info,
+        size_t len, ByteArray **okm);
 
 #ifdef __cplusplus
 }

@@ -107,12 +107,13 @@ int uapki_digest (Context& context, JSON_Object* joParams, JSON_Object* joResult
         DO_JSON(json_object_set_boolean(joResult, "messageRepresentative", 1));
     }
     else {
-        hash_algo = hash_from_oid((s_hashalgo) ? s_hashalgo : s_signalgo);
+        hash_algo = (s_hashalgo) ? Verify::digestAlgoOfRequest(s_hashalgo) : hash_from_oid(s_signalgo);
     }
     if (hash_algo == HashAlg::HASH_ALG_UNDEFINED) {
         SET_ERROR(RET_UAPKI_UNSUPPORTED_ALG);
     }
-    DO_JSON(json_object_set_string(joResult, "hashAlgo", (s_hashalgo) ? s_hashalgo : hash_to_oid(hash_algo)));
+    //  id-shake256-len is named as id-shake256, as in SIGN and VERIFY
+    DO_JSON(json_object_set_string(joResult, "hashAlgo", (s_hashalgo && !oid_is_equal(OID_SHA3_SHAKE256_LEN, s_hashalgo)) ? s_hashalgo : hash_to_oid(hash_algo)));
 
     if (ParsonHelper::jsonObjectHasValue(joParams, "bytes", JSONString)) {
         DO(content_hasher.setContent(json_object_get_base64(joParams, "bytes"), true));

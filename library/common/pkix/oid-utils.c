@@ -294,6 +294,13 @@ HashAlg hash_from_OID (const OBJECT_IDENTIFIER_t* oid)
     return rv_hashalg;
 }
 
+const char* ecdsa_signalgo_by_curve (const char* curveOid)
+{
+    if (curveOid && oid_is_equal(OID_NIST_P384, curveOid)) return OID_ECDSA_WITH_SHA384;
+    if (curveOid && oid_is_equal(OID_NIST_P521, curveOid)) return OID_ECDSA_WITH_SHA512;
+    return OID_ECDSA_WITH_SHA256;
+}
+
 SignAlg signature_from_oid (const char* oid)
 {
     if (oid_is_parent(OID_DSTU4145_PARAM_PB_LE, oid) ||

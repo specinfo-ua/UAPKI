@@ -531,7 +531,8 @@ int digest_alg_and_value_to_json (
     DO_JSON(json_object_set_value(joOwner, "digestAlgAndValue", json_value_init_object()));
     {
         JSON_Object* jo_digest = json_object_get_object(joOwner, "digestAlgAndValue");
-        DO_JSON(json_object_set_string(jo_digest, "digestMethod", digestAlgo.c_str()));
+        //  id-shake256-len (Ed448: RFC 8419, 3.1) is named as id-shake256, as in the other answers
+        DO_JSON(json_object_set_string(jo_digest, "digestMethod", oid_is_equal(OID_SHA3_SHAKE256_LEN, digestAlgo.c_str()) ? OID_SHA3_SHAKE256 : digestAlgo.c_str()));
         if (baDigest) {
             DO(json_object_set_base64(jo_digest, "digestValue", baDigest));
         }
@@ -1678,7 +1679,7 @@ int timestamp_object_to_json (
                     (qualification == Qualification::TsaQualification::QTSA) ? "QTSA" : "TSA"));
             }
         }
-        if (attrTS.msGenTime > 0) {
+        if ((indication == Indication::PASSED) && (attrTS.msGenTime > 0)) {
             //  What the time-stamp proves the existence of at its time, when it passes the validation
             DO_JSON(json_object_dotset_string(jo_object, "poeProvisioning.poeTime", TimeUtil::mtimeToFtime(attrTS.msGenTime).c_str()));
         }
@@ -1818,6 +1819,13 @@ int signature_report_to_json (
         for (const auto& it : verify_info.getCertChainItems()) {
             const bool in_path = (std::find(path.begin(), path.end(), it) != path.end());
             evaluate_chain_item(verify_info, *it, verify_options.checkCriticalExtensions, in_path ? report : report_data, signer_status_not_determined);
+        }
+        //  RFC 5280, 4.2.1.12: the key of a TSA or of an OCSP responder signs no documents
+        if (verify_info.getCerSigner() && !CertValidator::checkSignerKeyPurpose(verify_info.getCerSigner(), verify_info.getSignerInfo().getContentType())) {
+            report.add(Finding(
+                Indication::INDETERMINATE, SUB_CHAIN_CONSTRAINTS_FAILURE,
+                CertValidator::chainConstraintToStr(CertValidator::ChainConstraint::SIGNER_KEY_PURPOSE), verify_info.getCerSigner()
+            ));
         }
         if (has_signer_cert && path.empty() && !verify_info.isNotProcessed()) {
             report.add(Finding(Indication::INDETERMINATE, SUB_NO_CERTIFICATE_CHAIN_FOUND));
@@ -2121,6 +2129,15 @@ int signature_report_to_json (
         DO(json_object_set_base64(jo_signer, "signerCertificate", verify_info.getSignerCertId()));
         if (!path.empty()) {
             DO_JSON(json_object_set_string(jo_signer, "signer", path.front()->getCommonName().c_str()));
+        }
+        //  The subject has the pseudonym attribute (4.3.9.1; RFC 5280, 4.1.2.4)
+        string s_pseudonym;
+        if (
+            verify_info.getCerSigner() &&
+            (rdnameFromName(verify_info.getCerSigner()->getCert()->tbsCertificate.subject, OID_X520_Pseudonym, s_pseudonym) == RET_OK) &&
+            !s_pseudonym.empty()
+        ) {
+            DO_JSON(ParsonHelper::jsonObjectSetBoolean(jo_signer, "pseudonym", true));
         }
     }
 

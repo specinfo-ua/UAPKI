@@ -715,6 +715,42 @@ int CertValidator::buildCertChain (
     return (ret == RET_OK) ? RET_UAPKI_CERT_ISSUER_NOT_FOUND : ret;
 }
 
+int CertValidator::verifyTrustedPath (
+        Cert::CerItem* cerSubject,
+        const uint64_t validateTime
+)
+{
+    //  The trust is decided at the validation time (a certificate of a trusted list is trusted while its service
+    //  is provided)
+    vector<CertChainItem*> chain;
+    int ret = buildCertChain(CertEntity::UNDEFINED, cerSubject, chain, nullptr, validateTime);
+    if (ret == RET_OK) {
+        for (const auto it : chain) {
+            ret = it->getSubject()->verify(it->getIssuer());
+            if (ret != RET_OK) break;
+        }
+    }
+    if (ret == RET_OK) {
+        //  The same constraints of the chain as for signing and VERIFY
+        for (const auto it : chain) {
+            if (checkChainConstraints(*it, chain, false) != ChainConstraint::NONE) {
+                ret = RET_UAPKI_INVALID_KEY_USAGE;
+                break;
+            }
+        }
+    }
+    if (ret == RET_OK) {
+        const CertChainItem* root = chain.back();
+        if ((root->getCertEntity() != CertEntity::ROOT) || !root->isTrusted()) {
+            ret = RET_UAPKI_CERT_NOT_TRUSTED;
+        }
+    }
+    for (auto it : chain) {
+        delete it;
+    }
+    return ret;
+}
+
 //  A certificate is used (to sign, as the TSA of a time-stamp just obtained) only when its status is "good"
 static int certStatusToError (
         const CertStatus certStatus
@@ -1420,7 +1456,7 @@ bool isStatusDataFresh (
         const Freshness& freshness
 )
 {
-    //  Data whose nextUpdate is reached is not in force, whatever the freshness (RFC 6960, 4.2.2.1)
+    //  Data whose nextUpdate is not later than the time is not used, whatever the freshness
     if ((msNextUpdate > 0) && (msNextUpdate <= msTime)) return false;
     if (!freshness.isGiven && (msNextUpdate > 0)) return true;
     if (freshness.seconds == 0) return (msThisUpdate >= msTime);
@@ -2343,7 +2379,7 @@ int CertValidator::verifyResponseData (
             m_CerStore->getCertsByKeyId(ba_responderid, cer_responders);
             //  RFC 6960, 4.2.1: KeyHash is SHA-1 of the public key; the key identifier of the certificate may be made another way
             if (cer_responders.empty()) {
-                m_CerStore->getCertsIf([this, ba_responderid](const Cert::CerItem& it) -> bool {
+                m_CerStore->getCertsIf([ba_responderid](const Cert::CerItem& it) -> bool {
                     SmartBA sba_publickey, sba_hash;
                     return (publicKeyFromSpki(it.getSpki(), &sba_publickey) == RET_OK) &&
                         (::hash(HASH_ALG_SHA1, sba_publickey.get(), &sba_hash) == RET_OK) &&
@@ -2807,6 +2843,8 @@ const char* chainConstraintToStr (
         return "A NAME OF THE CERTIFICATE IS OUTSIDE THE NAME CONSTRAINTS OF A CA";
     case ChainConstraint::POLICY_CONSTRAINTS:
         return "THE CERTIFICATE POLICIES DO NOT MEET THE POLICY CONSTRAINTS OF A CA";
+    case ChainConstraint::SIGNER_KEY_PURPOSE:
+        return "THE KEY PURPOSE OF THE SIGNER CERTIFICATE IS TIME-STAMPING OR OCSP SIGNING";
     default:
         return "";
     }
@@ -2843,6 +2881,18 @@ bool checkCertUsage (
     }
 
     return ok;
+}
+
+bool checkSignerKeyPurpose (
+        const Cert::CerItem* cerItem,
+        const string& contentType
+)
+{
+    if (!cerItem) return false;
+
+    const Cert::CertExtKeyUsage& key_purposes = cerItem->getCertExtKeyUsage();
+    if (key_purposes.isTsp() && (contentType == string(OID_PKCS9_TST_INFO))) return true;
+    return !key_purposes.isTsp() && !key_purposes.isOcsp();
 }
 
 const char* certEntityToStr (

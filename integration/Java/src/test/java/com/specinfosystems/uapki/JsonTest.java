@@ -116,6 +116,9 @@ class JsonTest {
         assertNull(byName.responderId().idByKeyId());
         assertEquals("{\"CN\":\"OCSP\"}", Json.gson.toJson(byName.responderId()));
 
+        //  Відповідь без підпису: bytes() - порожній масив, а не null (buildCmsStep2 дає на це UapkiException)
+        assertEquals(0, Json.fromJson("{}", SignedDocument.class).bytes().length);
+
         UapkiException e = assertThrows(UapkiException.class, () -> Json.parseResponse("not json{"));
         assertEquals(0x2001, e.getErrorCode());
     }

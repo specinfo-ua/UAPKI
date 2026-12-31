@@ -30,12 +30,15 @@
 #include "cm-pkcs12.h"
 #include "cm-pkcs12-ctx.h"
 #include "entropy.h"
+#include "macros-internal.h"
 #include "oids.h"
+#include "oid-utils.h"
 #include "parson-helper.h"
 #include "private-key.h"
 #include "uapkif.h"
 #include "uapki-ns.h"
 #include "uapki-ns-util.h"
+#include "uapki-ns-verify.h"
 #include "cm-pkcs12-debug.h"
 
 
@@ -295,6 +298,91 @@ static CM_ERROR store_private_key (
     return ret;
 }   //  store_private_key
 
+//  The pairwise consistency test of a generated key pair, before it is stored (FIPS 140-3 IG 10.3.A, Additional
+//  Comment 1; ISO/IEC 19790:2012, 7.10.3.3). A signature key signs and its public key verifies the signature; a key
+//  of X25519 or X448 and another key pair come to one shared secret from both sides; a key of a KEM decapsulates
+//  the secret that its public key encapsulated; for SLH-DSA the private and the public keys have the same PK.seed
+static int pairwise_consistency_test (
+        const ByteArray* baPrivkey
+)
+{
+    static const uint8_t MESSAGE[] = "UAPKI: the pairwise consistency test";
+    int ret = RET_OK;
+    char* s_algo = nullptr;
+    char* s_param = nullptr;
+    const char* s_signalgo = nullptr;
+    JSON_Value* jv_signalgos = json_value_init_array();
+    SmartBA sba_algoid, sba_message, sba_pubkey, sba_spki, sba_first, sba_second;
+
+    DO(private_key_get_info(baPrivkey, &s_algo, &s_param));
+    DO(private_key_get_spki(baPrivkey, &sba_spki));
+    if (!jv_signalgos || !sba_message.set(ba_alloc_from_uint8(MESSAGE, sizeof(MESSAGE)))) {
+        SET_ERROR(RET_CM_GENERAL_ERROR);
+    }
+    DO(CmPkcs12::signAlgoByMechanismId(s_algo, json_value_get_array(jv_signalgos), s_param));
+    s_signalgo = json_array_get_string(json_value_get_array(jv_signalgos), 0);
+
+    if (slhdsa_params_from_oid(s_algo) != 0) {
+        //  FIPS 205, algorithm 18: the private key is (SK.seed, SK.prf, PK.seed, PK.root), the public key is (PK.seed, PK.root)
+        DO(spki_get_pubkey(sba_spki.get(), &sba_pubkey));
+        const size_t n = sba_pubkey.size() / 2;
+        PrivateKeyInfo_t* privkey = (PrivateKeyInfo_t*)asn_decode_ba_with_alloc(get_PrivateKeyInfo_desc(), baPrivkey);
+        const bool is_same = privkey && (n > 0) && ((size_t)privkey->privateKey.size == 4 * n)
+            && (memcmp(privkey->privateKey.buf + 2 * n, sba_pubkey.buf(), n) == 0);
+        //  The decoded copy holds the private key: it is wiped before it is freed
+        if (privkey && privkey->privateKey.buf) {
+            volatile uint8_t* wipe = privkey->privateKey.buf;
+            for (int i = 0; i < privkey->privateKey.size; i++) wipe[i] = 0;
+        }
+        asn_free(get_PrivateKeyInfo_desc(), privkey);
+        if (!is_same) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+    }
+    else if (s_signalgo && signature_signs_message(s_signalgo)) {
+        DO(private_key_sign_data(baPrivkey, s_signalgo, sba_message.get(), &sba_first));
+        DO(Verify::verifySignature(s_signalgo, sba_message.get(), false, sba_spki.get(), sba_first.get()));
+    }
+    else if (s_signalgo) {
+        DO(::hash(hash_from_oid(s_signalgo), sba_message.get(), &sba_second));
+        DO(private_key_sign_single(baPrivkey, s_signalgo, nullptr, sba_second.get(), &sba_first));
+        DO(Verify::verifySignature(s_signalgo, sba_second.get(), true, sba_spki.get(), sba_first.get()));
+    }
+    else {
+        if (oid_is_equal(OID_X25519, s_algo) || oid_is_equal(OID_X448, s_algo)) {
+            SmartBA sba_otherkey, sba_otherspki;
+            ret = private_key_generate(s_algo, nullptr, &sba_otherkey);
+            if (ret == RET_OK) ret = private_key_get_spki(sba_otherkey.get(), &sba_otherspki);
+            if (ret == RET_OK) ret = private_key_ecdh(false, baPrivkey, sba_otherspki.get(), &sba_first);
+            if (ret == RET_OK) ret = private_key_ecdh(false, sba_otherkey.get(), sba_spki.get(), &sba_second);
+            ba_free_private(sba_otherkey.pop());
+        }
+        else {
+            SmartBA sba_kemct;
+            SubjectPublicKeyInfo_t* spki = (SubjectPublicKeyInfo_t*)asn_decode_ba_with_alloc(get_SubjectPublicKeyInfo_desc(), sba_spki.get());
+            ret = (spki) ? asn_encode_ba(get_AlgorithmIdentifier_desc(), &spki->algorithm, &sba_algoid) : RET_CM_GENERAL_ERROR;
+            asn_free(get_SubjectPublicKeyInfo_desc(), spki);
+            if (ret == RET_OK) ret = spki_encapsulate(sba_spki.get(), &sba_kemct, &sba_first);
+            if (ret == RET_OK) ret = private_key_decapsulate(baPrivkey, sba_algoid.get(), sba_kemct.get(), &sba_second);
+        }
+        const bool is_same = (ret == RET_OK) && !sba_first.empty() && (ba_cmp(sba_first.get(), sba_second.get()) == 0);
+        ba_free_private(sba_first.pop());
+        ba_free_private(sba_second.pop());
+        if (ret != RET_OK) {
+            SET_ERROR(ret);
+        }
+        if (!is_same) {
+            SET_ERROR(RET_CM_INVALID_KEY);
+        }
+    }
+
+cleanup:
+    ::free(s_algo);
+    ::free(s_param);
+    json_value_free(jv_signalgos);
+    return (ret == RET_VERIFY_FAILED) ? RET_CM_INVALID_KEY : ret;
+}   //  pairwise_consistency_test
+
 static CM_ERROR cm_session_create_key (
         CM_SESSION_API* session,
         const CM_JSON_PCHAR keyParam,
@@ -329,6 +417,9 @@ static CM_ERROR cm_session_create_key (
     param = json.getString("parameterId");
     const char* gen_keyalgo = (!oid_is_parent(OID_DSTU4145_WITH_DSTU7564, algo)) ? algo : OID_DSTU4145_PARAM_PB_LE;
     int ret = private_key_generate(gen_keyalgo, param, &sba_privkey);
+    if (ret != RET_OK) return ret;
+
+    ret = pairwise_consistency_test(sba_privkey.get());
     if (ret != RET_OK) return ret;
 
     return store_private_key(ss_ctx, algo, sba_privkey, sba_encodedfriendlyname, key);

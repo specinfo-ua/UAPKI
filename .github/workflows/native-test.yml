@@ -279,6 +279,10 @@ jobs:
           python3 library/test/crosscheck/crosscheck-cmp.py --lib build-native/uapki/libuapki.dylib
           python3 library/test/crosscheck/crosscheck-forged.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
           python3 library/test/crosscheck/crosscheck-validation.py --lib build-native/uapki/libuapki.dylib
+          python3 library/test/crosscheck/crosscheck-cms-attrs.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-dstu4145-params.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-ecdsa-default.py --lib build-native/uapki/libuapki.dylib --openssl "$(brew --prefix openssl@3)/bin/openssl"
+          python3 library/test/crosscheck/crosscheck-pss-salt.py --lib build-native/uapkic/libuapkic.dylib
 
       - name: HTTP client
         run: |

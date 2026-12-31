@@ -860,6 +860,19 @@ public partial class Uapki
 
         /// <summary>The certificate tells its status itself: the response is signed with its key, the CA does not confirm it; CERT_STATUS_BY_OCSP only</summary>
         public bool SignedBySubject { get; init; }
+
+        /// <summary>The certificates of the response (DER); CERT_STATUS_BY_OCSP only</summary>
+        public List<byte[]>? Certificates { get; init; }
+
+        /// <summary>The right of the responder to answer for the issuer (RFC 6960, 4.2.2.2): "AUTHORIZED", "NOT_AUTHORIZED";
+        /// "NOT_CHECKED" - the issuer or the certificate of the responder is not known; CERT_STATUS_BY_OCSP only</summary>
+        public string? ResponderAuthorization { get; init; }
+
+        /// <summary>The right of the responder is given by a trusted list; CERT_STATUS_BY_OCSP only</summary>
+        public bool ResponderByTrustList { get; init; }
+
+        /// <summary>The nonce of the response is the one of the request; null - the request has no nonce; CERT_STATUS_BY_OCSP only</summary>
+        public bool? NonceMatches { get; init; }
     }
 
     public class CertValidation

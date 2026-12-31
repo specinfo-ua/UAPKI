@@ -33,9 +33,9 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Один із підписів, створених викликом методу SIGN
+ * Підпис, створений методом SIGN або другим проходом BUILD_CMS_2PASS
  *
- * @param id       номер даних у запиті, перший - 0
+ * @param id       SIGN: номер даних у запиті, перший - 0
  * @param warnings зауваження, напр. СВС OCSP-відповідача не вкладено (обмеження розміру)
  */
 public record SignedDocument(

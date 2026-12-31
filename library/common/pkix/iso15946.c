@@ -190,7 +190,7 @@ size_t iso15946_kek_size (
 }
 
 //  ANSI X9.63 KDF (SEC 1, 3.6.1) over ECC-CMS-SharedInfo (RFC 5753, 7.2): K = Hash(Z || counter || SharedInfo) || ...
-static int x963_kdf (
+static int x963_kek (
         const HashAlg hashAlgo,
         const char* oidWrapAlgo,
         const ByteArray* baEntityInfo,
@@ -199,51 +199,18 @@ static int x963_kdf (
 )
 {
     int ret = RET_OK;
-    HashCtx* ctx = NULL;
     ByteArray* ba_sharedinfo = NULL;
-    ByteArray* ba_counter = NULL;
-    ByteArray* ba_block = NULL;
-    ByteArray* ba_secret = NULL;
     const size_t kek_size = iso15946_kek_size(oidWrapAlgo);
-    const size_t hash_size = hash_get_size(hashAlgo);
-    size_t offset = 0;
-    uint8_t counter[4] = { 0, 0, 0, 0 };
 
-    if ((kek_size == 0) || (hash_size == 0)) {
+    if ((kek_size == 0) || (hash_get_size(hashAlgo) == 0)) {
         SET_ERROR(RET_INVALID_PARAM);
     }
 
     DO(iso15946_encode_sharedinfo(oidWrapAlgo, baEntityInfo, (int)(kek_size * 8), &ba_sharedinfo));
-    CHECK_NOT_NULL(ba_secret = ba_alloc_by_len(kek_size));
-
-    while (offset < kek_size) {
-        const size_t len = (kek_size - offset < hash_size) ? (kek_size - offset) : hash_size;
-        counter[3]++;
-        CHECK_NOT_NULL(ba_counter = ba_alloc_from_uint8(counter, sizeof(counter)));
-        CHECK_NOT_NULL(ctx = hash_alloc(hashAlgo));
-        DO(hash_update(ctx, baZx));
-        DO(hash_update(ctx, ba_counter));
-        DO(hash_update(ctx, ba_sharedinfo));
-        DO(hash_final(ctx, &ba_block));
-        memcpy(ba_get_buf(ba_secret) + offset, ba_get_buf_const(ba_block), len);
-        offset += len;
-        ba_free(ba_counter);
-        ba_counter = NULL;
-        ba_free_private(ba_block);
-        ba_block = NULL;
-        hash_free(ctx);
-        ctx = NULL;
-    }
-
-    *baSecret = ba_secret;
-    ba_secret = NULL;
+    DO(x963_kdf(hashAlgo, baZx, ba_sharedinfo, kek_size, baSecret));
 
 cleanup:
-    hash_free(ctx);
     ba_free(ba_sharedinfo);
-    ba_free(ba_counter);
-    ba_free_private(ba_block);
-    ba_free_private(ba_secret);
     return ret;
 }
 
@@ -261,7 +228,10 @@ static int hkdf_kek (
     const size_t kek_size = iso15946_kek_size(oidWrapAlgo);
 
     DO(iso15946_encode_sharedinfo(oidWrapAlgo, baUkm, (int)(kek_size * 8), &ba_sharedinfo));
-    DO(hkdf_derive(hashAlgo, baUkm, baZx, ba_sharedinfo, kek_size, baSecret));
+    ret = hkdf_derive(hashAlgo, baUkm, baZx, ba_sharedinfo, kek_size, baSecret);
+    if (ret == RET_UNSUPPORTED) {
+        ret = RET_CM_UNSUPPORTED_KEY_DERIVATION_FUNC_ALG;
+    }
 
 cleanup:
     ba_free(ba_sharedinfo);
@@ -287,7 +257,7 @@ int iso15946_generate_secretc (
         return hkdf_kek(hashAlgo, oidWrapAlgo, baEntityInfo, baZx, baSecret);
     }
     if ((hashAlgo != HASH_ALG_DSTU7564_256) && (hashAlgo != HASH_ALG_GOST34311)) {
-        return x963_kdf(hashAlgo, oidWrapAlgo, baEntityInfo, baZx, baSecret);
+        return x963_kek(hashAlgo, oidWrapAlgo, baEntityInfo, baZx, baSecret);
     }
 
     //  The national KDF gives one hash value: a KEK of 256 bits
@@ -309,7 +279,8 @@ int iso15946_generate_secretc (
     else {
         CHECK_NOT_NULL(ba_hashdata = iso15946_get_not_zero(baZx));
         DO(hash_update(ctx, ba_hashdata));
-        ba_free(ba_hashdata);
+        ba_free_private(ba_hashdata);
+        ba_hashdata = NULL;
     }
 
     // Про затвердження Технічних специфікацій форматів криптографічних повідомлень. Захищені дані
@@ -329,7 +300,7 @@ int iso15946_generate_secretc (
 
 cleanup:
     hash_free(ctx);
-    ba_free(ba_hashdata);
+    ba_free_private(ba_hashdata);
     ba_free(ba_sharedinfo);
     return ret;
 }

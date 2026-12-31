@@ -32,6 +32,7 @@
 #include "uapkic.h"
 #include <vector>
 #include "oid-utils.h"
+#include "uapki-ns.h"
 
 
 namespace UapkiNS {
@@ -84,6 +85,23 @@ HashAlg signatureHashAlgo (
 HashAlg digestHashAlgo (
     const char* digestAlgo,
     const ByteArray* baParameters
+);
+//  The hash algorithm a request names by "digestAlgo" or "hashAlgo". id-shake256-len (RFC 8419, 2.3) is accepted as
+//  SHAKE256 with the output of 512 bits: with no parameter or with the parameter 512. The second form writes it in
+//  aidDigest as id-shake256 without parameters - the one name of this hash inside the library
+HashAlg digestAlgoOfRequest (
+    const char* digestAlgo
+);
+HashAlg digestAlgoOfRequest (
+    AlgorithmIdentifier& aidDigest
+);
+//  The hash algorithm of what is made beside a signature with the digest algorithm aidDigest: the imprints of its time-stamps,
+//  the hashes of certificates and of references. The same algorithm, but SHAKE is not used as a hash there: SHA3-256 instead
+//  of SHAKE128, SHA3-512 instead of SHAKE256
+int auxDigestAlgo (
+    const AlgorithmIdentifier& aidDigest,
+    HashAlg& hashAlgo,
+    AlgorithmIdentifier& aidHash
 );
 //  For a signature algorithm that signs the message itself (ML-DSA): the message representative mu of the data -
 //  the value that takes the place of the hash of the data when the key signs or the signature is verified

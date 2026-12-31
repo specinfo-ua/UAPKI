@@ -1093,6 +1093,7 @@ int dstu8845_generate_key(size_t key_len, ByteArray **key)
     int ret = RET_OK;
     ByteArray* k = NULL;
 
+    CHECK_PARAM(key != NULL);
     if ((key_len != 32) & (key_len != 64)) {
         SET_ERROR(RET_INVALID_KEY_SIZE);
     }

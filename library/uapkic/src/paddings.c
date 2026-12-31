@@ -42,6 +42,7 @@ int make_pkcs7_padding(const ByteArray *data, uint8_t block_len, ByteArray **dat
 
     CHECK_PARAM(data != NULL);
     CHECK_PARAM(data_with_padding != NULL);
+    CHECK_PARAM(block_len != 0);
 
     padd_len = (uint8_t) (block_len - data->len % block_len);
 
@@ -102,6 +103,7 @@ int make_iso_7816_4_padding(const ByteArray *data, uint8_t block_len, ByteArray 
 
     CHECK_PARAM(data != NULL);
     CHECK_PARAM(data_with_padding != NULL);
+    CHECK_PARAM(block_len != 0);
 
     padd_len = (uint8_t) (block_len - data->len % block_len);
 

@@ -222,7 +222,109 @@ def statuses(k):
     freshness_of_policy(k)
     freshness_rule(k)
     cert_cache(k)
+    pseudonym_of_signer(k)
     crl_cache(k)
+
+def status_by_hashes(k):
+    """CERT_STATUS_BY_OCSP - службовий метод: відповідача досягнуто і відповідь розібрано - помилки немає, а у відповіді методу є сама
+    відповідь OCSP, сертифікати з неї, статус і оцінка: підпис, право відповідача (RFC 6960, 4.2.2.2), nonce. Ланцюжок до точки довіри
+    не будується. Помилка - лише коли результату немає. До кешу статус потрапляє лише з вірним підписом уповноваженого відповідача,
+    сертифікати відповіді до кешу сертифікатів не потрапляють"""
+    r = Responder(); delegate, stranger, sha1 = Cert("OCSP", ca, kind="ocsp"), Cert("Stranger"), "1.3.14.3.2.26"
+    answer = lambda by, status=GOOD: lambda asked: ocsp_response(basic_ocsp(by, signer, status, 0, 1, asked))
+    for path, by in (("ca", ca), ("delegate", delegate), ("stranger", stranger)): r.answers["/" + path] = answer(by)
+    hashes = dict(hashAlgo=sha1, issuerNameHash=digest(ca.subject, "sha1").hex(), issuerKeyHash=digest(ca.key.pub, "sha1").hex(), serialNumber="%X" % signer.serial)
+    by_id = lambda: dict(issuerCertId=b64(digest(ca.der)), serialNumber="%X" % signer.serial)
+    cached = lambda: [x.get("statusByOCSP", {}).get("status") for x in k.must("LIST_CERTS", showCertInfos=True)["certInfos"] if x["serialNumber"] == "%X" % signer.serial]
+    def ask(title, path, told, trusted=(root,), certs=(ca,), request=None, in_cache=None, **given):
+        """told: статус, оцінка підпису, право відповідача; in_cache - статус підписувача в кеші після виклику"""
+        k.init(trusted, certs, offline=False); before = k.must("LIST_CERTS")["count"]
+        e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + path, **dict(hashes if request is None else request, **given))
+        got = (x.get("status"), x.get("statusSignature"), x.get("responderAuthorization"))
+        k.c.chk("CERT_STATUS_BY_OCSP, %s: no error, %s" % (title, told), e == 0 and got == told, "%d %s %s" % (e, s, got))
+        k.c.chk("CERT_STATUS_BY_OCSP, %s: the response and its certificates are in the result" % title,
+                bool(x.get("bytes")) and len(x.get("certificates", [])) == len(x.get("certIds", [None])) and "thisUpdate" in x, sorted(x))
+        k.c.chk("CERT_STATUS_BY_OCSP, %s: the cache of certificates is as it was" % title, k.must("LIST_CERTS")["count"] == before, k.must("LIST_CERTS")["count"])
+        if in_cache is not None: k.c.chk("CERT_STATUS_BY_OCSP, %s: the status in the cache is %s" % (title, in_cache), cached() == in_cache, cached())
+        return x
+    RIGHT, NO_RIGHT, NOT_CHECKED = ("GOOD", "VALID", "AUTHORIZED"), ("GOOD", "VALID", "NOT_AUTHORIZED"), ("GOOD", "VALID", "NOT_CHECKED")
+    x = ask("by the hashes, the CA answers", "ca", RIGHT)
+    k.c.chk("CERT_STATUS_BY_OCSP, by the hashes, the CA answers: the certificate of the response is returned", x.get("certificates") == [b64(ca.der)], x.get("certificates"))
+    ask("by the hashes, the name of the issuer instead of its hash", "ca", RIGHT, issuerNameHash="", issuerBytes=b64(ca.subject))
+    ask("by the hashes, a delegated responder answers", "delegate", RIGHT)
+    ask("by the hashes, a stranger answers", "stranger", NO_RIGHT)
+    ask("by the hashes, the certificate of the CA is only in the response", "ca", RIGHT, certs=())
+    ask("by the hashes, the certificate of the CA is nowhere", "delegate", NOT_CHECKED, certs=())
+    ask("by the hashes, no trust anchor", "delegate", RIGHT, trusted=(), certs=(root, ca))
+    ask("by the hashes, no trust anchor, the certificate of the CA is only in the response", "ca", RIGHT, trusted=(), certs=())
+    ask("by the hashes, another hash of the key", "delegate", NOT_CHECKED, issuerKeyHash=digest(root.key.pub, "sha1").hex())
+    #  За сертифікатом видавця: ті самі оцінки, і до кешу статус записує лише вірна відповідь уповноваженого відповідача
+    ask("by the issuer certificate, a delegated responder answers", "delegate", RIGHT, certs=(ca, signer), request=by_id(), in_cache=["GOOD"])
+    ask("by the issuer certificate, a stranger answers", "stranger", NO_RIGHT, certs=(ca, signer), request=by_id(), in_cache=[None])
+    ask("by the issuer certificate, no trust anchor", "delegate", RIGHT, trusted=(), certs=(ca, signer), request=by_id(), in_cache=["GOOD"])
+    ask("by the hashes, a delegated responder answers, the certificate is in the cache", "delegate", RIGHT, certs=(ca, signer), in_cache=["GOOD"])
+    ask("by the hashes, a stranger answers, the certificate is in the cache", "stranger", NO_RIGHT, certs=(ca, signer), in_cache=[None])
+    r.answers["/revoked"] = lambda asked: ocsp_response(basic_ocsp(delegate, signer, revoked(-1, 1), 0, 1, asked))
+    x = ask("by the issuer certificate, revoked", "revoked", ("REVOKED", "VALID", "AUTHORIZED"), certs=(ca, signer), request=by_id(), in_cache=["REVOKED"])
+    k.c.chk("CERT_STATUS_BY_OCSP, revoked: the time of the revocation is told", "revocationTime" in x and "revocationReason" in x, sorted(x))
+    #  Підпис: не вірний; не перевірявся - сертифіката відповідача немає ні у відповіді, ні в кеші
+    def broken(asked): p = children(basic_ocsp(delegate, signer, GOOD, 0, 1, asked)); s = bytearray(p[2]); s[20] ^= 1; return ocsp_response(seq(p[0], p[1], bytes(s), p[3]))
+    r.answers["/broken"] = broken
+    r.answers["/bare"] = lambda asked: ocsp_response(seq(*children(basic_ocsp(delegate, signer, GOOD, 0, 1, asked))[:3]))
+    x = ask("by the issuer certificate, the response is changed", "broken", ("GOOD", "INVALID", "AUTHORIZED"), certs=(ca, signer), request=by_id(), in_cache=[None])
+    k.init((root,), (ca, signer), offline=False); e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "bare", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, the certificate of the responder is not known: no error, the signature is not verified, the right is not checked",
+            e == 0 and (x.get("status"), x.get("statusSignature"), x.get("responderAuthorization"), x.get("certificates")) == ("GOOD", "INDETERMINATE", "NOT_CHECKED", []) and cached() == [None], "%d %s %s" % (e, s, x))
+    #  nonce: невідповідність - поле, а не помилка; без nonce в запиті поля немає
+    r.answers["/no-nonce"] = lambda asked: ocsp_response(basic_ocsp(delegate, signer, GOOD, 0, 1, (asked[0], [])))
+    for path, matches in (("delegate", True), ("no-nonce", False)):
+        e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + path, nonceLen=16, **by_id())
+        k.c.chk("CERT_STATUS_BY_OCSP with a nonce, the response %s: no error, nonceMatches is %s" % ("has it" if matches else "has none", matches),
+                e == 0 and x.get("nonceMatches") is matches and x.get("status") == "GOOD", "%d %s %s" % (e, s, x.get("nonceMatches")))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "delegate", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP without a nonce: no nonceMatches", e == 0 and "nonceMatches" not in x, "%d %s %s" % (e, s, sorted(x)))
+    #  До кешу: відповідь без nonce запиту не потрапляє; видана раніше за ту, що в кеші, її не заміняє; з відповіддю зберігаються її
+    #  thisUpdate і nextUpdate - задану свіжість вона задовольняє, і перевірка підпису відповідача більше не питає
+    k.init((root,), (ca, signer), offline=False); e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "no-nonce", nonceLen=16, **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP with a nonce, the response has none: the status does not get to the cache", e == 0 and cached() == [None], "%d %s %s" % (e, s, cached()))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "delegate", nonceLen=16, **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP with a nonce, the response has it: the status gets to the cache", e == 0 and cached() == ["GOOD"], "%d %s %s" % (e, s, cached()))
+    r.answers["/older"] = lambda asked: ocsp_response(basic_ocsp(delegate, signer, GOOD, -0.01, 1, asked))
+    k.init((root,), (ca, signer), offline=False); k.must("CERT_STATUS_BY_OCSP", url=r.url + "revoked", **by_id()); e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "older", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, a response issued earlier than the cached one: told as it is, the cache keeps the later one",
+            e == 0 and x.get("status") == "GOOD" and cached() == ["REVOKED"], "%d %s %s %s" % (e, s, x.get("status"), cached()))
+    count = [0]; asked_cert = Cert("Signer", ca, [OCSP_URL(r.url + "count")])
+    def counted(asked): count[0] += 1; return ocsp_response(basic_ocsp(delegate, asked_cert, GOOD, 0, 1, asked))
+    r.answers["/count"] = counted
+    k.init((root,), (ca, asked_cert), CLEAN, offline=False); k.must("CERT_STATUS_BY_OCSP", url=r.url + "count", issuerCertId=b64(digest(ca.der)), serialNumber="%X" % asked_cert.serial)
+    e, s, x = k.c.call("VERIFY", signature={"bytes": b64(signed(asked_cert).encode())}, options={"validationType": "FULL-ETSI", "validationPolicy": {"revocationFreshness": 7200}})
+    got = (x.get("signatureValidationReports") or [{}])[0].get("signatureValidationStatus", {}).get("mainIndication")
+    k.c.chk("CERT_STATUS_BY_OCSP: the cached response has its thisUpdate - VERIFY with revocationFreshness 7200 passes by it and does not ask the responder again",
+            got == "TOTAL-PASSED" and count[0] == 1, "%s, asked %d" % (got, count[0]))
+    #  Сертифікат відповіді, якого бібліотека не читає: повертається як є, помилки немає
+    unread = Cert("Unread", ca, [ext("2.5.29.14", b"\x01\x02")], base=[])
+    def with_unread(asked): p = children(basic_ocsp(delegate, signer, GOOD, 0, 1, asked)); return ocsp_response(seq(p[0], p[1], p[2], der(0xa0, seq(delegate.der, unread.der))))
+    r.answers["/unread"] = with_unread
+    k.init((root,), (ca, signer), offline=False); e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "unread", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, a certificate of the response is not read: no error, it is returned, the response is judged",
+            e == 0 and x.get("certificates") == [b64(delegate.der), b64(unread.der)] and (x.get("status"), x.get("statusSignature"), x.get("responderAuthorization")) == RIGHT, "%d %s %s" % (e, s, sorted(x)))
+    #  Результату немає: відповідь не про той сертифікат, про який запитано (RFC 6960, 3.2, умова 1), статус відповіді не successful, відповідь не розбирається,
+    #  відповідач не відповідає, хибні параметри. Що отримано від відповідача, є у відповіді методу й тоді
+    other = Cert("Signer 2", ca); r.answers["/other"] = lambda asked: ocsp_response(basic_ocsp(delegate, other, GOOD, 0, 1))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "other", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, the response is about another certificate: OCSP_RESPONSE_INVALID, the response and its certificates are in the result",
+            s == "OCSP_RESPONSE_INVALID" and bool(x.get("bytes")) and x.get("certificates") == [b64(delegate.der)] and "status" not in x, "%d %s %s" % (e, s, sorted(x)))
+    r.answers["/later"] = lambda asked: seq(enum(3)); r.answers["/junk"] = lambda asked: b"junk"
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "later", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, the response is tryLater: OCSP_RESPONSE_NOT_SUCCESSFUL, the response is in the result",
+            s == "OCSP_RESPONSE_NOT_SUCCESSFUL" and x.get("responseStatus") == "TRY_LATER" and bool(x.get("bytes")) and "status" not in x, "%d %s %s" % (e, s, x))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "junk", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, the response is not parsed: OCSP_RESPONSE_INVALID", s == "OCSP_RESPONSE_INVALID" and "status" not in x, "%d %s %s" % (e, s, x))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "nobody", **by_id())
+    k.c.chk("CERT_STATUS_BY_OCSP, the responder does not answer: an error", e != 0 and "status" not in x, "%d %s %s" % (e, s, x))
+    e, s, x = k.c.call("CERT_STATUS_BY_OCSP", url=r.url + "delegate", issuerCertId=b64(digest(ca.der)))
+    k.c.chk("CERT_STATUS_BY_OCSP without the serial number: INVALID_PARAMETER", s == "INVALID_PARAMETER", "%d %s" % (e, s))
+    r.server.shutdown()
 
 class Raw:
     """Серійний номер, записаний саме цими октетами"""
@@ -302,6 +404,22 @@ def no_signed_attributes(k):
     k.c.chk("two signatures, the first has no signedAttrs: FULL", got[1:] == ["TOTAL-VALID"] and got[0] != "TOTAL-VALID", "%s %s" % (s, got))
     e, s, r = k.c.call("VERIFY", signature={"bytes": b64(data)}, options={"validationType": "FULL-ETSI"}); got = [x["signatureValidationStatus"]["mainIndication"] for x in r.get("signatureValidationReports", [])]
     k.c.chk("two signatures, the first has no signedAttrs: FULL-ETSI", e == 0 and got[1:] == ["TOTAL-PASSED"] and got[0] != "TOTAL-PASSED", "%s %s" % (s, got))
+
+def pseudonym_of_signer(k):
+    """Звіт FULL-ETSI: signerInformation має "pseudonym": true лише тоді, коли в імені власника сертифіката є атрибут pseudonym
+    (ETSI TS 119 102-2, 4.3.9.1; id-at-pseudonym - RFC 5280, додаток A.1, { id-at 65 })"""
+    named = Cert("Named", ca, subject=seq(sets(seq(oid("2.5.4.6"), der(0x13, b"UA"))), sets(seq(oid("2.5.4.65"), utf8("Kobzar"))), sets(seq(oid("2.5.4.3"), utf8("Named")))))
+    multi = Cert("Multi", ca, subject=seq(sets(seq(oid("2.5.4.3"), utf8("Multi")), seq(oid("2.5.4.65"), utf8("Kobzar")))))
+    empty = Cert("Empty", ca, subject=seq(sets(seq(oid("2.5.4.3"), utf8("Empty"))), sets(seq(oid("2.5.4.65"), utf8("")))))
+    for title, cert, data, want in (("a subject with the pseudonym", named, signed(named), True), ("the pseudonym in an RDN of two attributes", multi, signed(multi), True),
+                                    ("a subject without the pseudonym", signer, signed(signer), None), ("an empty pseudonym", empty, signed(empty), None),
+                                    ("XML: a subject with the pseudonym", named, XadesOf(named), True), ("XML: a subject without the pseudonym", signer, XadesOf(signer), None)):
+        k.init(**world()); r = k.must("VERIFY", signature={"bytes": b64(data.encode())}, options={"validationType": "FULL-ETSI"})["signatureValidationReports"][0]
+        got = r["signatureValidationStatus"]["mainIndication"], r.get("signerInformation", {}).get("signer"), r.get("signerInformation", {}).get("pseudonym")
+        k.c.chk("signerInformation.pseudonym: %s" % title, got == ("TOTAL-PASSED", cert.cn, want), got)
+    #  Без точки довіри: ознака береться із сертифіката підписувача
+    k.init(trusted=()); r = k.must("VERIFY", signature={"bytes": b64(signed(named).encode())}, options={"validationType": "FULL-ETSI"})["signatureValidationReports"][0]
+    k.c.chk("signerInformation.pseudonym: no path to a trust anchor", r.get("signerInformation", {}).get("pseudonym") is True, r.get("signerInformation"))
 
 def policy_of_init(k):
     """validationPolicy методу INIT діє для FULL-ETSI, якщо запит не задає політики"""
@@ -397,6 +515,17 @@ def freshness_rule(k):
     for policy in (DEFAULT, number(7200), number(0)):
         got = result(told, policy, gone)
         k.c.chk("freshness, the certificate of the OCSP responder by a CRL that is out of date at the signature time, the policy %s: not passed" % json.dumps(policy), got[0] != OK[0], got)
+    #  СВС про підписувача, час наступного оновлення якого настав до позначки часу підпису: про скасування після нього він не знає. Він не
+    #  придатний і тоді, коли свіжості не задано, і в перевірці на минулий час (сертифікат уже не діє, є архівна позначка)
+    out = Crl(ca, this=AT - 2, next=AT - 1); ended = Cert("Signer", ca, end=AT + 5)
+    for title, cert in (("", signer), (", the certificate is expired", ended)):
+        kinds = (("in the signature", Cades(cert, [cert], [out]).stamp(tsa, AT), [Crl(root)]),
+                 ("in the signature with an archive time-stamp", signed(cert, AT).ocsp_values([ca, tsa, root], [out], []).archive(tsa, AT + 4), [Crl(root)]),
+                 ("known to the library", signed(cert, AT), [Crl(root), out]))
+        for kind, signature, crls in kinds:
+            for policy in (DEFAULT, STRICT):
+                got = result(signature, policy, crls)
+                k.c.chk("freshness, a CRL %s that is out of date before the signature time-stamp%s, the policy %s: not passed" % (kind, title, policy), got[0] == "INDETERMINATE", got)
 
 def cert_cache(k):
     """Файли кешу сертифікатів: 8 знаків SKI і 16 знаків certId; різні сертифікати не перетирають один одного, перейменування нічого не втрачає"""
@@ -1132,6 +1261,10 @@ def xml_signatures(k):
                            ("a manifest, DataObjectFormat of its entry", X(*of_manifest(listed, Type=MANIFEST), formats=[data_format(entry)]), "XAdES-B-B"),
                            ("SigningCertificate", X(cert_refs=E("xades:SigningCertificate", None, cert_reference(signer))), "XAdES-B-B"), ("no SigningCertificateV2", X(cert_refs=None), "XMLDSig"), ("no SigningCertificateV2, KeyInfo is signed", X(signed_key, [one], key_info=ki, cert_refs=None), "XAdES-BES"), ("the properties are not signed", X(protected=False), "XMLDSig")):
         r = v("XML: %s" % title, s, YES, W, warning=NAMELESS if name == "XMLDSig" else None); got = full(s)[1]["signatureFormat"], r["signatureFormat"]; k.c.chk("XML: %s: %s" % (title, name), got == (name, name), got)
+    #  Базовий рівень - лише із сертифікатом підписувача в ds:KeyInfo (ETSI EN 319 132-1, 6.3, таблиця 2, вимога a)
+    for title, s, setup, name in (("KeyInfo has the signer and the CA", X(key_info=certs_info(ca, signer)), W, "XAdES-B-B"), ("KeyInfo has only the CA, the signer is known", X(**only_ca), world(certs=[signer]), "XAdES-BES"),
+                                  ("KeyInfo has no certificates, the signer is known", X(**no_certs), world(certs=[signer]), "XAdES-BES"), ("KeyInfo has only the CA, a time-stamp", X(**only_ca).stamp(tsa, -1), world(certs=[signer]), "XAdES-T")):
+        r = v("XML: the level, %s" % title, s, YES, setup); got = full(s, setup)[1]["signatureFormat"], r["signatureFormat"]; k.c.chk("XML: the level, %s: %s" % (title, name), got == (name, name), got)
 
     #  Значення, яке не має форми підпису, - неправильний підпис
     for title, value in (("63 octets", b64(X().raw[:63])), ("empty", ""), ("not Base64", BAD), ("one bit is changed", b64(X().raw[:-1] + bytes([X().raw[-1] ^ 1])))):
@@ -2065,7 +2198,7 @@ def main():
     a = argparse.ArgumentParser(description="The rules of the validation of signatures")
     a.add_argument("--lib", required=True); a.add_argument("--verbose", action="store_true"); a.add_argument("parts", nargs="*", help="A, B, C, D, E, F, G, H, I, J, X (all)")
     a = a.parse_args(); c = Ctx(a.lib, "openssl", a.verbose)
-    for name, part in (("A", statuses), ("B", paths), ("C", time_stamps), ("C", time_stamping_service), ("D", trust_lists), ("E", lists_and_policy), ("X", xml_signatures),
+    for name, part in (("A", statuses), ("A", status_by_hashes), ("B", paths), ("C", time_stamps), ("C", time_stamping_service), ("D", trust_lists), ("E", lists_and_policy), ("X", xml_signatures),
                        ("F", documents_of_others), ("F", known_data), ("F", certificates_in_time), ("F", bounds_of_work),
                        ("G", amount_of_work), ("G", data_without_trust), ("G", certificates_of_services), ("G", attributes_and_algorithms),
                        ("H", network_requests), ("H", present_status_of_tsa), ("H", policy_and_time), ("H", level_by_data),

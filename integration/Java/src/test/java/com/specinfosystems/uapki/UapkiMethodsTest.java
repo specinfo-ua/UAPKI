@@ -315,7 +315,7 @@ class UapkiMethodsTest {
         byte[] raw = signOne(SignSource.ofDigest(step1.digestBytes()), new SignParams(SignAlgo.DSTU4145_KUPYNA256).setSignatureFormat(SignatureFormat.RAW));
         byte[] twoPass = u.buildCmsStep2(new CmsStep2Params(step1.bytes(), SignatureFormat.CADES_BES, SignAlgo.DSTU4145_KUPYNA256, raw, HashAlgo.KUPYNA256)
                 .setCertId(certId).setContent(data).setIncludeCert(true).setIgnoreCertStatus(true)
-                .setUnsignedAttributes(List.of(new AttributeInfo("1.2.3.6", attribute))));
+                .setUnsignedAttributes(List.of(new AttributeInfo("1.2.3.6", attribute)))).bytes();
         signature = u.verify(twoPass, null, structure).signatureInfos().get(0);
         assertEquals(OID_DATA, step1.contentType());
         assertEquals(Instant.parse("2023-06-01T10:20:30Z"), signature.signingTime());

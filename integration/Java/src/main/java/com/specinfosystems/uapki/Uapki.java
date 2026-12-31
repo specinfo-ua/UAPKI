@@ -2406,11 +2406,15 @@ public final class Uapki implements AutoCloseable {
     }
 
     /**
-     * Другий прохід двопрохідного підпису PKCS#7 (BUILD_CMS_2PASS, step2): готовий підпис
+     * Другий прохід двопрохідного підпису PKCS#7 (BUILD_CMS_2PASS, step2): готовий підпис і зауваження до нього
      */
-    public byte[] buildCmsStep2(CmsStep2Params parameters) {
+    public SignedDocument buildCmsStep2(CmsStep2Params parameters) {
         checkInit();
-        return requireBytes(twoPassStep2("BUILD_CMS_2PASS", parameters, BytesOnly.class));
+        SignedDocument ret = twoPassStep2("BUILD_CMS_2PASS", parameters, SignedDocument.class);
+        //  Відповідь без підпису - не результат
+        if (ret.bytes().length == 0)
+            throw UapkiException.unexpectedResponse(null);
+        return ret;
     }
 
     /**

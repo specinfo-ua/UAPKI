@@ -120,10 +120,14 @@ UAPKIC_EXPORT int aes_init_ctr(AesCtx *ctx, const ByteArray *key, const ByteArra
 /**
  * Ініціалізує контекст для шифрування у режимі GCM.
  *
+ * Контекст - на одне повідомлення: одна синхропосилка з одним ключем використовується один раз
+ * (NIST SP 800-38D, розділ 8). Після aes_encrypt_mac або aes_decrypt_mac для наступного повідомлення
+ * потрібен новий виклик aes_init_gcm, інакше повертається RET_INVALID_CTX_MODE.
+ *
  * @param ctx контекст AES
  * @param key ключ шифрування
  * @param iv синхропосилка
- * @param tag_len розмір контрольної суми
+ * @param tag_len розмір імітовставки в октетах: 4, 8 або від 12 до 16 (NIST SP 800-38D, 5.2.1.2)
  * @return код помилки
  */
 UAPKIC_EXPORT int aes_init_gcm(AesCtx* ctx, const ByteArray* key, const ByteArray* iv, const size_t tag_len);
@@ -236,7 +240,7 @@ UAPKIC_EXPORT int aes_encrypt(AesCtx *ctx, const ByteArray *data, ByteArray **en
 UAPKIC_EXPORT int aes_decrypt(AesCtx *ctx, const ByteArray *encrypted_data, ByteArray **data);
 
 /**
- * Шифрування та вироблення імітовставки.
+ * Шифрування та вироблення імітовставки. У режимі GCM після цього виклику потрібен новий aes_init_gcm.
  *
  * @param ctx контекст AES
  * @param auth_data відкритий текст повідомлення
@@ -249,7 +253,7 @@ UAPKIC_EXPORT int aes_encrypt_mac(AesCtx* ctx, const ByteArray* auth_data, const
     ByteArray** mac, ByteArray** encrypted_data);
 
 /**
- * Розшифрування та забезпечення цілісності.
+ * Розшифрування та забезпечення цілісності. У режимі GCM після цього виклику потрібен новий aes_init_gcm.
  *
  * @param ctx контекст AES
  * @param auth_data відкритий текст повідомлення

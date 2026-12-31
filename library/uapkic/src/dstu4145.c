@@ -275,6 +275,24 @@ cleanup:
     return ret;
 }
 
+/* Випадкове ціле число за 6.3: L(n) - 1 випадкових бітів */
+static int dstu4145_rand(const WordArray *n, WordArray *a)
+{
+    ByteArray *bits = NULL;
+    int ret = RET_OK;
+
+    CHECK_NOT_NULL(bits = ba_alloc_by_len(n->len * WORD_BYTE_LENGTH));
+    DO(drbg_random(bits));
+    DO(wa_from_ba(bits, a));
+    int_truncate(a, int_bit_len(n) - 1);
+
+cleanup:
+
+    ba_free_private(bits);
+
+    return ret;
+}
+
 int dstu4145_sign(const EcCtx *ctx, const ByteArray *H, ByteArray **r, ByteArray **s)
 {
     if (self_test_require(SELF_TEST_ID_DSTU4145) != RET_OK) {
@@ -297,9 +315,10 @@ int dstu4145_sign(const EcCtx *ctx, const ByteArray *H, ByteArray **r, ByteArray
 
     CHECK_NOT_NULL(e = wa_alloc(ctx->params->n->len));
 
+    /* Розділ 11: e - випадкове число за 6.3, нульове не береться */
     do {
-        DO(int_rand(ctx->params->n, e));
-        ret = dstu4145_sign_internal(ctx, H, e, r, s);
+        DO(dstu4145_rand(ctx->params->n, e));
+        ret = int_is_zero(e) ? -1 : dstu4145_sign_internal(ctx, H, e, r, s);
     } while (ret == -1);
 
 cleanup:

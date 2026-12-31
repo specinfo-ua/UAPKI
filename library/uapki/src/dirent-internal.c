@@ -183,13 +183,26 @@ bool is_dir(const char *path)
 {
     bool is_dir = false;
     wchar_t *szPath = utf8_to_wchar(path);
-    DWORD dwAttrib = GetFileAttributes((LPCSTR)szPath);
+    DWORD dwAttrib = szPath ? GetFileAttributesW(szPath) : INVALID_FILE_ATTRIBUTES;
 
     is_dir = (dwAttrib != INVALID_FILE_ATTRIBUTES && (dwAttrib & FILE_ATTRIBUTE_DIRECTORY));
 
     free(szPath);
 
     return is_dir;
+}
+
+bool is_file(const char *path)
+{
+    bool is_file = false;
+    wchar_t *szPath = utf8_to_wchar(path);
+    DWORD dwAttrib = szPath ? GetFileAttributesW(szPath) : INVALID_FILE_ATTRIBUTES;
+
+    is_file = (dwAttrib != INVALID_FILE_ATTRIBUTES && !(dwAttrib & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)));
+
+    free(szPath);
+
+    return is_file;
 }
 
 #ifdef __cplusplus
@@ -202,8 +215,13 @@ bool is_dir(const char *path)
 bool is_dir(const char *path)
 {
     struct stat path_stat;
-    stat(path, &path_stat);
-    return S_ISDIR(path_stat.st_mode) != 0;
+    return (stat(path, &path_stat) == 0) && (S_ISDIR(path_stat.st_mode) != 0);
+}
+
+bool is_file(const char *path)
+{
+    struct stat path_stat;
+    return (stat(path, &path_stat) == 0) && (S_ISREG(path_stat.st_mode) != 0);
 }
 
 #endif

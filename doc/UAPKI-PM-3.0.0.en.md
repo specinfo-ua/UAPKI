@@ -91,7 +91,7 @@ Table 2. List of library methods
 | 29    | REMOVE_CERT         | Remove a certificate from the certificate cache          | ST      |
 | 30    | VERIFY_CERT         | Certificate validation                              | MT      |
 | 31    | GENERATE_CERTBUNDLE | Generate a certificate bundle                      | IND      |
-| 32    | CERT_STATUS_BY_OCSP | Create an OCSP request and get an OCSP response | MT      |
+| 32    | CERT_STATUS_BY_OCSP | Create an OCSP request and get an OCSP response (a service method) | MT      |
 | 33    | ADD_CRL             | Add a CRL to the CRL cache                             | MT      |
 | 34    | CRL_INFO            | CRL information                                | MT      |
 | 35    | LIST_CRLS           | List of CRLs in the CRL cache                          | MT      |
@@ -513,7 +513,7 @@ In a browser the request has no If-None-Match and If-Modified-Since fields (they
 
 | **Field name** | **Type** | **Description**                                                                                                                                                                                                                                               |
 | -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| nonceLen       | Integer | Length of the one-time random number in the OCSP<br>request. Value range: 0, 8..64. If the value<br>equals 0 or is out of range, the<br>random number in the OCSP request is not used.<br>Optional, default is 20 |
+| nonceLen       | Integer | Length of the one-time random number in the OCSP<br>request. Value range: 0, 8..64. If the value<br>equals 0 or is out of range, the<br>random number in the OCSP request is not used.<br>Optional, default is 32 (RFC 9654, 2.1) |
 | cacheTime      | Integer | Time (seconds) an OCSP response without nextUpdate is taken<br>from the cache: up to thisUpdate + cacheTime; a response<br>with nextUpdate is taken from the cache up to nextUpdate. A<br>response older than that is not cached.<br>Optional, default is 1800 |
 | maxFreshness   | Integer | Maximum freshness (seconds) of an OCSP response without<br>nextUpdate when verifying a signature (ETSI EN 319 102-1, 5.2.5):<br>the response is used if thisUpdate > validation time - maxFreshness;<br>a response with nextUpdate - if nextUpdate > validation time.<br>It should be greater than cacheTime for the signatures of the<br>library to pass the verification. A response obtained from<br>the server is rejected if it is not fresh at the current time.<br>This is the default of the library: it applies when no freshness<br>is given (a validation policy without "revocationFreshness"); a<br>number that is given does not depend on it.<br>Optional, default is 7200 |
 | responderCrlEmbedMaxSize | Integer | The largest size (bytes) of a CRL of an OCSP responder without<br>id-pkix-ocsp-nocheck embedded into a CAdES-B-LT/B-LTA signature<br>(a limit of the size of the signature). A bigger CRL is used for<br>the validation but not embedded, and such a signature is not a<br>complete B-LT (ETSI EN 319 122-1, table 1, requirement o).<br>Optional, default is 10240 |
@@ -717,7 +717,7 @@ The fields countLists, countRefusedLists and countListsNextUpdatePassed are pres
     },
     "crlCache": { "path": "C:/uapki/certs/crls/" },
     "offline": false,
-    "ocsp": { "nonceLen": 20 },
+    "ocsp": { "nonceLen": 32 },
     "tsp": {
       "certReq": true,
       "forced": true,
@@ -741,7 +741,7 @@ The fields countLists, countRefusedLists and countListsNextUpdatePassed are pres
     "countCmProviders": 3,
     "cmProviders": { "requested": 3, "loaded": 3, "failed": [] },
     "offline": false,
-    "ocsp": { "nonceLen": 20 },
+    "ocsp": { "nonceLen": 32, "cacheTime": 1800, "maxFreshness": 7200, "responderCrlEmbedMaxSize": 10240 },
     "proxy": { "url": "" },
     "tsp": {
       "certReq": true,
@@ -750,7 +750,10 @@ The fields countLists, countRefusedLists and countListsNextUpdatePassed are pres
       "policyId": "1.2.804.2.1.1.1.2.3.1",
       "url": "http://url_ca/services/tsp/"
     },
-    "validationByCrl": false
+    "validationByCrl": false,
+    "timeStampOrderTolerance": 0,
+    "trustListOcspResponders": true,
+    "validationPolicy": "UkraineDefault"
   }
 }
 ```
@@ -1024,6 +1027,8 @@ The method has three mandatory input parameters ("provider", "storage" and "pass
 The PKCS12 provider has a specific parameter — "openParams", which is optional. It can be used when creating a file container or when working with keys stored not in a file but in RAM. The special "in memory" mode allows using the content of a PKCS12-format file located in RAM instead of working with a file on disk. To use the "in memory" mode, specify the keyword "file://memory" in the "storage" parameter, set the "mode" parameter to "RO" (other modes are not supported), and provide the file content in base64 encoding in the "bytes" field of the "openParams" parameter.
 
 When creating new PKCS#12 file containers, the values of the "bagCipher", "bagKdf", "macAlgo" and "iterations" parameters can be set in the "createPfx" field of the "openParams" parameter. If the "createPfx" field is not set, the provider will use the default parameter values. If the "createPfx" field is set, all four parameters are mandatory: a missing or unsupported value of any of them results in an error.
+
+An existing PKCS#12 file is opened with the number of iterations it has; a file without the iterations field in MacData has one iteration (RFC 7292, section 4). Everything the provider writes to such a file (a new key, a change of the password) has at least 10000 iterations. The protection of a key that was already in the file changes only with a change of the password.
 
 ### Default "createPfx" parameters
 
@@ -1379,6 +1384,8 @@ Input parameters: none.
 ## CREATE_KEY method
 
 The method is intended for creating a new key on the open storage. The parameters with which a key can be created are determined when the storage is opened. If the method completes successfully, the new key becomes the currently selected key on the storage.
+
+The PKCS12 provider checks the generated key pair before it is written (FIPS 140-3 IG 10.3.A): a signature key signs, and the signature is verified with the public key; an X25519 or X448 key agrees on a shared secret with another pair from both sides; an ML-KEM or DSTU 8961 key decapsulates the secret encapsulated with its public key; for an SLH-DSA key PK.seed of the private and the public keys is compared. If the check fails, the error RET_CM_INVALID_KEY (0x041D) is returned and the key is not written to the storage.
 
 ### Structure of the parameters field in the request
 
@@ -1839,6 +1846,10 @@ A key of the PKCS11 provider with the algorithm EdDSA, ML-DSA, SLH-DSA or DSTU 9
 
 An SLH-DSA key (FIPS 205) of the PKCS12 provider, and of the PKCS11 provider if the device has the mechanism CKM_SLH_DSA (PKCS #11 3.2), signs the data itself (the pure mode, an empty context) and, as EdDSA, has no ready message representative: the method DIGEST with such a "signAlgo" returns an error, and the method VERIFY for the format RAW takes the data from the field "content" only. The identifier of the key, which is the identifier of the signature algorithm as well, names the parameter set (RFC 9909): "2.16.840.1.101.3.4.3.20" – "…3.25" for SLH-DSA-SHA2-128s, 128f, 192s, 192f, 256s, 256f and "…3.26" – "…3.31" for SLH-DSA-SHAKE in the same order. The sets "s" give a shorter signature (7856, 16224 and 29792 bytes), the sets "f" a longer one (17088, 35664 and 49856 bytes), but they sign tens of times faster. In CMS and CAdES the content, when "digestAlgo" is not given, is hashed with the hash function of the parameter set (RFC 9814): SHA-256 for SHA2-128, SHA-512 for SHA2-192 and SHA2-256, SHAKE128 for SHAKE-128, SHAKE256 for SHAKE-192 and SHAKE-256; a hash shorter than 32, 48 and 64 bytes for the sets 128, 192 and 256 respectively is refused (the error INVALID_PARAMETER).
 
+When the content of a CMS or CAdES signature is hashed with SHAKE (Ed448; SLH-DSA-SHAKE without "digestAlgo"), the digestAlgorithm field is id-shake256-len with the parameter 512 for Ed448 (RFC 8419, 3.1) and id-shake128 or id-shake256 without parameters for SLH-DSA (RFC 9814, section 4). Everything else that is hashed for such a signature – the certificate in the signingCertificateV2 attribute, the signature policy, the imprints of the content, signature and archive time-stamps, the index of the archive time-stamp (ats-hash-index-v3), the references of CAdES-C – has the hash function SHA3-256 instead of SHAKE128 and SHA3-512 instead of SHAKE256. With the other hash functions the algorithm there is the one of digestAlgorithm. The imprint of a content time-stamp and of an archive time-stamp is a hash of the content itself, so with SHAKE they need the content: if the data is given by its hash ("isDigest"), the error CONTENT_NOT_PRESENT is returned. EU DSS 6.5.2 reads an Ed448 signature with id-shake256-len; OpenSSL 3.6 and 4.1 do not verify such a CMS signature (unknown digest algorithm).
+
+To the signed attributes of an ML-DSA or SLH-DSA signature (CMS and CAdES) the library adds the CMSAlgorithmProtection attribute (RFC 6211, section 2) with the digestAlgorithm and signatureAlgorithm fields of this signature (RFC 9882, section 4; RFC 9814, section 5). It does not add it to the signatures of other algorithms; an application may give it in "signedAttributes" ("type" – "1.2.840.113549.1.9.52").
+
 Additional signature parameters can be specified in the options (the "options" field).
 
 A signature is created only with a certificate whose status is "GOOD": if the key owner's certificate (or a CA certificate of its chain, or the time-stamp certificate) is revoked, the error CERT_STATUS_REVOKED is returned; if its status is undetermined (the OCSP response "UNKNOWN") - CERT_STATUS_UNKNOWN. The same applies to the certificate of an OCSP responder whose status has to be checked (no id-pkix-ocsp-nocheck, and no trusted list names the certificate as an OCSP service): if it is not "GOOD", the error OCSP_RESPONSE_VERIFY_FAILED is returned.
@@ -1848,6 +1859,12 @@ The answer of a time-stamping service is accepted if its token has one signature
 When the "ignoreCertStatus" parameter is set to true, the status of the key owner's certificate (and of the time-stamp certificate) will not be checked during signing. This option is available only for the CMS, CAdES-BES and CAdES-T signature formats; for other CAdES signature formats it will be ignored. For the CMS format the status is checked if the certificate is added to the signature ("includeCert"). For the RAW format the status of the certificate is not checked.
 
 The certificate of the signer must have digitalSignature or nonRepudiation (contentCommitment) in the keyUsage extension, otherwise the error INVALID_KEY_USAGE is returned. The same error is given by the certificate of a time-stamping service that has no extended key usage id-kp-timeStamping, or has the keyUsage extension with neither of these two values (RFC 5280, 4.2.1.12), when its status is checked.
+
+A certificate with the extended key usage id-kp-timeStamping or id-kp-OCSPSigning does not sign documents (RFC 5280, 4.2.1.12): the error INVALID_KEY_USAGE is returned. A certificate with id-kp-timeStamping signs only a content of the type TSTInfo ("type" – "1.2.840.113549.1.9.16.1.4"; RFC 3161, 2.3). A certificate with one of these two key purposes does not sign a document whatever other values its extended key usage has. Other values of the extended key usage, and a certificate without this extension, do not restrict the signer. The rule is applied to a signature that is made with the certificate (CAdES, XAdES, CMS with "includeCert"), and to CMS without "includeCert" if the certificate of the selected key is in the certificate cache. The same in the second pass of the BUILD_CMS_2PASS method: for CMS with "keyId" and without "certId" - if the certificate of that key is in the certificate cache.
+
+The signingCertificateV2 attribute of a CAdES signature holds the hash of the signer certificate and the issuerSerial field – the name of the issuer and the serial number of the certificate.
+
+The type of the signed data (ETSI EN 319 122-1 V1.3.1, 5.2.4.2 and 6.3, requirement t) is named by an application with the mime-type attribute, which it gives in "signedAttributes": "type" – "0.4.0.1733.2.1", "bytes" – the DER encoding of a UTF8String with the MIME type, for example "DA9hcHBsaWNhdGlvbi9wZGY=" for "application/pdf". The library itself does not add this attribute.
 
 When the "checkTrustedRoot" parameter is set to true, the status check of the key owner's certificate (and of the time-stamp certificate) requires the certificate chain to end in a trusted root certificate, otherwise the error CERT_NOT_TRUSTED is returned. Default false: whether to trust is decided by the one who verifies the signature. If the status is not checked ("ignoreCertStatus"), the parameter has no effect.
 
@@ -1861,7 +1878,7 @@ The value 0: after the signature time-stamp is obtained the library obtains the 
 
 The certificate of an OCSP responder that a trusted list names as an OCSP service provided at the time of signing is not checked for revocation - with this parameter and without it, as in the VERIFY method (see "Trusted lists and the speed of validation"). With this parameter the status of the certificate of another OCSP responder without the id-pkix-ocsp-nocheck extension is determined as the VERIFY method determines it: by OCSP if the certificate names the address of a responder, otherwise by CRL. An OCSP response about it is judged by the same rule as the data about the other certificates. For a CRL it is enough to be in force at the time the freshness is counted for (its next update time is not reached), whatever the value of the parameter, 0 as well: a CRL of the cache that is in force is not downloaded again, and a CRL whose next update time has passed is not used (the error CRL_EXPIRED).
 
-The data the status is determined by after the time-stamp goes to the signature (CAdES-C, CAdES-XL, CAdES-A, CAdES-B-LT, CAdES-B-LTA). For the formats CAdES-B-LT and CAdES-B-LTA the signature is then validated as in the AUGMENT_CMS method, and all the data of that validation that goes to the signature has to meet the freshness, otherwise the error CERT_STATUS_UNKNOWN is returned. For the format CAdES-T, which holds no validation data, the same check of the status decides whether the signature is returned. The formats CAdES-XL and CAdES-A require the status data of the certificate of the key owner and of the CA certificates of its chain (RFC 5126, 6.2.2 and 6.3.4) and do not require the data of a time-stamping service, whereas CAdES-B-LT and CAdES-B-LTA require the latter as well (ETSI EN 319 122-1, 6.3, requirement o). Therefore for CAdES-XL and CAdES-A data on the status of the certificate of a time-stamping service that does not meet the freshness after the time-stamp, or is not obtained again, for any reason but a revocation (also when the OCSP response is "UNKNOWN"), is not an error: the status of the service is already determined as "GOOD" right after the time-stamp is obtained, and the errors of that first check (CERT_STATUS_REVOKED, CERT_STATUS_UNKNOWN) remain; as without the parameter when the status of a service named by a trusted list is not obtained, the signature is made, the status data of that service is not embedded, and the "warnings" field has the remark "THE REVOCATION STATUS OF THE TSA CERTIFICATE IS NOT EMBEDDED"; when such a signature is verified, the status of the service is told by the trusted list or is obtained by the one who verifies. A certificate of the service that is revoked is the error CERT_STATUS_REVOKED in every format. For CAdES-T, CAdES-B-LT and CAdES-B-LTA such data is the error CERT_STATUS_UNKNOWN. The status of a time-stamping service named by a trusted list (the service "TSA/QTST") is told by the list; the parameter concerns only the OCSP response about its certificate that goes to CAdES-XL and CAdES-A.
+The data the status is determined by after the time-stamp goes to the signature (CAdES-C, CAdES-XL, CAdES-A, CAdES-B-LT, CAdES-B-LTA). For the formats CAdES-B-LT and CAdES-B-LTA the signature is then validated as in the AUGMENT_CMS method, and all the data of that validation that goes to the signature has to meet the freshness, otherwise the error CERT_STATUS_UNKNOWN is returned. For the format CAdES-T, which holds no validation data, the same check of the status decides whether the signature is returned. The formats CAdES-XL and CAdES-A require the status data of the certificate of the key owner and of the CA certificates of its chain (RFC 5126, 6.2.2 and 6.3.4) and do not require the data of a time-stamping service, whereas CAdES-B-LT and CAdES-B-LTA require the latter as well (ETSI EN 319 122-1, 6.3, requirement o). Therefore for CAdES-XL and CAdES-A data on the status of the certificate of a time-stamping service that does not meet the freshness after the time-stamp, or is not obtained again, for any reason but a revocation (also when the OCSP response is "UNKNOWN"), is not an error: the status of the service is already determined as "GOOD" right after the time-stamp is obtained, and the errors of that first check (CERT_STATUS_REVOKED, CERT_STATUS_UNKNOWN) remain; as without the parameter when the status of a service named by a trusted list is not obtained, the signature is made, the status data of that service is not embedded, and the "warnings" field has the remark "THE REVOCATION STATUS OF THE TSA CERTIFICATE IS NOT EMBEDDED"; when such a signature is verified, the status of the service is told by the trusted list or is obtained by the one who verifies. A certificate of the service that is revoked is the error CERT_STATUS_REVOKED in every format. For CAdES-T, CAdES-B-LT and CAdES-B-LTA such data is the error CERT_STATUS_UNKNOWN. The status of a time-stamping service named by a trusted list (the service "TSA/QTST") is told by the list; the parameter concerns only the OCSP response about its certificate that goes to CAdES-XL and CAdES-A. CAdES-XL and CAdES-A have the same remark without the parameter as well, when the status of the certificate of a time-stamping service is determined by a CRL only: the attributes of these formats hold OCSP responses, and the CRL is not embedded.
 
 The errors: a certificate turns out to be revoked - CERT_STATUS_REVOKED; the data does not meet the freshness - CERT_STATUS_UNKNOWN; the data is not obtained - the error of the request (CONNECTION_ERROR if an OCSP responder does not respond, CRL_NOT_DOWNLOADED if a CRL is not downloaded). In the offline mode the formats with a signature time-stamp give the error OFFLINE_MODE, as without the parameter. The response has no signature then. The parameter is not accepted together with "ignoreCertStatus" set to true (for the formats that option is available for) and for a signature made without the certificate (the RAW format, CMS without "includeCert"): the error INVALID_PARAMETER is returned, as for a value that is not an integer from 0 to 86400. Without the parameter the freshness is not checked: the status of the key owner's certificate is determined before the signature only.
 
@@ -1902,7 +1919,7 @@ The XML document is read with the limits described in the section "Signature of 
 | ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
 | signatureFormat  | String  | Signature format:<br>"RAW", "CMS", "CAdES-BES", "CAdES-T", "CAdES-C",<br>"CAdES-XL", "CAdES-A", "CAdES-B-LT", "CAdES-B-LTA";<br>of an XML document — "XAdES-B-B", "XAdES-B-T", "XAdES-B-LT",<br>"XAdES-B-LTA" (see "XAdES formats") |
 | signAlgo         | OID     | Signature algorithm identifier. Optional                                                                                |
-| digestAlgo       | OID     | Digest algorithm identifier. Optional.<br>For the RSASSA-PSS signature algorithm ("1.2.840.113549.1.1.10") —<br>also the hash of the signature, SHA-256 by default |
+| digestAlgo       | OID     | Digest algorithm identifier. Optional.<br>For the RSASSA-PSS signature algorithm ("1.2.840.113549.1.1.10") —<br>also the hash of the signature, SHA-256 by default.<br>A CMS or CAdES signature with an Ed25519 key is made with SHA-512 only,<br>with an Ed448 key – with SHAKE256 only (RFC 8419, 2.3, 3.1), else<br>the error INVALID_PARAMETER is returned |
 | detachedData     | Boolean | Detached signature (data is not encapsulated).<br>Optional, default true                                                |
 | includeCert      | Boolean | Add the key owner's certificate to the signature.<br>Optional, default false                                            |
 | includeTime      | Boolean | Add the host time (untrusted) to the signature.<br>Optional, default false                                              |
@@ -1922,7 +1939,7 @@ The XML document is read with the limits described in the section "Signature of 
 | size               | Integer                         | Number of bytes of data to be signed                                                                                           |
 | type               | OID                             | Data type identifier. Optional, default<br>"1.2.840.113549.1.7.1" (data)                                                       |
 | isDigest           | Boolean                         | Type of data to be signed. If true, the bytes field<br>contains a digest, otherwise the original data. Optional,<br>default false |
-| signedAttributes   | Object[],<br>ATTRIBUTE_PARAMS[] | Array of structures containing attribute data for the<br>signed part of the signature. An attribute that occurs once<br>(contentType, messageDigest, signingTime, signingCertificate,<br>signingCertificateV2, signaturePolicyIdentifier) is not<br>repeated: if the library adds it too, or it is given twice,<br>the error INVALID_ATTRIBUTE is returned. Optional                                |
+| signedAttributes   | Object[],<br>ATTRIBUTE_PARAMS[] | Array of structures containing attribute data for the<br>signed part of the signature. An attribute that occurs once<br>(contentType, messageDigest, signingTime, signingCertificate,<br>signingCertificateV2, signaturePolicyIdentifier,<br>CMSAlgorithmProtection) is not<br>repeated: if the library adds it too, or it is given twice,<br>the error INVALID_ATTRIBUTE is returned. Optional                                |
 | unsignedAttributes | Object[],<br>ATTRIBUTE_PARAMS[] | Array of structures containing attribute data for the<br>unsigned part of the signature. Optional                              |
 | uri                | String                          | XAdES, "DETACHED": name of the data in the signature (the URI attribute of the reference).<br>Optional |
 | mimeType           | String                          | XAdES: type of the data (the DataObjectFormat property). Optional |
@@ -2020,9 +2037,11 @@ On the first pass, data corresponding to the signedAttributes structure is gener
 
 On the second pass, all parameters required for the final generation of the PKCS#7 signature are specified. The signature algorithm is any of those the SIGN method signs with; the algorithms that sign the data itself (EdDSA, ML-DSA, SLH-DSA, DSTU 9212) sign the bytes field of the first pass, not its hash.
 
+The key purpose of the signer certificate is checked as in the SIGN method: on the first pass with "includeSigningCert", on the second pass if the certificate is given. The CMSAlgorithmProtection attribute is added on the first pass only, and only if "certId" of a certificate with an ML-DSA or SLH-DSA key is given there: without it the signature has no such attribute. The hash of the content ("digestAlgo") has to be the one the signature algorithm requires, as in the SIGN method: SHA-512 for Ed25519, SHAKE256 for Ed448 (RFC 8419, 2.3, 3.1), not shorter than the parameter set needs for SLH-DSA (RFC 9814, section 4); else the error INVALID_PARAMETER is returned – on the first pass if "certId" is given, and on the second pass. When the hash of the content is SHAKE, a content time-stamp ("includeContentTS") cannot be made, and an archive time-stamp ("CAdES-A", "CAdES-B-LTA") needs the content in "contentBytes": without it the error CONTENT_NOT_PRESENT is returned.
+
 To generate a CAdES signature, on the first pass the certId and includeSigningCert (value true) parameters must be specified, and on the second pass the certId and signatureFormat parameters with the corresponding CAdES format value. When a CAdES signature is created with a timestamp, the signatureFormat parameter with one of the values "CAdES-T", "CAdES-XL", "CAdES-A", "CAdES-B-LT" and "CAdES-B-LTA" must be specified on the second pass. A content timestamp is added on the first pass with the includeContentTS parameter (value true), for any signature format.
 
-The "options.revocationFreshness" parameter of the second pass acts as in the SIGN method: the freshness of the data on the status of the certificates is counted for the time of the signature time-stamp the second pass obtains; for the formats "CMS" and "CAdES-BES", which have no time-stamp, the parameter changes nothing. The second pass returns no warnings: a "CAdES-XL" or "CAdES-A" signature for which the SIGN method would give the remark "THE REVOCATION STATUS OF THE TSA CERTIFICATE IS NOT EMBEDDED" is made the same way, without the status data of the time-stamping service, but the response has no "warnings" field.
+The "options.revocationFreshness" parameter of the second pass acts as in the SIGN method: the freshness of the data on the status of the certificates is counted for the time of the signature time-stamp the second pass obtains; for the formats "CMS" and "CAdES-BES", which have no time-stamp, the parameter changes nothing. The second pass returns the remarks in the "warnings" field, as the SIGN method does.
 
 ### Structure of the parameters field in the request
 
@@ -2085,6 +2104,7 @@ The "options.revocationFreshness" parameter of the second pass acts as in the SI
 | **Field name** | **Type** | **Description**                  |
 | -------------- | ------- | ------------------------------- |
 | bytes          | Base64  | Generated data (PKCS#7 signature) |
+| warnings       | String[] | Remarks, as in the SIGN method. Optional: the field is absent<br>when there are none |
 
 ### Request example (first pass)
 
@@ -2166,7 +2186,7 @@ The method makes a XAdES signature (ETSI EN 319 132-1) with a key the library do
 
 The input and output parameters of the first pass are named step1, of the second pass - step2. The parameters step1 and step2 are optional, but at least one of them must be given in the request.
 
-The packaging, the transforms, the properties of the signature and the limits of the first pass are those of the SIGN method (the section "XAdES formats"). The signer certificate ("certId") must be in the certificate cache and have digitalSignature or nonRepudiation in its keyUsage extension, else the error INVALID_KEY_USAGE is returned.
+The packaging, the transforms, the properties of the signature and the limits of the first pass are those of the SIGN method (the section "XAdES formats"). The signer certificate ("certId") must be in the certificate cache and have digitalSignature or nonRepudiation in its keyUsage extension, else the error INVALID_KEY_USAGE is returned. The same error is given by a certificate with the extended key usage id-kp-timeStamping or id-kp-OCSPSigning.
 
 The signature value ("signBytes") has the same form as in CMS: the SIGN method with the "RAW" format gives it for the data of the "signedInfo" field. The second pass verifies it with the signer certificate of ds:KeyInfo (the error VERIFY_FAILED), and the status of this certificate — as the SIGN method does. For the formats "XAdES-B-T", "XAdES-B-LT" and "XAdES-B-LTA" the signature is augmented by the code of the AUGMENT_XADES method; the data that are not in the document (the "DETACHED" packaging) are given once more for it.
 
@@ -2695,6 +2715,8 @@ The signer certificate in the signingCertificateV2/signingCertificate attribute 
 
 The digest algorithm of an Ed448 signature (the digestAlgorithm field) is SHAKE256 with the output of 512 bits; both ways to write it are accepted: id-shake256-len with the parameter 512 (RFC 8419, 3.1) and id-shake256 without parameters (RFC 8702, 3.1). With another parameter of id-shake256-len the status of the signature is "INDETERMINATE" (UNSUPPORTED_ALG).
 
+If the signer certificate has the extended key usage id-kp-timeStamping or id-kp-OCSPSigning (RFC 5280, 4.2.1.12), the status of the signature is "INDETERMINATE" with the warning "THE KEY PURPOSE OF THE SIGNER CERTIFICATE IS TIME-STAMPING OR OCSP SIGNING", in a FULL-ETSI report – CHAIN_CONSTRAINTS_FAILURE. The exception is a signature of a content of the type TSTInfo by a certificate with id-kp-timeStamping: a time-stamp token (RFC 3161) given as a document. Other values of the extended key usage do not change the result.
+
 To simplify the analysis of the signature validation results, the result fields "validSignatures", "validDigests" and "bestSignatureTime" can be used. The "bestSignatureTime" field contains the best trusted signature time: the time of the earliest acceptable time-stamp, of the signature ("signatureTS.genTime") or an archive one ("archiveTS.genTime"), without them the validation time. The "signingTime" attribute is claimed by the signer, so it is only reported and not used as the signature time; the content time-stamp proves the time of the data, not of the signature: the signature was made after it. If the content time-stamp is later than the revocation or the expiration of the signer certificate, the result is "TOTAL-FAILED" with the warning "THE SIGNATURE WAS MADE AFTER THE REVOCATION OF THE CERTIFICATE (CONTENT TIME-STAMP)" or "THE SIGNATURE WAS MADE AFTER THE EXPIRATION OF THE CERTIFICATE (CONTENT TIME-STAMP)" (ETSI EN 319 102-1, 5.3.4).
 
 The certificates and the CRLs of the documents that are verified do not get into the caches or onto the disk: they count for their document only. The CERT_INFO, GET_CERT, VERIFY_CERT and CRL_INFO methods find them by the identifier from the response while the library remembers the document: the last 1000 documents of up to 32 MB in total. LIST_CERTS and LIST_CRLS do not return them; REMOVE_CERT without a certificate releases them too. The data obtained from the network are kept in the caches.
@@ -2765,7 +2787,7 @@ The name of the format of an XML signature (the "signatureFormat" field):
 
 | **Name** | **Description** |
 | --- | --- |
-| "XAdES-B-B" | The mandatory properties of the B-B level are present (ETSI EN 319 132-1, 6.3): SigningTime, SigningCertificateV2, the type of the reference to SignedProperties, DataObjectFormat with MimeType for every signed object (for a ds:Manifest — for itself or for all the data it names). The SigningCertificate property, which this clause does not allow, is accepted in place of SigningCertificateV2 |
+| "XAdES-B-B" | The mandatory properties of the B-B level are present (ETSI EN 319 132-1, 6.3): SigningTime, SigningCertificateV2, the type of the reference to SignedProperties, DataObjectFormat with MimeType for every signed object (for a ds:Manifest — for itself or for all the data it names), the signing certificate in ds:KeyInfo. The SigningCertificate property, which this clause does not allow, is accepted in place of SigningCertificateV2 |
 | "XAdES-B-T",<br>"XAdES-B-LT",<br>"XAdES-B-LTA" | The same, with a signature timestamp, validation data, an archive timestamp |
 | "XAdES-BES",<br>"XAdES-T",<br>"XAdES-LT", "XAdES-A" | The same levels of a signature without at least one of the mandatory properties; a reference to the signing certificate is present, or ds:KeyInfo is signed |
 | "XMLDSig" | The properties are not signed, or the signature has no reference to the signing certificate and ds:KeyInfo is not signed |
@@ -3071,7 +3093,7 @@ The validation constraints are set by a policy (the "options.validationPolicy" f
 | **Field name** | **Type** | **Description** |
 | --- | --- | --- |
 | basedOn | String | The predefined policy whose values are changed:<br>"UkraineDefault", "EtsiStrict".<br>Optional, defaults to "UkraineDefault" |
-| revocationFreshness | Integer | Maximum accepted freshness of the data on the status of a<br>certificate (ETSI EN 319 102-1, 5.2.5.4), seconds: an integer<br>from 0 to 86400 (24 hours is the greatest freshness of revocation<br>data by ETSI TS 119 172-4, REQ-4.2-03 c) ii)), another value is<br>the error INVALID_PARAMETER. A number that is given is a<br>requirement to all the data, the same for every certificate, for<br>OCSP responses and CRLs, with the next update time or without it:<br>the data must be issued later than this before the best signature<br>time; 0 - not before the best signature time. For the certificate<br>of an OCSP responder a CRL in force at that time is enough. Data<br>that does not meet the requirement: if its next update time is<br>not reached - "TRY_LATER" (in "reportData" - "tryAfter", that<br>time), it is not asked again; if there is no next update time<br>(an OCSP response) - newer data is asked.<br>Without the field no freshness is given: data with the next<br>update time is usable until that time is reached; data without<br>it - by the policy "UkraineDefault" is issued later than<br>"ocsp.maxFreshness" seconds (the INIT method) before the best<br>signature time, by the policy "EtsiStrict" - not before the best<br>signature time. The constraint "revocationFreshnessChecker" of<br>the report has a parameter only when the number is given. Optional |
+| revocationFreshness | Integer | Maximum accepted freshness of the data on the status of a<br>certificate (ETSI EN 319 102-1, 5.2.5.4), seconds: an integer<br>from 0 to 86400 (24 hours is the greatest freshness of revocation<br>data by ETSI TS 119 172-4, REQ-4.2-03 c) ii)), another value is<br>the error INVALID_PARAMETER. A number that is given is a<br>requirement to all the data, the same for every certificate, for<br>OCSP responses and CRLs, with the next update time or without it:<br>the data must be issued later than this before the best signature<br>time; 0 - not before the best signature time. For the certificate<br>of an OCSP responder a CRL in force at that time is enough. Data<br>that does not meet the requirement: if its next update time is<br>not reached - "TRY_LATER" (in "reportData" - "tryAfter", that<br>time), it is not asked again; if there is no next update time<br>(an OCSP response) - newer data is asked.<br>Without the field no freshness is given: data with the next<br>update time is usable until that time is reached; data without<br>it - by the policy "UkraineDefault" is issued later than<br>"ocsp.maxFreshness" seconds (the INIT method) before the best<br>signature time, by the policy "EtsiStrict" - not before the best<br>signature time. Data whose next update time is not later than the<br>best signature time is not used, whatever the requirement. The<br>constraint "revocationFreshnessChecker" of<br>the report has a parameter only when the number is given. Optional |
 | tsaExtendedKeyUsage | String | Extended key usage of a time-stamping service certificate:<br>"allowAdditional" — key purposes besides id-kp-timeStamping<br>are allowed; "strict" — only id-kp-timeStamping. Optional |
 | tsaTrust | String | The time a time-stamping service must be trusted at:<br>"timeStampTime" — the time of its time-stamp (RFC 3161, section 4:<br>a time-stamp made before the service was taken out of use is valid<br>unless the key of the service is compromised); "proofOfExistence" —<br>a time proven apart from the time-stamp: of a later time-stamp that<br>covers it, and without one — the validation time (ETSI EN 319 102-1):<br>such a time-stamp is not used when the status data about the<br>certificate of its service are not in force at that time (their next<br>update time has passed; an OCSP response without it is older than<br>"ocsp.maxFreshness" seconds; if the policy gives "revocationFreshness"<br>above zero - the data are older than that number) — the reason is "TRY_LATER",<br>"REVOCATION_DATA_NOT_FRESH" (5.2.5, 5.2.6.4).<br>For a service named by a trusted list the trust is that this time is<br>within the period in which the list provides the service, the<br>revocation of its certificate is not looked up; a service trusted through a path to<br>a CA is checked by the revocation data of its certificate (see<br>the ADD_TRUST_LIST method). Optional |
 | pastValidation | String | The past validation (ETSI EN 319 102-1, 5.6):<br>"bestSignatureTime" - the certification path is validated at the<br>best signature time; "proofOfExistence" - a signature is accepted<br>if it is proven to have existed at the control time of the path<br>(the trust anchor sunset date, the revocation of a CA certificate<br>before the best signature time, the end of the reliability of an algorithm) and there are proofs of<br>existence of the certificates and revocation data of the path at<br>that time (an archive time-stamp). Optional |
@@ -3145,7 +3167,7 @@ The algorithms of the signature and of the signing certificate are assessed at t
 | validationTimeInfo | Object<br>VALIDATION_TIME_INFO | The validation time and the best signature time |
 | pastValidation | Object | The past validation (ETSI EN 319 102-1, 5.6.2): the "signature"<br>field and the "timeStamps" array (with the "id" field - the<br>identifier of the time-stamp). The fields of a record: "status" -<br>"PASSED" or "NO_POE"; "reason" - the reason if not "PASSED";<br>"controlTime" - the time the path is validated at;<br>"controlTimeReason" - why it is not the validation time<br>("TRUST_ANCHOR_SUNSET", "CERTIFICATE_REVOKED",<br>"CA_CERTIFICATE_REVOKED", "ALGORITHM_NOT_RELIABLE"); "poe" - the<br>proof of existence of the object ("poeTime", "typeOfProof",<br>"poeObject" - the time-stamp that gives it) |
 | signersDocument | Object | The "digestAlgAndValue" field (the DIGEST_ALG_AND_VALUE<br>structure) — the hash of the signed data, as signed. Optional |
-| signerInformation | Object | The "signerCertificate" field (Base64) — the identifier of the<br>signing certificate, the "signer" field (String) — the name of<br>its subject. Optional — when the certificate is identified |
+| signerInformation | Object | The "signerCertificate" field (Base64) — the identifier of the<br>signing certificate, the "signer" field (String) — the name of<br>its subject, the "pseudonym" field (Boolean) — true when the<br>name of its subject has the pseudonym attribute (ETSI TS 119<br>102-2, 4.3.9.1); without the attribute the field is absent.<br>Optional — when the certificate is identified |
 | signatureQuality | Object<br>SIGNATURE_QUALITY | Quality of the signature. Optional — present with the<br>status "TOTAL-PASSED" |
 | validationConstraintsEvaluationReport | Object<br>CONSTRAINTS_REPORT | The validation policy and the result of every constraint |
 | signatureFormat | String | Format of the signature (as in the SIGNATURE_INFO<br>structure) |
@@ -3278,7 +3300,7 @@ The values with "Seal" are for a certificate of an electronic seal: the id-etsi-
 | unlistedAlgorithms | Key algorithms of the certificates that are not in the constraints of<br>the policy (ETSI TS 119 312): SM2, SLH-DSA of the 128-bit level. In a<br>"reportData" record - "info" with the value<br>"ALGORITHM_NOT_IN_CONSTRAINTS" and "algorithm". Always a warning |
 | invalidityDate | The invalidity date (invalidityDate) of a certificate revoked after<br>the best signature time is not later than that time. Always a<br>warning |
 | pastValidation | The past validation of the signature (the value of "pastValidation") |
-| timeStampOrderAndDelay | Order of the time-stamps (the signature time-stamp is not earlier<br>than the content one given the accuracy and the ordering field,<br>RFC 3161, 2.4.2; else "TIMESTAMP_ORDER_FAILURE" naming the<br>time-stamps) and the time-stamp delay (the value of<br>"timeStampDelay") |
+| timeStampOrderAndDelay | Order of the time-stamps (the signature time-stamp is not earlier<br>than the content one given the accuracy and the ordering field,<br>RFC 3161, 2.4.2; else "TIMESTAMP_ORDER_FAILURE") and the<br>time-stamp delay (the value of "timeStampDelay") |
 | archiveTimeStampOrder | Order of the archive time-stamps: each is not earlier than the<br>time-stamps it covers. Always a warning |
 | signaturePolicy | Signature policy (not applied) |
 
@@ -4508,6 +4530,14 @@ The method is intended for forming an OCSP request and obtaining an OCSP respons
 
 The hashes of the issuer name and public key in an OCSP request (issuerNameHash, issuerKeyHash) are computed with the hash algorithm the CA signed the certificate with; when the certificate is given in the method request only by its serial number - with the one the certificate of the issuer is signed with. For a signature algorithm whose identifier names no hash algorithm (RSASSA-PSS, EdDSA) SHA-1 is taken. The OCSP requests made during signing and signature validation are formed in the same way.
 
+It is a service method: it is intended for the diagnostics of an OCSP responder and for finding the certificates a responder adds to its response. A certificate is validated by the rules of the standards by the VERIFY_CERT method; the CERT_STATUS_BY_OCSP method builds no chain to a trust anchor.
+
+If the responder is reached and its response is parsed, the method ends without an error and returns the response itself, the certificates of it, the status of the certificate and the assessment of the response: the status of its signature ("statusSignature"), the right of the responder to answer for the issuer ("responderAuthorization"; RFC 6960, 4.2.2.2: the issuer of the certificate itself, a responder it delegated or a responder of a trusted list) and the match of the nonce ("nonceMatches"). The assessment is applied by the application: a response with a wrong signature or from a responder that is not authorized is returned without an error too. When the request is formed from individual parameters (without "issuerCertId"), the library looks for the issuer certificate by the hashes of the name and of the key among the certificates it knows and among the certificates of the response; if it is not found, the right of the responder is not checked ("NOT_CHECKED").
+
+An error is returned only when there is no result: wrong parameters, the responder did not answer, the response is not parsed or does not answer the request (OCSP_RESPONSE_INVALID) or has a status other than "SUCCESSFUL" (OCSP_RESPONSE_NOT_SUCCESSFUL; the "bytes" and "responseStatus" fields are present then).
+
+The status of the certificate is written to the certificate cache only when the signature of the response is right, the right of the responder is confirmed and, if the request has a nonce, the nonce matches; a response issued earlier than the one the cache already has does not replace it. The certificates of the response are not added to the certificate cache.
+
 ### Structure of the parameters field in the request
 
 | **Field name** | **Type** | **Description**                                                                                                                                                  |
@@ -4519,7 +4549,7 @@ The hashes of the issuer name and public key in an OCSP request (issuerNameHash,
 | issuerBytes    | Base64  | Value of the issuer field of the certificate issuer.<br>Optional                                                                                                                 |
 | issuerNameHash | Hex     | Hash value of the issuer field of the certificate issuer.<br>Optional                                                                                                            |
 | issuerKeyHash  | Hex     | Hash value of the public key of the certificate<br>issuer. Optional                                                                                                       |
-| nonceLen       | Integer | Length of the one-time random number in the OCSP<br>request. If the value is 0 or absent, the<br>random number is not used in the OCSP request.<br>Optional |
+| nonceLen       | Integer | Length of the one-time random number in the OCSP<br>request: 8..64. If the value is 0, absent or out of this<br>range, the random number is not used in the OCSP<br>request. Optional |
 
 ### Structure of the result field in the response
 
@@ -4527,6 +4557,7 @@ The hashes of the issuer name and public key in an OCSP request (issuerNameHash,
 | --------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | requestBytes    | Base64                              | OCSP request                                                                                                                                 |
 | bytes           | Base64                              | OCSP response                                                                                                                             |
+| certificates    | Base64[]                            | Certificates of the OCSP response                                                                                                         |
 | responseStatus  | String                              | OCSP response status: "UNDEFINED", "SUCCESSFUL",<br>"MALFORMED_REQUEST", "INTERNAL_ERROR",<br>"TRY_LATER", "SIG_REQUIRED", "UNAUTHORIZED" |
 | status          | String                              | Certificate status:<br>"UNDEFINED", "GOOD", "REVOKED", "UNKNOWN"                                                                           |
 | revocationReason | String                             | Revocation reason (see the VERIFY_CERT method).<br>Optional — present if the status is "REVOKED"                                          |
@@ -4537,7 +4568,10 @@ The hashes of the issuer name and public key in an OCSP request (issuerNameHash,
 | thisUpdate      | Time                                | Creation time of the current OCSP record                                                                                                        |
 | nextUpdate      | Time                                | Creation time of the next OCSP record.<br>Optional                                                                                      |
 | responderId     | Object<br>RDNAME_INFO<br>or<br>Hex | Certificate description or key identifier of the OCSP<br>service. Optional. The list of certificate description<br>elements is given in Appendix E        |
-| statusSignature | String                              | Status of the OCSP response's electronic signature:<br>"VALID", "INVALID", "FAILED"                                                                |
+| statusSignature | String                              | Status of the OCSP response's electronic signature:<br>"VALID" - right, "INVALID", "FAILED" - wrong,<br>"INDETERMINATE" - not verified: the certificate of the responder<br>is not found |
+| responderAuthorization | String                       | The right of the responder to answer for the issuer of the<br>certificate (RFC 6960, 4.2.2.2): "AUTHORIZED" - it has the right,<br>"NOT_AUTHORIZED" - it has not, "NOT_CHECKED" - not checked: the<br>certificate of the issuer or of the responder is not known |
+| responderByTrustList | Boolean                        | true - the right of the responder is given by a trusted list.<br>Optional |
+| nonceMatches    | Boolean                             | true - the nonce of the response is the one of the request, false - it<br>differs or the response has none. Optional - present if the<br>request has a nonce |
 | signedBySubject | Boolean                             | true - the response is signed with the key of the certificate<br>itself: it tells its status itself, the CA does not confirm it.<br>Optional |
 
 ### Request example
@@ -4564,13 +4598,15 @@ The hashes of the issuer name and public key in an OCSP request (issuerNameHash,
     "requestBytes": "MHAwbjBsMGow...AKkeBgBzpXYA",
     "bytes": "MII2ZwoBAKCC...uvw4P7wsFTk=",
     "responseStatus": "SUCCESSFUL",
-    "status": "GOOD",
+    "certificates": [ "MIIFzjCCBXag...Qm4Z1hF7cWk=", "MIIGLDCCBaig...pX0fN2aQ3yE=" ],
     "certIds": [ "Z9YzIsL17nPQ...KNcbmWAjNxY=", "53lWgzixwlOQ...E0h51aTj6Wg=" ],
     "certId": "Z9YzIsL17nPQ...KNcbmWAjNxY=",
     "producedAt": "2023-08-01 12:34:56",
+    "status": "GOOD",
     "thisUpdate": "2023-08-01 12:34:56",
     "responderId": { "O": "Test CA", "CN": "OCSP-service", "C": "UA", "L": "Київ" },
-    "statusSignature": "VALID"
+    "statusSignature": "VALID",
+    "responderAuthorization": "AUTHORIZED"
   }
 }
 ```
@@ -5084,6 +5120,8 @@ The method is intended for hashing data. The hashAlgo or signAlgo parameter (onl
 | file           | String   | Input data stored in a file                              |
 | ptr            | Hex      | Pointer to the data in memory                            |
 | size           | Integer  | Length of the input data in memory                       |
+
+SHAKE256 with the output of 512 bits has two identifiers: "2.16.840.1.101.3.4.2.12" (id-shake256) and "2.16.840.1.101.3.4.2.18" (id-shake256-len; RFC 8419, 2.3). The methods DIGEST, SIGN, BUILD_CMS_2PASS and VERIFY (a hash given with "isDigest") accept both and name the first one in their responses; the methods MODIFY_CMS and VERIFY name it for an Ed448 signature as well.
 
 ### Structure of the result field in the response
 

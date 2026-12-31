@@ -104,7 +104,9 @@ static SelfTest tests[SELF_TEST_ID_COUNT] = {
     { "MLKEM", mlkem_self_test, SELF_TEST_OTHER_FAIL, { -1, -1, -1 }, NOT_RUN },
     { "DSTU9212", dstu9212_self_test, SELF_TEST_OTHER_FAIL, { -1, -1, -1 }, NOT_RUN },
     { "DSTU8961", dstu8961_self_test, SELF_TEST_OTHER_FAIL, { -1, -1, -1 }, NOT_RUN },
-    { "SLHDSA", slhdsa_self_test, SELF_TEST_OTHER_FAIL, { SELF_TEST_ID_SHA2, SELF_TEST_ID_SHA3, SELF_TEST_ID_HMAC }, NOT_RUN }
+    { "SLHDSA", slhdsa_self_test, SELF_TEST_OTHER_FAIL, { SELF_TEST_ID_SHA2, SELF_TEST_ID_SHA3, SELF_TEST_ID_HMAC }, NOT_RUN },
+    { "HKDF", hkdf_self_test, SELF_TEST_OTHER_FAIL, { -1, -1, -1 }, NOT_RUN },
+    { "X963_KDF", x963_kdf_self_test, SELF_TEST_OTHER_FAIL, { -1, -1, -1 }, NOT_RUN }
 };
 
 static pthread_mutex_t self_test_mutex = PTHREAD_MUTEX_INITIALIZER;

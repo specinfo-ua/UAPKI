@@ -71,6 +71,9 @@ const char* hash_to_oid (HashAlg hash);
 HashAlg hash_from_oid (const char* oid);
 HashAlg hash_from_OID (const OBJECT_IDENTIFIER_t* oid);
 SignAlg signature_from_oid (const char* oid);
+//  ECDSA: the signature algorithm with the hash of the size of the curve (RFC 5753, 8): SHA-384 for P-384, SHA-512 for
+//  P-521, SHA-256 for the other curves
+const char* ecdsa_signalgo_by_curve (const char* curveOid);
 SignAlg signature_from_OID (const OBJECT_IDENTIFIER_t* oid);
 bool OID_is_child_oid (const OBJECT_IDENTIFIER_t* oid, const char* strOidParent);
 bool OID_is_equal_oid (const OBJECT_IDENTIFIER_t* oid, const char* strOid);

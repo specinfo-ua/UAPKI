@@ -680,6 +680,11 @@ int CerItem::verifySignatureBy (
         SET_ERROR(RET_UAPKI_GENERAL_ERROR);
     }
 
+    //  RFC 5280, 4.1.1.2: "This field MUST contain the same algorithm identifier as the signature field in the sequence
+    //  tbsCertificate"; only that one is signed. The identifier is the algorithm with its parameters
+    if (!Util::equalAlgorithmIdentifier(m_Cert->tbsCertificate.signature, m_Cert->signatureAlgorithm)) {
+        SET_ERROR(RET_UAPKI_INVALID_STRUCT);
+    }
     DO(Util::oidFromAsn1(&m_Cert->signatureAlgorithm.algorithm, s_signalgo));
     if (
         oid_is_parent(OID_DSTU4145_WITH_DSTU7564, s_signalgo.c_str()) ||

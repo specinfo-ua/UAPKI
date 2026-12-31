@@ -29,6 +29,7 @@
 #define FILE_MARKER "uapkic/byte-array.c"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "byte-array.h"
@@ -123,7 +124,8 @@ ByteArray *ba_copy_with_alloc(const ByteArray *in, size_t off, size_t len)
     ByteArray *ba = NULL;
     int ret = RET_OK;
 
-    if ((in != NULL) && (in->len >= (off + len))) {
+    /* Без додавання: off + len може переповнитися */
+    if ((in != NULL) && (off <= in->len) && (len <= in->len - off)) {
         if (len == 0) {
             len = in->len - off;
         }
@@ -313,11 +315,13 @@ int ba_copy(const ByteArray *in, size_t in_off, size_t len, ByteArray *out, size
     CHECK_PARAM(in != NULL);
     CHECK_PARAM(out != NULL);
 
+    /* Без додавання: зміщення разом з довжиною може переповнитися */
+    CHECK_PARAM(in_off <= in->len);
     if (len == 0) {
         len = in->len - in_off;
     }
-    CHECK_PARAM(in_off + len <= in->len);
-    CHECK_PARAM(out_off + len <= out->len);
+    CHECK_PARAM(len <= in->len - in_off);
+    CHECK_PARAM((out_off <= out->len) && (len <= out->len - out_off));
 
     copy_bytes(&out->buf[out_off], &in->buf[in_off], len);
 cleanup:
@@ -331,10 +335,12 @@ int ba_append(const ByteArray *in, size_t in_off, size_t len, ByteArray *out)
     CHECK_PARAM(in != NULL);
     CHECK_PARAM(out != NULL);
 
+    CHECK_PARAM(in_off <= in->len);
     if (len == 0) {
         len = in->len - in_off;
     }
-    CHECK_PARAM(in_off + len <= in->len);
+    CHECK_PARAM(len <= in->len - in_off);
+    CHECK_PARAM(len <= SIZE_MAX - out->len);
     REALLOC_CHECKED(out->buf, out->len + len, out->buf);
     copy_bytes(&out->buf[out->len], &in->buf[in_off], len);
     out->len += len;
@@ -534,8 +540,10 @@ ByteArray* ba_alloc_from_base64(const char* str)
 {
     int ret = RET_OK;
     ByteArray* ba = NULL;
-    size_t len = (strlen(str) * 3) / 4;
+    size_t len;
 
+    CHECK_PARAM(str != NULL);
+    len = (strlen(str) * 3) / 4;
     CHECK_NOT_NULL(ba = ba_alloc_by_len(len));
     DO(base64_decode((const uint8_t*)str, strlen(str), ba->buf, &len));
     if ((len == 0) && (str[0] != '\0')) {
@@ -615,6 +623,7 @@ ByteArray* ba_alloc_from_hex(const char* hex)
     ByteArray* ret_ba = NULL;
     size_t len;
 
+    CHECK_PARAM(hex != NULL);
     len = strlen(hex);
     if ((len & 1) != 0) {
         SET_ERROR(RET_INVALID_HEX_STRING);
