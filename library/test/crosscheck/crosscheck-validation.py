@@ -1023,10 +1023,10 @@ def list_and_its_number(k):
     with tempfile.TemporaryDirectory() as wd:
         numbers = lambda: [x["sequenceNumber"] for x in k.must("LIST_TRUST_LISTS")["trustLists"]]; start = lambda: k.init(**by_lists(list_path=wd + os.sep))
         start(); k.must("ADD_TRUST_LIST", bytes=b64(list_of())); name = [x for x in os.listdir(wd) if x.endswith(".xml")][0]
-        os.mkdir(os.path.join(wd, name + ".tmp")); s = k.c.call("ADD_TRUST_LIST", bytes=b64(list_of(number=2)))[1]
+        os.mkdir(os.path.join(wd, name + ".%d.tmp" % os.getpid())); s = k.c.call("ADD_TRUST_LIST", bytes=b64(list_of(number=2)))[1]
         k.c.chk("the list is not written: the previous one is in effect", s == "FILE_WRITE_ERROR" and numbers() == [1], "%s %s" % (s, numbers()))
         start(); k.c.chk("the list is not written: the previous one is in effect after INIT", numbers() == [1], numbers())
-        os.rmdir(os.path.join(wd, name + ".tmp")); k.must("ADD_TRUST_LIST", bytes=b64(list_of(number=2))); start(); k.c.chk("the list is written: it is in effect after INIT", numbers() == [2], numbers())
+        os.rmdir(os.path.join(wd, name + ".%d.tmp" % os.getpid())); k.must("ADD_TRUST_LIST", bytes=b64(list_of(number=2))); start(); k.c.chk("the list is written: it is in effect after INIT", numbers() == [2], numbers())
         k.c.chk("the list is written: the previous one is refused", k.c.call("ADD_TRUST_LIST", bytes=b64(list_of()))[1] == "TRUST_LIST_OBSOLETE")
 
 def quality_by_lists(k):

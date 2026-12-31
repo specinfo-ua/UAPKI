@@ -34,9 +34,17 @@
 #include "cer-store.h"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <thread>
 #include <sstream>
 #include <set>
 #include <tuple>
+#ifdef _WIN32
+#include <process.h>
+#define getpid _getpid
+#else
+#include <unistd.h>
+#endif
 #include "ba-utils.h"
 #include "cert-path-constraints.h"
 #include "crl-item.h"
@@ -1022,7 +1030,7 @@ void CerStore::setTrustListUpdate (
 
     //  A file that is not written means that another process asks the address at its start
     if (!list_path.empty()) {
-        const string s_file = list_path + TRUST_LIST_UPDATES_FILE, s_temp = s_file + ".tmp", s_updates = file.str();
+        const string s_file = list_path + TRUST_LIST_UPDATES_FILE, s_temp = s_file + "." + to_string(getpid()) + ".tmp", s_updates = file.str();
         if (write_file_utf8(s_temp, s_updates.data(), s_updates.size())) {
             (void)rename_file(s_temp.c_str(), s_file.c_str());
         }
@@ -1099,15 +1107,22 @@ int CerStore::applyTrustList (
     //  alone the next INIT would refuse the previous version, and there would be no list
     if (!storeName.empty() && !list_path.empty()) {
         const string s_file = list_path + storeName + TRUST_LIST_EXT;
-        const string s_temp = s_file + ".tmp";
+        const string s_temp = s_file + "." + to_string(getpid()) + ".tmp";
         if (!write_file_utf8(s_temp, ba_get_buf_const(baList), ba_get_len(baList))) return RET_UAPKI_FILE_WRITE_ERROR;
-        //  Another process with the same directory may store this very list at the same moment: its rename takes the
-        //  temporary file, and the list is in its place
-        SmartBA sba_stored;
-        if (
-            (rename_file(s_temp.c_str(), s_file.c_str()) != RET_OK) &&
-            ((ba_alloc_from_file(s_file.c_str(), &sba_stored) != RET_OK) || (ba_cmp(sba_stored.get(), baList) != 0))
-        ) return RET_UAPKI_FILE_WRITE_ERROR;
+        //  Another process with the same directory may store this very list at the same moment. While it replaces the
+        //  file, Windows gives the file neither for a replacement nor for reading: wait a little and try again
+        bool is_stored = false;
+        for (int i = 0; !is_stored && (i < 50); i++) {
+            SmartBA sba_stored;
+            is_stored = (rename_file(s_temp.c_str(), s_file.c_str()) == RET_OK) ||
+                ((ba_alloc_from_file(s_file.c_str(), &sba_stored) == RET_OK) && (ba_cmp(sba_stored.get(), baList) == 0));
+            if (!is_stored) this_thread::sleep_for(chrono::milliseconds(10));
+        }
+        if (!is_stored) {
+            (void)delete_file(s_temp.c_str());
+            return RET_UAPKI_FILE_WRITE_ERROR;
+        }
+        (void)delete_file(s_temp.c_str());
         trustList.fileName = s_file;
 
         //  The file of the same list with another name (put there by hand) would be read by the next INIT
